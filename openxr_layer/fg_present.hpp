@@ -62,6 +62,10 @@ struct Presenter {
     // wrote their sources, never for the game queue's tail.
     ComPtr<ID3D12CommandQueue> runtime_queue;
     std::atomic<std::uint64_t> runtime_upload_waits{},runtime_upload_unordered{}; // GPU waits queued; sources without a writer fence.
+    // Buffered FG: generations skipped because their job waited too long for a
+    // busy worker, and that wait for the last one (BufferedPresenter).
+    std::atomic<std::uint64_t> fg_backlog_skips{};
+    std::atomic<double> fg_backlog_skip_wait_ms{};
     std::shared_ptr<D3D11Bridge> interop11;
     bool quad_input{}; // Separate raw quad color planes plus explicitly supplied guide atlases.
     virtual std::recursive_mutex* dispatch_mutex11() const noexcept {

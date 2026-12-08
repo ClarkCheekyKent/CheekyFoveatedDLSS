@@ -145,6 +145,21 @@ struct RuntimeQueueOrder {
         if(FAILED(to->Wait(fence,next)))failures.fetch_add(1,std::memory_order_relaxed);
         else handoffs.fetch_add(1,std::memory_order_relaxed);
     }
+    // A held app release splits the to-runtime handoff: the game queue's
+    // Signal at the app's release (its writes so far), the runtime queue's
+    // Wait when the release is forwarded. Values stay monotonic; a Wait on an
+    // older value than the fence's latest is satisfied the same way.
+    bool signal_game(std::uint64_t& signaled) noexcept {
+        std::lock_guard lock(mx);
+        const auto next=to_runtime_value+1;
+        if(FAILED(game->Signal(to_runtime.Get(),next))){failures.fetch_add(1,std::memory_order_relaxed);return false;}
+        to_runtime_value=next;signaled=next;return true;
+    }
+    bool runtime_wait_for_game(const std::uint64_t signaled) noexcept {
+        std::lock_guard lock(mx);
+        if(FAILED(runtime->Wait(to_runtime.Get(),signaled))){failures.fetch_add(1,std::memory_order_relaxed);return false;}
+        handoffs.fetch_add(1,std::memory_order_relaxed);return true;
+    }
     ULONGLONG next_report_tick{}; // Hold state_mutex. Periodic counter log.
     // Idle the runtime's queue (and with it every pending handoff) before release.
     void drain() noexcept {
@@ -184,7 +199,222 @@ XRAPI_ATTR XrResult XRAPI_CALL ordered_release_swapchain_image(
     return next(swapchain,info);
 }
 
+// While the D3D12 FG presenter submits on the runtime's queue, an app release
+// forwarded at once queues the runtime's wait for the game queue's current
+// tail. Once the game has queued GPU work for its next frame, that wait lands
+// ahead of the presenter's next upload and xrEndFrame: SteamVR's xrEndFrame
+// then waits for the game's next frame on the GPU, the game can no longer
+// overlap it, and the session locks into a serialized 18-27 fps state until
+// its timing resets. Such releases are held on the CPU only until the
+// presenter's next runtime xrEndFrame (begun after the release) returns, then
+// forwarded in order. The game queue's Signal is taken at the app's release,
+// so the forwarded release's GPU wait covers only the writes queued before it,
+// never the game's next frame. Nothing waits on the GPU. A call on a chain
+// with held releases, a frame the app submits itself, FG stopping, or a
+// release older than 30 ms forwards them first.
+//
+// OpenXR requires external synchronization of acquire, wait and release on a
+// swapchain: every call the layer forwards on an app chain (the app's own
+// acquire, wait, release and destroy, and held releases from any thread) runs
+// under that chain's mutex. Lock order: a chain's mutex, then the order's
+// mutex, then the runtime queue order's. No chain mutex is held across a
+// presenter xrEndFrame.
+enum class AppReleaseForward : unsigned {after_submit, acquire, wait, destroy, passthrough, referenced, stopped, aged, signal_failed, count};
+const char* app_release_forward_name(const AppReleaseForward why) noexcept {
+    static constexpr const char* names[] = {"after_submit", "acquire", "wait", "destroy", "passthrough", "referenced", "stopped", "aged", "signal_failed"};
+    const auto index = static_cast<std::size_t>(why);
+    return index < std::size(names) ? names[index] : "unknown";
+}
+struct AppReleaseChain {std::mutex mx;}; // OpenXR external synchronization of forwarded calls on the chain.
+struct HeldAppRelease {
+    XrSwapchain chain{XR_NULL_HANDLE};
+    std::shared_ptr<AppReleaseChain> sync;
+    std::uint64_t submits{}; // Presenter submissions begun before the release.
+    std::chrono::steady_clock::time_point time;
+    std::shared_ptr<RuntimeQueueOrder> runtime; // Its to-runtime fence carries the game Signal taken at release.
+    std::uint64_t signaled{};
+};
+struct AppReleaseOrder {
+    std::mutex mx; // After a chain's mutex when both are held.
+    std::deque<HeldAppRelease> held; // Release order; submits and time never decrease.
+    std::unordered_map<XrSwapchain, std::shared_ptr<AppReleaseChain>> chains;
+    std::atomic<std::size_t> pending{}, max_pending{};
+    std::atomic<std::uint64_t> presenter_submits{}; // Presenter runtime xrEndFrame calls begun.
+    std::array<std::atomic<std::uint64_t>, static_cast<std::size_t>(AppReleaseForward::count)> forwards{};
+    std::array<std::atomic<bool>, static_cast<std::size_t>(AppReleaseForward::count)> failure_logged{};
+    std::atomic<std::uint64_t> held_total{}, failures{}, signal_failures{}, wait_fallbacks{};
+};
+AppReleaseOrder app_release_order;
+
+std::shared_ptr<AppReleaseChain> app_release_chain(const XrSwapchain chain) {
+    std::lock_guard lock(app_release_order.mx);
+    auto& sync = app_release_order.chains[chain];
+    if (!sync) sync = std::make_shared<AppReleaseChain>();
+    return sync;
+}
+
+// Caller holds the chain's mutex; the app's release has not returned yet.
+// Takes the game queue's Signal now and records the release. False when the
+// Signal fails (counted): the caller forwards the release with the full handoff.
+bool hold_app_release(const XrSwapchain chain, std::shared_ptr<AppReleaseChain> sync) {
+    auto& order = app_release_order;
+    auto runtime = active_runtime_order();
+    std::lock_guard lock(order.mx);
+    std::uint64_t signaled{};
+    if (!runtime || !runtime->signal_game(signaled)) {
+        order.signal_failures.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    order.held.push_back({chain, std::move(sync), order.presenter_submits.load(), std::chrono::steady_clock::now(),
+        std::move(runtime), signaled});
+    order.pending.store(order.held.size(), std::memory_order_release);
+    order.held_total.fetch_add(1, std::memory_order_relaxed);
+    if (order.held.size() > order.max_pending.load(std::memory_order_relaxed)) order.max_pending.store(order.held.size());
+    return true;
+}
+
 void log_startup(const char* format, ...) noexcept;
+
+// Caller holds the chain's mutex. The runtime queue waits for the Signal taken
+// at the app's release, then the runtime gets the release. Without that Signal
+// (or if the Wait cannot be queued) the full handoff at forward time applies.
+void forward_one_app_release(const AppReleaseForward why, const HeldAppRelease& release) noexcept {
+    auto& order = app_release_order;
+    XrSwapchainImageReleaseInfo info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    XrResult result{XR_ERROR_FUNCTION_UNSUPPORTED};
+    if (release.runtime && release.signaled && release.runtime->runtime_wait_for_game(release.signaled)) {
+        if (const auto next = runtime_release_swapchain_image.load()) result = next(release.chain, &info);
+    } else {
+        if (release.runtime && release.signaled) order.wait_fallbacks.fetch_add(1, std::memory_order_relaxed);
+        result = ordered_release_swapchain_image(release.chain, &info);
+    }
+    const auto kind = static_cast<std::size_t>(why);
+    order.forwards[kind].fetch_add(1, std::memory_order_relaxed);
+    if (XR_FAILED(result)) {
+        order.failures.fetch_add(1, std::memory_order_relaxed);
+        if (!order.failure_logged[kind].exchange(true))
+            log_startup("Runtime queue: held app release failed (first for %s) swapchain=%p result=%d\n",
+                app_release_forward_name(why), static_cast<void*>(release.chain), static_cast<int>(result));
+    }
+}
+
+// Caller holds the chain's mutex. Forwards that chain's held releases in
+// order, limited to those recorded before a presenter submission began or
+// before a time.
+void forward_chain_app_releases_locked(const AppReleaseForward why, const XrSwapchain chain,
+    const std::uint64_t before_submit = UINT64_MAX,
+    const std::chrono::steady_clock::time_point before = std::chrono::steady_clock::time_point::max()) noexcept {
+    auto& order = app_release_order;
+    for (;;) {
+        if (!order.pending.load(std::memory_order_acquire)) return;
+        HeldAppRelease release;
+        {
+            std::lock_guard lock(order.mx);
+            const auto next = std::find_if(order.held.begin(), order.held.end(),
+                [chain](const HeldAppRelease& held) {return held.chain == chain;});
+            if (next == order.held.end() || next->submits >= before_submit || next->time >= before) return;
+            release = std::move(*next);
+            order.held.erase(next);
+            order.pending.store(order.held.size(), std::memory_order_release);
+        }
+        forward_one_app_release(why, release);
+    }
+}
+
+// Forwards held releases of every chain (or one), each under its chain's
+// mutex, limited as above. Releases are recorded in order, so eligible ones
+// lead the queue. A chain whose mutex is busy is retried only while it still
+// has eligible releases; with try_only it is skipped at once (its holder is
+// the app inside a call on that chain, which forwards them itself first, or
+// another forwarder).
+enum class ChainLockMode {block, try_only};
+void forward_held_app_releases(const AppReleaseForward why, const XrSwapchain only = XR_NULL_HANDLE,
+    const std::uint64_t before_submit = UINT64_MAX,
+    const std::chrono::steady_clock::time_point before = std::chrono::steady_clock::time_point::max(),
+    const ChainLockMode mode = ChainLockMode::block) noexcept {
+    auto& order = app_release_order;
+    std::vector<XrSwapchain> skipped;
+    for (;;) {
+        if (!order.pending.load(std::memory_order_acquire)) return;
+        std::shared_ptr<AppReleaseChain> sync;
+        XrSwapchain chain{XR_NULL_HANDLE};
+        {
+            std::lock_guard lock(order.mx);
+            for (const auto& held : order.held) {
+                if (held.submits >= before_submit || held.time >= before) break;
+                if (only && held.chain != only) continue;
+                if (std::find(skipped.begin(), skipped.end(), held.chain) != skipped.end()) continue;
+                sync = held.sync;
+                chain = held.chain;
+                break;
+            }
+        }
+        if (!sync) return;
+        std::unique_lock chain_lock(sync->mx, std::defer_lock);
+        // Never block on a chain whose releases are gone: its holder may be the
+        // app in a runtime image wait that needs a presenter xrEndFrame. While
+        // the chain's releases remain, its holder only records or forwards.
+        while (!chain_lock.try_lock()) {
+            if (mode == ChainLockMode::try_only) break;
+            bool remaining{};
+            {
+                std::lock_guard lock(order.mx);
+                remaining = std::any_of(order.held.begin(), order.held.end(), [&](const HeldAppRelease& held) {
+                    return held.chain == chain && held.submits < before_submit && held.time < before;});
+            }
+            if (!remaining) break;
+            std::this_thread::yield();
+        }
+        if (!chain_lock.owns_lock()) {skipped.push_back(chain); continue;}
+        // Another thread may have forwarded some while this one waited for the chain.
+        forward_chain_app_releases_locked(why, chain, before_submit, before);
+        if (only) return;
+    }
+}
+
+// A presenter frame that carries the app's own layers (menu, overlays)
+// references their images: those chains' held releases go first.
+void forward_referenced_app_releases(const XrFrameEndInfo* const info) {
+    if (!info || !app_release_order.pending.load(std::memory_order_acquire)) return;
+    std::vector<XrSwapchain> used;
+    bool unknown{};
+    for (std::uint32_t i = 0; info->layers && i < info->layerCount; ++i) {
+        const auto* layer = info->layers[i];
+        if (!layer) continue;
+        switch (layer->type) {
+        case XR_TYPE_COMPOSITION_LAYER_PROJECTION: {
+            const auto* projection = reinterpret_cast<const XrCompositionLayerProjection*>(layer);
+            for (std::uint32_t view = 0; projection->views && view < projection->viewCount; ++view) {
+                used.push_back(projection->views[view].subImage.swapchain);
+                for (auto* next = static_cast<const XrBaseInStructure*>(projection->views[view].next); next; next = next->next)
+                    if (next->type == XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR)
+                        used.push_back(reinterpret_cast<const XrCompositionLayerDepthInfoKHR*>(next)->subImage.swapchain);
+            }
+            break;
+        }
+        case XR_TYPE_COMPOSITION_LAYER_QUAD:
+            used.push_back(reinterpret_cast<const XrCompositionLayerQuad*>(layer)->subImage.swapchain); break;
+        case XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR:
+            used.push_back(reinterpret_cast<const XrCompositionLayerCylinderKHR*>(layer)->subImage.swapchain); break;
+        case XR_TYPE_COMPOSITION_LAYER_EQUIRECT_KHR:
+            used.push_back(reinterpret_cast<const XrCompositionLayerEquirectKHR*>(layer)->subImage.swapchain); break;
+        case XR_TYPE_COMPOSITION_LAYER_EQUIRECT2_KHR:
+            used.push_back(reinterpret_cast<const XrCompositionLayerEquirect2KHR*>(layer)->subImage.swapchain); break;
+        case XR_TYPE_COMPOSITION_LAYER_CUBE_KHR:
+            used.push_back(reinterpret_cast<const XrCompositionLayerCubeKHR*>(layer)->swapchain); break;
+        default: unknown = true; break;
+        }
+    }
+    if (unknown) {forward_held_app_releases(AppReleaseForward::referenced); return;}
+    std::vector<XrSwapchain> held;
+    {
+        std::lock_guard lock(app_release_order.mx);
+        for (const auto& release : app_release_order.held)
+            if (std::find(used.begin(), used.end(), release.chain) != used.end() &&
+                std::find(held.begin(), held.end(), release.chain) == held.end()) held.push_back(release.chain);
+    }
+    for (const auto chain : held) forward_held_app_releases(AppReleaseForward::referenced, chain);
+}
 
 void populate_dispatch(
     Dispatch& dispatch,
@@ -431,6 +661,13 @@ struct SwapchainState {
     bool has_released{};
 };
 
+// Hold state_mutex. Whether the app's releases wait for the presenter's next
+// submission: only while the D3D12 FG presenter uploads on the runtime's own
+// queue and owns the runtime frames.
+bool holds_app_releases_locked(const SessionState& session) noexcept {
+    return session.runtime_order && session.running && session.graphics_api == 12 && !session.quad_capture &&
+        session.fg && session.fg->runtime_queue && !session.native_frame_begun;
+}
 // Hold state_mutex. The runtime queue's counters every 10 s.
 void note_runtime_queue_counters_locked(SessionState& session) noexcept {
     auto* order = session.runtime_order.get();
@@ -440,9 +677,25 @@ void note_runtime_queue_counters_locked(SessionState& session) noexcept {
     order->next_report_tick = now + 10000;
     const auto uploads = session.fg ? session.fg->runtime_upload_waits.load() : 0;
     const auto unordered = session.fg ? session.fg->runtime_upload_unordered.load() : 0;
-    log_startup("Runtime queue: counters handoffs=%llu failures=%llu presenter_upload_gpu_waits=%llu unordered_uploads=%llu\n",
+    const auto backlog_skips = session.fg ? session.fg->fg_backlog_skips.load() : 0;
+    const double backlog_skip_wait_ms = session.fg ? session.fg->fg_backlog_skip_wait_ms.load() : 0.;
+    const auto& releases = app_release_order;
+    const auto forwards = [&](const AppReleaseForward why) {
+        return static_cast<unsigned long long>(releases.forwards[static_cast<std::size_t>(why)].load());
+    };
+    log_startup("Runtime queue: counters handoffs=%llu failures=%llu presenter_upload_gpu_waits=%llu unordered_uploads=%llu "
+        "app_releases held=%llu after_submit=%llu safety_forwards acquire=%llu wait=%llu destroy=%llu passthrough=%llu referenced=%llu stopped=%llu aged=%llu signal_failed=%llu "
+        "pending=%zu max_pending=%zu release_failures=%llu signal_failures=%llu wait_fallbacks=%llu "
+        "fg_backlog_skips=%llu last_skip_worker_wait_ms=%.1f\n",
         static_cast<unsigned long long>(order->handoffs.load()), static_cast<unsigned long long>(order->failures.load()),
-        static_cast<unsigned long long>(uploads), static_cast<unsigned long long>(unordered));
+        static_cast<unsigned long long>(uploads), static_cast<unsigned long long>(unordered),
+        static_cast<unsigned long long>(releases.held_total.load()), forwards(AppReleaseForward::after_submit),
+        forwards(AppReleaseForward::acquire), forwards(AppReleaseForward::wait), forwards(AppReleaseForward::destroy),
+        forwards(AppReleaseForward::passthrough), forwards(AppReleaseForward::referenced), forwards(AppReleaseForward::stopped), forwards(AppReleaseForward::aged),
+        forwards(AppReleaseForward::signal_failed),
+        releases.pending.load(), releases.max_pending.load(), static_cast<unsigned long long>(releases.failures.load()),
+        static_cast<unsigned long long>(releases.signal_failures.load()), static_cast<unsigned long long>(releases.wait_fallbacks.load()),
+        static_cast<unsigned long long>(backlog_skips), backlog_skip_wait_ms);
 }
 struct InstanceState {
     bool quad_capture_enabled{};
@@ -509,6 +762,20 @@ std::mutex menu_mutex;
 std::unordered_map<XrInstance, InstanceState> instances;
 std::unordered_map<XrSession, SessionState> sessions;
 std::unordered_map<XrSwapchain, SwapchainState> swapchains;
+// At the app's frame calls: forward held releases once the session stops
+// holding them (FG off, presenter replaced), and any held longer than 30 ms.
+void settle_held_app_releases(const XrSession session) {
+    if (!app_release_order.pending.load(std::memory_order_acquire)) return;
+    bool holding{};
+    {
+        std::lock_guard lock(state_mutex);
+        const auto found = sessions.find(session);
+        holding = found != sessions.end() && holds_app_releases_locked(found->second);
+    }
+    if (!holding) forward_held_app_releases(AppReleaseForward::stopped);
+    else forward_held_app_releases(AppReleaseForward::aged, XR_NULL_HANDLE, UINT64_MAX,
+        std::chrono::steady_clock::now() - std::chrono::milliseconds(30));
+}
 // Frame submissions can outlive the application's reference space after recenter.
 // Keep independent runtime spaces for queued frames; application destruction
 // still forwards immediately and preserves the runtime's return value.
@@ -816,8 +1083,21 @@ void unpublish_menu(const XrSession session) {
     if (found != published_menus.end()) found->second.swapchain = XR_NULL_HANDLE;
 }
 
+XrResult presenter_end_frame_with_menu_locked(XrSession session, const XrFrameEndInfo* info);
 XRAPI_ATTR XrResult XRAPI_CALL presenter_end_frame_with_menu(
     const XrSession session, const XrFrameEndInfo* const info) {
+    // The presenter's upload and SteamVR's copy for this frame are queued on
+    // the runtime's queue now: app releases held before it began follow them.
+    const auto started = app_release_order.presenter_submits.fetch_add(1) + 1;
+    forward_referenced_app_releases(info);
+    const auto result = presenter_end_frame_with_menu_locked(session, info);
+    // A busy chain is the app inside a call on it, which forwards the chain's
+    // releases itself first: never stall the presenter behind an app image wait.
+    forward_held_app_releases(AppReleaseForward::after_submit, XR_NULL_HANDLE, started,
+        std::chrono::steady_clock::time_point::max(), ChainLockMode::try_only);
+    return result;
+}
+XrResult presenter_end_frame_with_menu_locked(const XrSession session, const XrFrameEndInfo* const info) {
     std::shared_lock lifetime(published_menu_lifetime);
     PublishedMenu menu;
     {
@@ -2736,35 +3016,12 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrGetSystemProperties(
         : next(instance, system_id, properties);
 }
 
-// SteamVR only, per the FG setting "SteamVR: separate runtime queue"
-// (FgSteamVrRuntimeQueue, default on). Read at session creation: from the
-// loaded runtime module, or, since UEVR creates its session before it loads
-// that module, from the UEVR profile's CheekyFoveatedDLSS.ini.
+// Automatic for SteamVR with D3D12 (the caller checks the D3D12 binding):
+// SteamVR copies submitted D3D12 images on the binding's queue, so it always
+// gets the layer-owned queue. Other runtimes keep the game's queue.
 bool runtime_queue_wanted(const std::string& runtime_name, const char*& reason) noexcept {
     if (runtime_name.find("SteamVR") == std::string::npos) { reason = "not SteamVR"; return false; }
-    const auto runtime = GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll");
-    const auto query = runtime ? reinterpret_cast<CheekyFgPacingOptionsFn>(
-        GetProcAddress(runtime, "CheekyFG_GetPacingOptionsV1")) : nullptr;
-    CheekyFgPacingOptions options;
-    if (query && query(&options)) {
-        const bool on = options.steamvr_runtime_queue != 0;
-        reason = on ? "on (FgSteamVrRuntimeQueue=1 from the runtime module)" : "off (FgSteamVrRuntimeQueue=0 from the runtime module)";
-        return on;
-    }
-    wchar_t appdata[MAX_PATH]{};
-    wchar_t executable[MAX_PATH]{};
-    if (GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH) &&
-        GetModuleFileNameW(nullptr, executable, MAX_PATH)) {
-        std::error_code error;
-        const auto ini = std::filesystem::path(appdata) / L"UnrealVRMod" /
-            std::filesystem::path(executable).stem() / L"CheekyFoveatedDLSS.ini";
-        if (std::filesystem::exists(ini, error)) {
-            const bool on = GetPrivateProfileIntW(L"CheekyFoveatedDLSS", L"FgSteamVrRuntimeQueue", 1, ini.c_str()) != 0;
-            reason = on ? "on (FgSteamVrRuntimeQueue=1 from the UEVR profile settings)" : "off (FgSteamVrRuntimeQueue=0 from the UEVR profile settings)";
-            return on;
-        }
-    }
-    reason = "on (default; no runtime module or UEVR profile settings)";
+    reason = "on (automatic for SteamVR with D3D12)";
     return true;
 }
 
@@ -2957,9 +3214,14 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
         if (space != XR_NULL_HANDLE) static_cast<void>(dispatch.destroy_space(space));
     if (dispatch.destroy_space) for (const auto space : host_menu_spaces)
         if (space != XR_NULL_HANDLE) static_cast<void>(dispatch.destroy_space(space));
+    forward_held_app_releases(AppReleaseForward::stopped);
     const auto result = dispatch.destroy_session == nullptr
         ? XR_ERROR_FUNCTION_UNSUPPORTED
         : dispatch.destroy_session(session);
+    {
+        std::lock_guard lock(app_release_order.mx);
+        app_release_order.chains.clear(); // One session at a time; its swapchains went with it.
+    }
     if (order) {
         {
             std::lock_guard lock(runtime_order_mutex);
@@ -3841,9 +4103,20 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySwapchain(
             buffered->forget_swapchain(swapchain);
         if(fg_to_forget->interop11)fg_to_forget->interop11->forget(swapchain);
     }
-    return next == nullptr
-        ? XR_ERROR_FUNCTION_UNSUPPORTED
-        : next(swapchain);
+    XrResult result{XR_ERROR_FUNCTION_UNSUPPORTED};
+    {
+        // Held releases reach the runtime while the chain exists, and no other
+        // thread forwards a call on it during the destroy.
+        const auto sync = app_release_chain(swapchain);
+        std::lock_guard chain_lock(sync->mx);
+        forward_chain_app_releases_locked(AppReleaseForward::destroy, swapchain);
+        if (next) result = next(swapchain);
+    }
+    {
+        std::lock_guard lock(app_release_order.mx);
+        app_release_order.chains.erase(swapchain);
+    }
+    return result;
 }
 
 extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEnumerateSwapchainImages(
@@ -3926,7 +4199,15 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrAcquireSwapchainImage(
         next = instance->dispatch.acquire_swapchain_image;
     }
     if (next == nullptr) return XR_ERROR_FUNCTION_UNSUPPORTED;
-    const auto result = next(swapchain, acquire_info, index);
+    XrResult result{};
+    {
+        // External synchronization: held releases first, then the acquire,
+        // with no other forwarded call on the chain in between.
+        const auto sync = app_release_chain(swapchain);
+        std::lock_guard chain_lock(sync->mx);
+        forward_chain_app_releases_locked(AppReleaseForward::acquire, swapchain);
+        result = next(swapchain, acquire_info, index);
+    }
     if (XR_SUCCEEDED(result) && index != nullptr) {
         std::lock_guard lock(state_mutex);
         const auto swapchain_it = swapchains.find(swapchain);
@@ -3964,7 +4245,13 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrWaitSwapchainImage(
     }
     if (!next) return XR_ERROR_FUNCTION_UNSUPPORTED;
     const auto wait_start=cheeky::fg::TimingClock::now();
-    const auto result = next(swapchain, wait_info);
+    XrResult result{};
+    {
+        const auto sync = app_release_chain(swapchain);
+        std::lock_guard chain_lock(sync->mx);
+        forward_chain_app_releases_locked(AppReleaseForward::wait, swapchain);
+        result = next(swapchain, wait_info);
+    }
     if(presenter)presenter->note_app_image_wait(cheeky::fg::elapsed_ms(wait_start));
     if (result == XR_SUCCESS || result == XR_SESSION_LOSS_PENDING) {
         std::lock_guard lock(state_mutex);
@@ -3987,6 +4274,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
     XrSession session{XR_NULL_HANDLE};
     std::uint32_t acquired_index{};
     bool has_acquired{};
+    bool hold{};
     {
         std::lock_guard lock(state_mutex);
         const auto swapchain_it = swapchains.find(swapchain);
@@ -3999,6 +4287,10 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
         next = instance->dispatch.release_swapchain_image;
         auto& chain = swapchain_it->second;
         auto owner = sessions.find(session);
+        // Only a valid release (oldest image acquired and waited) without
+        // extension structures is held; the runtime judges the rest at once.
+        hold = next && owner != sessions.end() && holds_app_releases_locked(owner->second) &&
+            !chain.acquired_images.empty() && chain.acquired_images.front().second && (!release_info || !release_info->next);
         if (next && owner != sessions.end() && !chain.acquired_images.empty() && chain.acquired_images.front().second &&
             acquired_index < chain.calibration_images.size() &&
             (chain.create_info.usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT)) {
@@ -4053,7 +4345,18 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
     }
 
     const auto submit=[&]{return next(swapchain,release_info);};
-    const auto result = fg_presenter?fg_presenter->runtime_dispatch(submit):submit();
+    XrResult result{XR_SUCCESS};
+    {
+        const auto sync = app_release_chain(swapchain);
+        std::lock_guard chain_lock(sync->mx);
+        // Held: the game queue's Signal now, the release after the presenter's
+        // next submission (AppReleaseOrder). If the Signal fails, forward now.
+        if (!hold || !hold_app_release(swapchain, sync)) {
+            forward_chain_app_releases_locked(hold ? AppReleaseForward::signal_failed : AppReleaseForward::stopped,
+                swapchain); // Keep the chain's order.
+            result = fg_presenter?fg_presenter->runtime_dispatch(submit):submit();
+        }
+    }
     {
         std::lock_guard lock(state_mutex);
         auto owner = sessions.find(session);
@@ -4172,6 +4475,7 @@ XrResult wait_frame_once(XrSession session,const XrFrameWaitInfo* info,XrFrameSt
 extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrWaitFrame(
     const XrSession session, const XrFrameWaitInfo* const info,
     XrFrameState* const state) {
+    settle_held_app_releases(session);
     return wait_frame_once(session,info,state,true);
 }
 XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const info,
@@ -4545,6 +4849,7 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetDirectOutputDetailsV1(
 }
 extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginFrame(
     const XrSession session, const XrFrameBeginInfo* info) {
+    settle_held_app_releases(session);
     PFN_xrBeginFrame next{};
     std::shared_ptr<cheeky::fg::Presenter> presenter;
     cheeky::fg::AppFrameCallTimer app_timer{presenter,0};
@@ -4581,6 +4886,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
     const XrFrameEndInfo* const frame_end_info
 ) {
     struct AgeRetiredChains {XrSession session;~AgeRetiredChains(){age_retired_chains(session,false);}} age_retired{session};
+    settle_held_app_releases(session);
     std::shared_ptr<cheeky::quad_capture::Compositor> quad;
     std::shared_ptr<cheeky::fg::Presenter> quad_presenter;
     Dispatch quad_dispatch{};
@@ -4683,7 +4989,10 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
             if(const auto buffered=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(presenter))
                 return buffered->end_frame(info,release_indices,fg_projection,submission_diagnostic);
         }
-        return presenter?presenter->end_frame(info,release_indices,fg_projection):next(session,info);};
+        if(presenter)return presenter->end_frame(info,release_indices,fg_projection);
+        // The app's own frame references its images: they go to the runtime first.
+        forward_held_app_releases(AppReleaseForward::passthrough);
+        return next(session,info);};
     const auto result = menu_session ? submit_menu_frame(frame_end_info,menu_dispatch,*menu_session,bool(presenter),downstream)
                                      : downstream(frame_end_info);
     menu_lock.unlock();

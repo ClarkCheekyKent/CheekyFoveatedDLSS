@@ -1277,10 +1277,6 @@ void draw_fg(Settings& settings, std::string_view snapshot, bool dx11) {
         ImGui::Checkbox("Extra frame slots (more VRAM)", &s.extra_frame_slots);
         if (s.extra_frame_slots)
             ImGui::TextWrapped("Keeps two additional stereo capture slots available while frame generation is in flight. Uses more VRAM.");
-        ImGui::Checkbox("SteamVR: separate runtime queue (applies after game restart)", &s.steamvr_runtime_queue);
-        ImGui::TextWrapped("SteamVR with DX12 only: gives SteamVR its own GPU queue so submitting frames does not wait for the game's GPU work. Turn off if SteamVR misbehaves. Takes effect the next time the game starts.");
-        ImGui::Checkbox("Late submit: submit FG frames one refresh before display (lower latency)", &s.late_submit);
-        ImGui::TextWrapped("Only with the SteamVR runtime queue above. Holds each frame until one refresh (plus a measured margin) before display instead of two, so the game starts its next frame later and input is fresher. Applies immediately.");
         if(native_shader11())ImGui::TextWrapped("Native D3D11 records every stage on the game's immediate context, so the separate DX12 GPU queues do not apply.");
         else{
         const bool flow_queue=cheeky_fg_uses_flow(runs(s.center_method),runs(s.peripheral_method),s.foveated||quad);

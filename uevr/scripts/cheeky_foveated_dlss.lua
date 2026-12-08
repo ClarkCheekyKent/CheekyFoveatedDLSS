@@ -85,7 +85,7 @@ uevr.sdk.callbacks.on_lua_event(function(event, text)
     status = value
     -- A reconnect can reach an older runtime. Drop unsupported optional drafts
     -- before automatic flush or Apply can resend them to that runtime.
-    for _, key in ipairs({"FgAutoMultiplier", "FgMultiplier", "FgDlssgPreset", "FgReleasePoint", "FgPacingClock", "FgTargetRefreshHz", "FgLimitGpuAhead", "FgSteamVrRuntimeQueue", "FgLateSubmit", "FgCarryMissedTicks", "FgPacingHeadroom", "FgExtraFrameSlots", "FgForceReflexOff", "FgLatencyDiagnostics", "FgDirectXrOutput", "FgWaitForCompletion", "FgResolutionPercent", "FgPeripheralPercent", "FgPeripheralMethod", "FgCenterMethod", "FgOpticalCenterPreset", "FgOpticalPeripheralPreset", "FgOpticalCenterPercent", "FgOpticalPeripheralPercent", "FgOpticalCenterGrid", "FgOpticalPeripheralGrid", "FgEnabled", "FgFoveated", "FgMatchSrRegion", "FgShowBorder", "FgWidth", "FgHeight", "FgXOffset", "FgYOffset", "FgFeather", "FixMotionBlur", "NrProcessingOrder", "NrUniversalMotion", "NrUniversalDepth", "NrOpticalShare", "NrOpticalPreset", "NrOpticalPercent", "NrOpticalGrid", "AfwManualCoverage", "AfwAutomaticCoverage", "AfwWarpMargin", "EyeCalibrationContinuous", "EyeCalibrationMethod"}) do
+    for _, key in ipairs({"FgAutoMultiplier", "FgMultiplier", "FgDlssgPreset", "FgReleasePoint", "FgPacingClock", "FgTargetRefreshHz", "FgLimitGpuAhead", "FgCarryMissedTicks", "FgPacingHeadroom", "FgExtraFrameSlots", "FgForceReflexOff", "FgLatencyDiagnostics", "FgDirectXrOutput", "FgWaitForCompletion", "FgResolutionPercent", "FgPeripheralPercent", "FgPeripheralMethod", "FgCenterMethod", "FgOpticalCenterPreset", "FgOpticalPeripheralPreset", "FgOpticalCenterPercent", "FgOpticalPeripheralPercent", "FgOpticalCenterGrid", "FgOpticalPeripheralGrid", "FgEnabled", "FgFoveated", "FgMatchSrRegion", "FgShowBorder", "FgWidth", "FgHeight", "FgXOffset", "FgYOffset", "FgFeather", "FixMotionBlur", "NrProcessingOrder", "NrUniversalMotion", "NrUniversalDepth", "NrOpticalShare", "NrOpticalPreset", "NrOpticalPercent", "NrOpticalGrid", "AfwManualCoverage", "AfwAutomaticCoverage", "AfwWarpMargin", "EyeCalibrationContinuous", "EyeCalibrationMethod"}) do
         if value.settings[key] == nil then
             draft[key], dirty[key] = nil, nil
             ready_edits[key], slider_edits[key] = nil, nil
@@ -898,14 +898,6 @@ uevr.lua.add_script_panel("Cheeky Foveated DLSS", function()
                     if draft.FgExtraFrameSlots then
                         text("Keeps two additional stereo capture slots available while frame generation is in flight. Uses more VRAM.")
                     end
-                end
-                if draft.FgSteamVrRuntimeQueue ~= nil then
-                    check("SteamVR: separate runtime queue (applies after game restart)", "FgSteamVrRuntimeQueue")
-                    text("SteamVR with DX12 only: gives SteamVR its own GPU queue so submitting frames does not wait for the game's GPU work. Turn off if SteamVR misbehaves. Takes effect the next time the game starts.")
-                end
-                if draft.FgLateSubmit ~= nil then
-                    check("Late submit: submit FG frames one refresh before display (lower latency)", "FgLateSubmit")
-                    text("Only with the SteamVR runtime queue above. Holds each frame until one refresh (plus a measured margin) before display instead of two, so the game starts its next frame later and input is fresher. Applies immediately.")
                 end
                 if native_shader11 then
                     text("Native D3D11 records every stage on the game's immediate context, so the separate DX12 GPU queues do not apply.")

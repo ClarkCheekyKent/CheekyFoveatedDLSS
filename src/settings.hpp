@@ -89,8 +89,6 @@ struct Settings {
         std::uint32_t direct_xr_output{}; // Experimental: acquire final XR images before FG; default uses compact intermediates.
         bool native11_skip_identity_crop{false}; // Native D3D11: reuse a whole-image eye capture instead of copying it again.
         bool limit_gpu_ahead{false}; // Release Never: wait while the previous frame is not yet captured on the GPU.
-        bool steamvr_runtime_queue{true}; // SteamVR D3D12: give the runtime a layer-owned queue. Applies at session creation (game restart).
-        bool late_submit{true}; // With that queue: submit FG frames one refresh before display instead of two. Live.
         bool carry_missed_ticks{false}; // Retained for old settings; no timer credits are accumulated.
         bool pacing_headroom{false}; // Retained for old settings; adaptive pacing is retired.
         bool extra_frame_slots{true}; // 5 capture slots instead of 3; costs two more stereo color copies of VRAM.

@@ -341,21 +341,23 @@ after the game configured Reflex, only its prior low-latency enable state can
 be recovered; reapply the game's Reflex setting to restore Boost/frame-limit
 options that were set before injection.
 
-Two SteamVR latency toggles are also under **FG → Advanced settings** (UEVR
-panel and standalone overlay). They only matter for DX12 games on SteamVR:
+For DX12 games on SteamVR, the OpenXR layer always gives SteamVR a GPU queue
+of its own, so submitting frames does not wait for the game's queued GPU work.
+There is no setting for it; the OpenXR log confirms it when the game starts its
+VR session (`Runtime queue: on (automatic for SteamVR with D3D12)`).
 
-- **SteamVR: separate runtime queue** (`FgSteamVrRuntimeQueue=1`, default on)
-  gives SteamVR a GPU queue owned by the OpenXR layer, so submitting frames does
-  not wait for the game's queued GPU work. The layer reads it when the game
-  starts its VR session, so changes apply after a game restart. The OpenXR log
-  shows the value and where it came from (`Runtime queue: on (...)`).
-- **Late submit** (`FgLateSubmit=1`, default on) submits FG frames one refresh
-  (plus a measured margin) before display instead of two, so the game starts its
-  next frame later with fresher input. It applies immediately and only while the
-  separate runtime queue is active.
+While FG runs on the separate runtime queue, the layer hands each game image to
+SteamVR right after the FG presenter's next frame submission, so SteamVR never
+waits for the game's next frame on the GPU. The OpenXR log prints a `Runtime
+queue: counters` line every 10 seconds (queue handoffs, how game images were
+handed over, FG upload waits, and FG backlog skips).
 
-With the separate runtime queue, the OpenXR log prints a `Runtime queue:
-counters` line every 10 seconds (queue handoffs, failures and FG upload waits).
+If a hitch leaves the FG worker a frame behind, its next job would reach the
+GPU after the game's following frame and keep the frame rate stuck low. When a
+job has waited for the busy worker longer than a third of the game's frame
+interval, FG shows that real frame without generating one (at most once every
+500 ms), which lets it catch up. The FG log and the counters line report these
+as `fg_backlog_skips`.
 
 Choose **FG multiplier** in the standalone/OptiScaler FG tab or UEVR FG panel:
 **2x** (default), **3x**, or **4x** (`FgMultiplier=2`, `3`, or `4`). These produce
