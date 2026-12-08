@@ -193,6 +193,28 @@ void settings_tests(const std::filesystem::path& root) {
         require(read_settings_file(path,restored,error)&&restored.fg.release_point==2,"Migrate old completion checkbox with fresh-only default");
         {std::ofstream out(path);out<<"[CheekyFoveatedDLSS]\nFgReleasePoint=1\nFgWaitForCompletion=1\n";}
         require(read_settings_file(path,restored,error)&&restored.fg.release_point==1,"Explicit release point overrides legacy key");
+        {
+            // SteamVR latency toggles: runtime queue and late submit default on.
+            Settings steamvr;
+            require(steamvr.fg.steamvr_runtime_queue&&steamvr.fg.late_submit,"SteamVR latency toggles have their defaults");
+            for(const auto key:{"FgSteamVrRuntimeQueue","FgLateSubmit"}){
+                require(!set_named_setting(steamvr,key,"invalid")&&!set_named_setting(steamvr,key,"2"),"SteamVR latency toggles reject non-boolean values");
+                require(setting_groups_json().find(std::string("\"")+key+"\":\"fg\"")!=std::string::npos,"SteamVR latency toggles belong to the FG group");
+            }
+            require(steamvr.fg.steamvr_runtime_queue&&steamvr.fg.late_submit,"Invalid values keep the SteamVR latency toggles");
+            const auto saved=serialize_settings(steamvr);
+            require(saved.find("FgSteamVrRuntimeQueue=1")!=std::string::npos&&saved.find("FgLateSubmit=1")!=std::string::npos,"SteamVR latency toggles are persisted with their defaults");
+            require(set_named_setting(steamvr,"FgSteamVrRuntimeQueue","false")&&set_named_setting(steamvr,"FgLateSubmit","0"),"SteamVR latency toggles accept booleans");
+            require(write_settings_file(path,steamvr,error),"Save SteamVR latency toggles");
+            Settings loaded;
+            require(read_settings_file(path,loaded,error)&&!loaded.fg.steamvr_runtime_queue&&!loaded.fg.late_submit,
+                "SteamVR latency toggles survive restart");
+            require(reset_settings_group(loaded,"fg")&&loaded.fg.steamvr_runtime_queue&&loaded.fg.late_submit,
+                "FG reset restores the SteamVR latency toggle defaults");
+            {std::ofstream out(path);out<<"[CheekyFoveatedDLSS]\nWidth=0.4\n";}
+            require(read_settings_file(path,loaded,error)&&loaded.fg.steamvr_runtime_queue&&loaded.fg.late_submit,
+                "Old profiles get the SteamVR latency toggle defaults");
+        }
         fg.fg.width=5;fg.fg.height=-1;fg.fg.feather=3;
         update_settings(fg);
         require(current_settings().fg.enabled && current_settings().fg.width==1 && current_settings().fg.height==0.2f &&
@@ -639,6 +661,21 @@ int main(int argc, char** argv) {
                 control_fn(&control)&&control.configuration==fixed_configuration,"Auto toggle retains the source configuration and temporal history");
             automatic.abi=1;require(!automatic_fn(&automatic),"Rate V2 rejects old ABI");
             command("1\n912\nset\nFgAutoMultiplier=false");
+            const auto pacing_fn=reinterpret_cast<CheekyFgPacingOptionsFn>(GetProcAddress(runtime,"CheekyFG_GetPacingOptionsV1"));
+            CheekyFgPacingOptions pacing;
+            require(pacing_fn&&pacing_fn(&pacing)&&pacing.steamvr_runtime_queue==1&&pacing.late_submit==1,
+                "SteamVR latency toggles reach the layer with their defaults");
+            command("1\n960\nset\nFgSteamVrRuntimeQueue=false\nFgLateSubmit=false");
+            pacing={};
+            require(pacing_fn(&pacing)&&pacing.steamvr_runtime_queue==0&&pacing.late_submit==0,
+                "SteamVR latency toggles reach the layer export");
+            pacing={};pacing.size=offsetof(CheekyFgPacingOptions,steamvr_runtime_queue);
+            require(pacing_fn(&pacing)&&pacing.steamvr_runtime_queue==0&&pacing.late_submit==0,
+                "Older layers' shorter pacing options are not written past their size");
+            command("1\n961\nset\nFgSteamVrRuntimeQueue=true\nFgLateSubmit=true");
+            pacing={};
+            require(pacing_fn(&pacing)&&pacing.steamvr_runtime_queue==1&&pacing.late_submit==1,
+                "SteamVR latency toggles restore their defaults");
             command("1\n903\nset\nEnabled=false");
             command("1\n905\nset\nFgReleasePoint=0");
             require(snapshot(get).find("\"FgReleasePoint\":0")!=std::string::npos,
@@ -731,6 +768,17 @@ int main(int argc, char** argv) {
                 "Universal NR remains enabled with zero vectors while FG stays disabled");
             command("1\n944\nsave");
             Settings native_nr_saved;std::string native_nr_error;
+            // The persistence worker writes asynchronously; reading the file
+            // while it is replaced would also make that write fail.
+            const auto snapshot_number=[](const std::string& text,const char* key)->std::string{
+                const auto at=text.find(key);if(at==std::string::npos)return {};
+                const auto begin=at+std::string_view(key).size();return text.substr(begin,text.find_first_not_of("0123456789",begin)-begin);};
+            for(int i=0;i<300;++i){
+                const auto text=snapshot(get);
+                const auto revision=snapshot_number(text,"\"revision\":"),saved=snapshot_number(text,"\"saved_revision\":");
+                if(!revision.empty()&&revision==saved)break;
+                Sleep(10);
+            }
             require(read_settings_file(root/"CheekyFoveatedDLSS.ini",native_nr_saved,native_nr_error)&&
                 native_nr_saved.nr_universal.motion==2&&!native_nr_saved.fg.enabled,
                 "Native NR and no-motion preference persist independently of FG");

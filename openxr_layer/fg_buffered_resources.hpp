@@ -33,6 +33,10 @@ struct BufferedResources12 {
     CheekyFgDirectOutputFn direct_output_query{};
 
     Transport producer,output,uploads;
+    // With a layer-owned runtime queue, uploads run there. A source without a
+    // writer stamp falls back to following the whole game queue through this.
+    ComPtr<ID3D12Fence> upload_order_fence;
+    std::uint64_t upload_order_value{};
     // Shared game queue by default. Optical-flow jobs may select a separate
     // HIGH queue, allocated on demand. Capture and presentation stay on game.
     ComPtr<ID3D12CommandQueue> generation_queue;

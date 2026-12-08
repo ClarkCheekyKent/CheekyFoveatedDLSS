@@ -118,6 +118,74 @@ struct Dispatch {
     PFN_xrEndFrame end_frame{};
 };
 
+// SteamVR copies each submitted D3D12 image (D3D11On12 with keyed mutexes) on
+// the queue from the graphics binding, and xrEndFrame blocks until that copy
+// can run. On the game's queue the copy waits behind the game's next frame,
+// which caps the real frame rate well below what the GPU can do. A
+// layer-owned queue in the binding keeps the runtime's work off the game's
+// queue. Fences hand each swapchain image between the two queues: every image
+// wait and release forwarded to the runtime, by the app or by the layer, goes
+// through the wrappers below.
+struct RuntimeQueueOrder {
+    std::mutex mx;
+    Microsoft::WRL::ComPtr<ID3D12CommandQueue> game, runtime;
+    // One fence per direction, so each is only signaled from one queue.
+    Microsoft::WRL::ComPtr<ID3D12Fence> to_runtime, to_game;
+    std::uint64_t to_runtime_value{}, to_game_value{};
+    std::atomic<std::uint64_t> handoffs{}, failures{};
+    // Before a release: the runtime's queue follows the writes already queued.
+    void runtime_after_game() noexcept {handoff(game.Get(),runtime.Get(),to_runtime.Get(),to_runtime_value);}
+    // After a wait: further writes to the image follow the runtime's access.
+    void game_after_runtime() noexcept {handoff(runtime.Get(),game.Get(),to_game.Get(),to_game_value);}
+    void handoff(ID3D12CommandQueue* from,ID3D12CommandQueue* to,ID3D12Fence* fence,std::uint64_t& value) noexcept {
+        std::lock_guard lock(mx);
+        const auto next=value+1;
+        if(FAILED(from->Signal(fence,next))){failures.fetch_add(1,std::memory_order_relaxed);return;}
+        value=next;
+        if(FAILED(to->Wait(fence,next)))failures.fetch_add(1,std::memory_order_relaxed);
+        else handoffs.fetch_add(1,std::memory_order_relaxed);
+    }
+    ULONGLONG next_report_tick{}; // Hold state_mutex. Periodic counter log.
+    // Idle the runtime's queue (and with it every pending handoff) before release.
+    void drain() noexcept {
+        std::lock_guard lock(mx);
+        const auto next=to_game_value+1;
+        const HANDLE event=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        if(event&&SUCCEEDED(runtime->Signal(to_game.Get(),next))){
+            to_game_value=next;
+            if(SUCCEEDED(to_game->SetEventOnCompletion(next,event)))WaitForSingleObject(event,2000);
+        }
+        if(event)CloseHandle(event);
+    }
+};
+// OpenXR apps run one session at a time; it owns the active handoff.
+std::mutex runtime_order_mutex;
+std::shared_ptr<RuntimeQueueOrder> runtime_order;
+std::atomic<PFN_xrWaitSwapchainImage> runtime_wait_swapchain_image{};
+std::atomic<PFN_xrReleaseSwapchainImage> runtime_release_swapchain_image{};
+std::shared_ptr<RuntimeQueueOrder> active_runtime_order() noexcept {
+    std::lock_guard lock(runtime_order_mutex);
+    return runtime_order;
+}
+XRAPI_ATTR XrResult XRAPI_CALL ordered_wait_swapchain_image(
+    const XrSwapchain swapchain, const XrSwapchainImageWaitInfo* const info) {
+    const auto next=runtime_wait_swapchain_image.load();
+    if(!next)return XR_ERROR_FUNCTION_UNSUPPORTED;
+    const auto result=next(swapchain,info);
+    if(result==XR_SUCCESS||result==XR_SESSION_LOSS_PENDING)
+        if(const auto order=active_runtime_order())order->game_after_runtime();
+    return result;
+}
+XRAPI_ATTR XrResult XRAPI_CALL ordered_release_swapchain_image(
+    const XrSwapchain swapchain, const XrSwapchainImageReleaseInfo* const info) {
+    const auto next=runtime_release_swapchain_image.load();
+    if(!next)return XR_ERROR_FUNCTION_UNSUPPORTED;
+    if(const auto order=active_runtime_order())order->runtime_after_game();
+    return next(swapchain,info);
+}
+
+void log_startup(const char* format, ...) noexcept;
+
 void populate_dispatch(
     Dispatch& dispatch,
     const XrInstance instance,
@@ -177,6 +245,14 @@ void populate_dispatch(
     CHEEKY_LOAD(begin_frame, BeginFrame);
     CHEEKY_LOAD(end_frame, EndFrame);
 #undef CHEEKY_LOAD
+    // Every wait and release the layer forwards (app, FG presenter, quad
+    // compositor, menu) passes the queue handoff when it is active.
+    if (dispatch.wait_swapchain_image && dispatch.release_swapchain_image) {
+        runtime_wait_swapchain_image.store(dispatch.wait_swapchain_image);
+        runtime_release_swapchain_image.store(dispatch.release_swapchain_image);
+        dispatch.wait_swapchain_image = ordered_wait_swapchain_image;
+        dispatch.release_swapchain_image = ordered_release_swapchain_image;
+    }
 }
 
 struct SubmittedView {
@@ -266,6 +342,7 @@ struct SessionState {
     unsigned graphics_api{};
     void* graphics_device{};
     void* graphics_queue{};
+    std::shared_ptr<RuntimeQueueOrder> runtime_order; // Set when the runtime got a layer-owned queue.
     XrSession session{XR_NULL_HANDLE};
     XrInstance instance{XR_NULL_HANDLE};
     XrSystemId system_id{XR_NULL_SYSTEM_ID};
@@ -354,6 +431,19 @@ struct SwapchainState {
     bool has_released{};
 };
 
+// Hold state_mutex. The runtime queue's counters every 10 s.
+void note_runtime_queue_counters_locked(SessionState& session) noexcept {
+    auto* order = session.runtime_order.get();
+    if (!order) return;
+    const auto now = GetTickCount64();
+    if (now < order->next_report_tick) return;
+    order->next_report_tick = now + 10000;
+    const auto uploads = session.fg ? session.fg->runtime_upload_waits.load() : 0;
+    const auto unordered = session.fg ? session.fg->runtime_upload_unordered.load() : 0;
+    log_startup("Runtime queue: counters handoffs=%llu failures=%llu presenter_upload_gpu_waits=%llu unordered_uploads=%llu\n",
+        static_cast<unsigned long long>(order->handoffs.load()), static_cast<unsigned long long>(order->failures.load()),
+        static_cast<unsigned long long>(uploads), static_cast<unsigned long long>(unordered));
+}
 struct InstanceState {
     bool quad_capture_enabled{};
     bool quad_capture_prefer_quad{};
@@ -2646,6 +2736,58 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrGetSystemProperties(
         : next(instance, system_id, properties);
 }
 
+// SteamVR only, per the FG setting "SteamVR: separate runtime queue"
+// (FgSteamVrRuntimeQueue, default on). Read at session creation: from the
+// loaded runtime module, or, since UEVR creates its session before it loads
+// that module, from the UEVR profile's CheekyFoveatedDLSS.ini.
+bool runtime_queue_wanted(const std::string& runtime_name, const char*& reason) noexcept {
+    if (runtime_name.find("SteamVR") == std::string::npos) { reason = "not SteamVR"; return false; }
+    const auto runtime = GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll");
+    const auto query = runtime ? reinterpret_cast<CheekyFgPacingOptionsFn>(
+        GetProcAddress(runtime, "CheekyFG_GetPacingOptionsV1")) : nullptr;
+    CheekyFgPacingOptions options;
+    if (query && query(&options)) {
+        const bool on = options.steamvr_runtime_queue != 0;
+        reason = on ? "on (FgSteamVrRuntimeQueue=1 from the runtime module)" : "off (FgSteamVrRuntimeQueue=0 from the runtime module)";
+        return on;
+    }
+    wchar_t appdata[MAX_PATH]{};
+    wchar_t executable[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH) &&
+        GetModuleFileNameW(nullptr, executable, MAX_PATH)) {
+        std::error_code error;
+        const auto ini = std::filesystem::path(appdata) / L"UnrealVRMod" /
+            std::filesystem::path(executable).stem() / L"CheekyFoveatedDLSS.ini";
+        if (std::filesystem::exists(ini, error)) {
+            const bool on = GetPrivateProfileIntW(L"CheekyFoveatedDLSS", L"FgSteamVrRuntimeQueue", 1, ini.c_str()) != 0;
+            reason = on ? "on (FgSteamVrRuntimeQueue=1 from the UEVR profile settings)" : "off (FgSteamVrRuntimeQueue=0 from the UEVR profile settings)";
+            return on;
+        }
+    }
+    reason = "on (default; no runtime module or UEVR profile settings)";
+    return true;
+}
+
+std::shared_ptr<RuntimeQueueOrder> create_runtime_order(const XrGraphicsBindingD3D12KHR& binding) noexcept {
+    if (!binding.device || !binding.queue) return {};
+    auto order = std::make_shared<RuntimeQueueOrder>();
+    const auto game_desc = binding.queue->GetDesc();
+    if (game_desc.Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return {};
+    D3D12_COMMAND_QUEUE_DESC desc{};
+    desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
+    desc.NodeMask = game_desc.NodeMask;
+    order->game = binding.queue;
+    if (FAILED(binding.device->CreateCommandQueue(&desc, IID_PPV_ARGS(&order->runtime)))) {
+        desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+        if (FAILED(binding.device->CreateCommandQueue(&desc, IID_PPV_ARGS(&order->runtime)))) return {};
+    }
+    if (FAILED(binding.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&order->to_runtime))) ||
+        FAILED(binding.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&order->to_game)))) return {};
+    static_cast<void>(order->runtime->SetName(L"Cheeky OpenXR runtime queue"));
+    return order;
+}
+
 extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
     const XrInstance instance,
     const XrSessionCreateInfo* const info,
@@ -2661,8 +2803,39 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
     if (instance_state->dispatch.create_session == nullptr) {
         return XR_ERROR_FUNCTION_UNSUPPORTED;
     }
-    const auto result = instance_state->dispatch.create_session(instance, info, session);
+    // Give the runtime a layer-owned queue (see RuntimeQueueOrder). Only when
+    // the D3D12 binding directly follows the create info, so the chain can be
+    // rebuilt without copying structures the layer does not know.
+    std::shared_ptr<RuntimeQueueOrder> order;
+    XrSessionCreateInfo swapped_info{};
+    XrGraphicsBindingD3D12KHR swapped_binding{};
+    const auto* leading = info ? static_cast<const XrBaseInStructure*>(info->next) : nullptr;
+    if (leading && leading->type == XR_TYPE_GRAPHICS_BINDING_D3D12_KHR) {
+        const char* reason = "";
+        const bool wanted = runtime_queue_wanted(instance_state->runtime_name, reason);
+        const auto& binding = *reinterpret_cast<const XrGraphicsBindingD3D12KHR*>(leading);
+        if (wanted) order = create_runtime_order(binding);
+        if (order) {
+            swapped_binding = binding;
+            swapped_binding.queue = order->runtime.Get();
+            swapped_info = *info;
+            swapped_info.next = &swapped_binding;
+        }
+        log_startup("Runtime queue: %s%s\n", reason, wanted && !order ? "; creation failed, runtime keeps the game's queue" : "");
+    }
+    auto result = instance_state->dispatch.create_session(instance, order ? &swapped_info : info, session);
+    if (order && XR_FAILED(result)) {
+        log_startup("Runtime queue: session creation failed with the layer queue (%d); retrying with the game's queue\n", static_cast<int>(result));
+        order.reset();
+        result = instance_state->dispatch.create_session(instance, info, session);
+    }
     if (XR_FAILED(result)) return result;
+    if (order) {
+        log_startup("Runtime queue: runtime queue=%p game queue=%p session=%p\n",
+            static_cast<void*>(order->runtime.Get()), static_cast<void*>(order->game.Get()), static_cast<void*>(*session));
+        std::lock_guard lock(runtime_order_mutex);
+        runtime_order = order;
+    }
 
     SessionState session_state{};
     session_state.session = *session;
@@ -2695,7 +2868,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
         }
     }
     // graphics_queue stays the game's queue: captures and the layer's own
-    // game-ordered work keep using it.
+    // work keep using it. The runtime's queue follows it through the handoff.
+    session_state.runtime_order = order;
     session_state.generation = next_session_generation.fetch_add(
         1U, std::memory_order_relaxed
     );
@@ -2741,10 +2915,12 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     XrSpace calibration_local_space{XR_NULL_HANDLE};
     std::array<XrSpace, 2> menu_aim_spaces{};
     std::array<XrSpace, 2> host_menu_spaces{};
+    std::shared_ptr<RuntimeQueueOrder> order;
     {
         std::lock_guard lock(state_mutex);
         const auto session_it = sessions.find(session);
         if (session_it == sessions.end()) return XR_ERROR_HANDLE_INVALID;
+        order = session_it->second.runtime_order;
         const auto instance_it = instances.find(session_it->second.instance);
         if (instance_it == instances.end()) return XR_ERROR_HANDLE_INVALID;
         dispatch = instance_it->second.dispatch;
@@ -2781,9 +2957,19 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
         if (space != XR_NULL_HANDLE) static_cast<void>(dispatch.destroy_space(space));
     if (dispatch.destroy_space) for (const auto space : host_menu_spaces)
         if (space != XR_NULL_HANDLE) static_cast<void>(dispatch.destroy_space(space));
-    return dispatch.destroy_session == nullptr
+    const auto result = dispatch.destroy_session == nullptr
         ? XR_ERROR_FUNCTION_UNSUPPORTED
         : dispatch.destroy_session(session);
+    if (order) {
+        {
+            std::lock_guard lock(runtime_order_mutex);
+            if (runtime_order == order) runtime_order.reset();
+        }
+        log_startup("Runtime queue: session=%p closed after %llu handoffs, %llu failed\n", static_cast<void*>(session),
+            static_cast<unsigned long long>(order->handoffs.load()), static_cast<unsigned long long>(order->failures.load()));
+        order->drain();
+    }
+    return result;
 }
 
 extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrPollEvent(
@@ -3948,6 +4134,14 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
         candidate->trace=[](const char* message) noexcept {log_startup("%s\n",message);};
         auto* device12=owner.graphics_api==12?static_cast<ID3D12Device*>(owner.graphics_device):nullptr;
         auto* queue12=owner.graphics_api==12?static_cast<ID3D12CommandQueue*>(owner.graphics_queue):nullptr;
+        if(owner.graphics_api==12&&owner.runtime_order){
+            // The presenter writes its own swapchain images only on the
+            // runtime's queue, so their waits and releases need no handoff to
+            // the game queue: give it the runtime's own functions.
+            const auto wait=runtime_wait_swapchain_image.load();
+            const auto release=runtime_release_swapchain_image.load();
+            if(wait&&release){fn.wait_image=wait;fn.release=release;candidate->runtime_queue=owner.runtime_order->runtime;}
+        }
         if(owner.graphics_api==11) {
             auto bridge=std::make_shared<cheeky::fg::D3D11Bridge>();
             bridge->dispatch_mutex=&cheeky::quad_capture::d3d11_dispatch_mutex;
@@ -4618,6 +4812,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
                 for (auto& view : state.submitted_views) view.valid = false;
             }
             publish_snapshot_locked(&state);
+            note_runtime_queue_counters_locked(state);
         }
     }
     return result;

@@ -341,6 +341,22 @@ after the game configured Reflex, only its prior low-latency enable state can
 be recovered; reapply the game's Reflex setting to restore Boost/frame-limit
 options that were set before injection.
 
+Two SteamVR latency toggles are also under **FG → Advanced settings** (UEVR
+panel and standalone overlay). They only matter for DX12 games on SteamVR:
+
+- **SteamVR: separate runtime queue** (`FgSteamVrRuntimeQueue=1`, default on)
+  gives SteamVR a GPU queue owned by the OpenXR layer, so submitting frames does
+  not wait for the game's queued GPU work. The layer reads it when the game
+  starts its VR session, so changes apply after a game restart. The OpenXR log
+  shows the value and where it came from (`Runtime queue: on (...)`).
+- **Late submit** (`FgLateSubmit=1`, default on) submits FG frames one refresh
+  (plus a measured margin) before display instead of two, so the game starts its
+  next frame later with fresher input. It applies immediately and only while the
+  separate runtime queue is active.
+
+With the separate runtime queue, the OpenXR log prints a `Runtime queue:
+counters` line every 10 seconds (queue handoffs, failures and FG upload waits).
+
 Choose **FG multiplier** in the standalone/OptiScaler FG tab or UEVR FG panel:
 **2x** (default), **3x**, or **4x** (`FgMultiplier=2`, `3`, or `4`). These produce
 one, two, or three distinct interpolated frames between real frames. The game

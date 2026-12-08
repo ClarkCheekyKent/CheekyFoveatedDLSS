@@ -26,6 +26,7 @@
     bool upload_batch11(const std::vector<std::pair<Chain*,Image>>& requests);
     bool upload_image(Chain& chain,const Image& source,bool scene=false);
     bool upload_batch(const std::vector<std::pair<Chain*,Image>>& requests);
+    template<class Items> bool order_uploads(const Items& items);
     void note_direct_failure_locked(CheekyFgDirectReason reason,unsigned eye=0,const DirectRequest* request=nullptr,
     const Chain* chain=nullptr,const D3D12_RESOURCE_DESC* image=nullptr,std::int32_t api_result=0);
     bool service_direct_output(double position,Pair& result);

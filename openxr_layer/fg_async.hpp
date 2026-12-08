@@ -217,6 +217,35 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
     TimingAverage producer_cpu,pacing_wait;
     TimingAverage clock_late,credit_deferral,begin_gate_wait,presenter_content_wait;
     TimingAverage native_xr_end,generated_xr_end;
+    // Late submit: a runtime whose xrEndFrame no longer blocks (SteamVR with
+    // the layer-owned queue) predicts display two refreshes after xrWaitFrame.
+    // The presenter then sleeps until one refresh plus an adaptive margin
+    // before display, so content selection and the game's release follow.
+    // Presentation thread only, except the statistics, which hold mx.
+    bool late_submit_on{};
+    std::atomic<bool> late_submit_setting{true}; // FG setting "Late submit" (FgLateSubmit), polled with the pacing options.
+    TimingAverage late_submit_cost,late_submit_sleep; // Begin..xrEndFrame CPU cost; actual sleeps.
+    double late_submit_margin_ms{};
+    std::uint64_t late_submit_sleeps{},late_submit_missed{};
+    // Only with the layer-owned runtime queue, so other runtimes keep their pacing.
+    bool late_submit_wanted() const noexcept {return late_submit_setting.load()&&runtime_queue.Get()!=nullptr;}
+    double late_submit_margin() const noexcept {
+        // p90 of the recent submit cost plus slack; conservative until measured.
+        return late_submit_cost.count?std::clamp(late_submit_cost.percentile(90)+1.5,2.,8.):8.;
+    }
+    // Sleeps until a QPC value: a waitable timer to within ~0.3 ms, then
+    // yields. Returns the milliseconds actually slept.
+    static double sleep_until_qpc(HANDLE timer,double target,double frequency) noexcept {
+        const auto start=LatencyProbe::cpu_now();
+        const double coarse_ms=(target-double(start))*1000./frequency-.3;
+        if(coarse_ms>0) {
+            LARGE_INTEGER due{};due.QuadPart=-static_cast<LONGLONG>(coarse_ms*10000.);
+            if(timer&&SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE))WaitForSingleObject(timer,static_cast<DWORD>(coarse_ms)+50);
+            else Sleep(static_cast<DWORD>(coarse_ms));
+        }
+        while(double(LatencyProbe::cpu_now())<target)SwitchToThread();
+        return double(LatencyProbe::cpu_now()-start)*1000./frequency;
+    }
     TimingClock::time_point credit_deferred_since{};
     TimingClock::time_point release_delay_until{}; // Mode 4: 4 ms after FG submission; not a GPU fence wait.
     std::uint64_t last_generated_submit_tick{};
@@ -380,6 +409,9 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
         t.generated_xr_end_ms=generated_xr_end.mean();t.generated_xr_end_last_ms=generated_xr_end.last;
         t.fg_submit_to_complete_ms=generation_stages[3].mean();
         t.fg_submit_to_complete_last_ms=generation_stages[3].last;
+        t.late_submit_enabled=late_submit_on;t.late_submit_sleeps=late_submit_sleeps;t.late_submit_missed=late_submit_missed;
+        t.late_submit_sleep_ms=late_submit_sleep.mean();t.late_submit_sleep_last_ms=late_submit_sleep.last;
+        t.late_submit_margin_ms=late_submit_margin_ms;
         return t;
     }
     CheekyFgCadence cadence() const noexcept override {
@@ -664,6 +696,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
             const bool extra=pacing.extra_frame_slots!=0;
             if(extra_frame_slots.exchange(extra)!=extra&&trace)trace(extra?"FG extra frame slots=ON (5 capture slots)":"FG extra frame slots=OFF (3 capture slots)");
             const bool gpu_ahead=pacing.limit_gpu_ahead!=0;
+            late_submit_setting.store(pacing.late_submit!=0); // The presenter applies it at its next runtime frame.
             if(limit_gpu_ahead.exchange(gpu_ahead)!=gpu_ahead&&trace)trace(gpu_ahead?"FG limit GPU ahead=ON":"FG limit GPU ahead=OFF");
             {std::lock_guard lock(mx);
                 const auto before=display_clock.display_ns();
@@ -1348,6 +1381,8 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
         Pair active;bool have_active{},generated_phase{};double last_position{};
         XrTime late_last_display{}; // Late-frame trace: previous runtime frame's display time.
         TimingClock::time_point next_refresh_query{};
+        struct LateSubmitTimer {HANDLE handle{};~LateSubmitTimer(){if(handle)CloseHandle(handle);}} late_timer;
+        bool late_submit_known{};
         try {for(;;) {
             // Runtime frame ownership cannot transfer midway through the old
             // native frame. BeginFrame may discard an unfinished frame rather
@@ -1360,6 +1395,34 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
             XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO};XrFrameState frame{XR_TYPE_FRAME_STATE};
             const auto start=TimingClock::now();auto result=xr.wait_frame(session,&wait,&frame);const auto waited_ms=elapsed_ms(start);
             if(XR_FAILED(result)){runtime_failure("runtime xrWaitFrame",result);break;}
+            // The setting is live: follow it from this runtime frame on.
+            if(const bool on=late_submit_wanted();!late_submit_known||on!=late_submit_on) {
+                {std::lock_guard lock(mx);late_submit_on=on;}
+                if(on&&!late_timer.handle) {
+                    late_timer.handle=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
+                    if(!late_timer.handle)late_timer.handle=CreateWaitableTimerExW(nullptr,nullptr,0,TIMER_ALL_ACCESS);
+                }
+                if(trace)trace(on?"FG late submit: on (margin adaptive)":runtime_queue.Get()?"FG late submit: off (setting)":"FG late submit: off (no layer-owned runtime queue)");
+                late_submit_known=true;
+            }
+            // Late submit: begin, select content and submit one refresh plus
+            // the margin before display, never earlier and never past one
+            // refresh of sleep. Targeting one refresh before display also
+            // holds when the runtime predicts only one refresh ahead.
+            double late_sleep_ms{-1.},late_margin{};bool late_missed{};
+            if(late_submit_on&&frame.shouldRender==XR_TRUE&&frame.predictedDisplayPeriod>0&&xr.time_to_qpc) {
+                bool passthrough{};
+                {std::lock_guard lock(mx);passthrough=raw!=nullptr||stopping;late_margin=late_submit_margin();}
+                LARGE_INTEGER display_qpc{};
+                if(!passthrough&&XR_SUCCEEDED(xr.time_to_qpc(xr.time_instance,frame.predictedDisplayTime,&display_qpc))&&
+                   display_qpc.QuadPart>0) {
+                    const double frequency=LatencyProbe::cpu_frequency(),period_ms=double(frame.predictedDisplayPeriod)/1e6;
+                    const double target=double(display_qpc.QuadPart)-(period_ms+late_margin)*frequency/1000.;
+                    const double now=double(LatencyProbe::cpu_now());
+                    if(target<=now)late_missed=true;
+                    else late_sleep_ms=sleep_until_qpc(late_timer.handle,std::min(target,now+period_ms*frequency/1000.),frequency);
+                }
+            }
             const auto present_start=TimingClock::now();
             burst.log=trace;burst.poll_keys();
             XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};result=runtime_dispatch([&]{return xr.begin_frame(session,&begin);});
@@ -1560,7 +1623,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
                 }
             }
             measure_presenter_memory();
-            char age_log[512]{},stage_log[512]{},cadence_log[512]{},gpu_age_log[512]{},pacing_log[512]{},native_latency_log[512]{};
+            char age_log[512]{},stage_log[512]{},cadence_log[512]{},gpu_age_log[512]{},pacing_log[640]{},native_latency_log[512]{};
             {std::lock_guard lock(mx);
                 if(is_generated&&submitted){++generated_count;last_generated_submit_tick=GetTickCount64();}
                 if(submitted&&!is_generated&&!raw_frame){++distinct_native;
@@ -1572,6 +1635,12 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
                     }else if(!pacing_active)presented_native_ms=0;
                     last_native_present=now;}
                 present_cpu.add(elapsed_ms(present_start));
+                if(late_submit_on) {
+                    if(submitted&&!raw_frame)late_submit_cost.add(elapsed_ms(present_start));
+                    if(late_sleep_ms>=0){late_submit_sleep.add(late_sleep_ms);++late_submit_sleeps;}
+                    if(late_missed)++late_submit_missed;
+                    if(late_margin>0)late_submit_margin_ms=late_margin;
+                }
                 if(XR_SUCCEEDED(result)){++runtime_submissions;
                     const auto now_ms=std::chrono::duration<double,std::milli>(TimingClock::now().time_since_epoch()).count();
                     cadence_window.add(now_ms,{native_count,distinct_native,generated_count,runtime_submissions});}
@@ -1591,12 +1660,14 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
                         generation_stages[3].mean(),generation_stages[0].mean()+generation_stages[1].mean()+generation_stages[2].mean()+generation_stages[3].mean(),
                         static_cast<unsigned long long>(deferred_credits),static_cast<unsigned long long>(released_deferred_credits),unsigned(credit_deferred));
                     const auto time=pacing_timeline();
-                    sprintf_s(pacing_log,"FG CPU pacing timeline: clock_late=%.3f deferred_credit=%.3f credit_wait=%.3f begin_gate=%.3f presenter_content=%.3f native_end=%.3f generated_end=%.3f GPU_submit_to_complete=%.3f; deferred=%llu releases=%llu backlog_holds=%llu gpu_behind_holds=%llu gpu_behind_waits=%llu carried_ticks=%llu clock_ticks=%llu",
+                    sprintf_s(pacing_log,"FG CPU pacing timeline: clock_late=%.3f deferred_credit=%.3f credit_wait=%.3f begin_gate=%.3f presenter_content=%.3f native_end=%.3f generated_end=%.3f GPU_submit_to_complete=%.3f; deferred=%llu releases=%llu backlog_holds=%llu gpu_behind_holds=%llu gpu_behind_waits=%llu carried_ticks=%llu clock_ticks=%llu; late_submit=%u late_submit_sleep_ms=%.3f margin_ms=%.3f sleeps=%llu missed=%llu",
                         time.clock_late_ms,time.credit_deferred_ms,time.game_wait_credit_ms,time.game_begin_gate_ms,
                         time.presenter_content_ms,time.native_xr_end_ms,time.generated_xr_end_ms,
                         time.fg_submit_to_complete_ms,time.deferred_events,time.deferred_releases,
                         static_cast<unsigned long long>(backlog_holds),static_cast<unsigned long long>(gpu_behind_holds),static_cast<unsigned long long>(gpu_behind_waits),
-                        static_cast<unsigned long long>(carried_ticks),static_cast<unsigned long long>(clock_ticks));
+                        static_cast<unsigned long long>(carried_ticks),static_cast<unsigned long long>(clock_ticks),
+                        time.late_submit_enabled,time.late_submit_sleep_ms,time.late_submit_margin_ms,
+                        static_cast<unsigned long long>(time.late_submit_sleeps),static_cast<unsigned long long>(time.late_submit_missed));
                     const auto native_latency=native_submission_latency();
                     sprintf_s(native_latency_log,"FG NATIVE submit latency (GPU final stereo capture end to xrEndFrame ENTER): enabled=%u samples=%llu pending=%llu missing=%llu signed_ms=%.3f last=%.3f hold_after_ready=%.3f early_before_ready=%.3f CPU_capture_to_submit=%.3f; NO FG-off baseline",
                         native_latency.enabled,static_cast<unsigned long long>(native_latency.gpu_samples),

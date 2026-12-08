@@ -650,9 +650,9 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetPacingOptionsV1(Cheeky
     // Native D3D11 follows the shared release setting (default: after the
     // generated frame is submitted), like the D3D12 path.
     out->native11_release_point=fg.release_point<=8u?fg.release_point:3u;
-    if(out->size>=offsetof(CheekyFgPacingOptions,dedicated_present_queue))out->extra_frame_slots=fg.extra_frame_slots?1u:0u;
-    if(out->size>=offsetof(CheekyFgPacingOptions,gpu_waited_present))out->dedicated_present_queue=0;
-    if(out->size>=offsetof(CheekyFgPacingOptions,limit_gpu_ahead))out->gpu_waited_present=0;
+    if(out->size>=offsetof(CheekyFgPacingOptions,steamvr_runtime_queue))out->extra_frame_slots=fg.extra_frame_slots?1u:0u;
+    if(out->size>=offsetof(CheekyFgPacingOptions,late_submit))out->steamvr_runtime_queue=fg.steamvr_runtime_queue?1u:0u;
+    if(out->size>=offsetof(CheekyFgPacingOptions,limit_gpu_ahead))out->late_submit=fg.late_submit?1u:0u;
     if(out->size>=offsetof(CheekyFgPacingOptions,carry_missed_ticks))out->limit_gpu_ahead=fg.limit_gpu_ahead?1u:0u;
     if(out->size>=offsetof(CheekyFgPacingOptions,pacing_headroom))out->carry_missed_ticks=0;
     if(out->size>=offsetof(CheekyFgPacingOptions,target_refresh_hz))out->pacing_headroom=0;

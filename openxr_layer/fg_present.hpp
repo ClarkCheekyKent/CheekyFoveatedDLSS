@@ -7,6 +7,7 @@
 #include <openxr/openxr_platform.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <deque>
 #include <mutex>
 #include <memory>
@@ -55,8 +56,12 @@ struct Presenter {
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
     // The queue the OpenXR runtime was given at session creation, when that is
-    // a layer-owned queue rather than the game's. Headset uploads and anything
-    // ordered before an image release belong on it.
+    // a layer-owned queue rather than the game's. Set before setup(), and only
+    // with XrFns whose image wait/release are the runtime's own functions:
+    // headset uploads then run on it and wait for exactly the GPU work that
+    // wrote their sources, never for the game queue's tail.
+    ComPtr<ID3D12CommandQueue> runtime_queue;
+    std::atomic<std::uint64_t> runtime_upload_waits{},runtime_upload_unordered{}; // GPU waits queued; sources without a writer fence.
     std::shared_ptr<D3D11Bridge> interop11;
     bool quad_input{}; // Separate raw quad color planes plus explicitly supplied guide atlases.
     virtual std::recursive_mutex* dispatch_mutex11() const noexcept {

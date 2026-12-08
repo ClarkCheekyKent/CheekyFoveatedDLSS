@@ -364,7 +364,11 @@ std::string snapshot_locked(State& s) {
         << ",\"presenter_content_ms\":" << fg_pacing.presenter_content_ms << ",\"presenter_content_last_ms\":" << fg_pacing.presenter_content_last_ms
         << ",\"native_xr_end_ms\":" << fg_pacing.native_xr_end_ms << ",\"native_xr_end_last_ms\":" << fg_pacing.native_xr_end_last_ms
         << ",\"generated_xr_end_ms\":" << fg_pacing.generated_xr_end_ms << ",\"generated_xr_end_last_ms\":" << fg_pacing.generated_xr_end_last_ms
-        << ",\"fg_submit_to_complete_ms\":" << fg_pacing.fg_submit_to_complete_ms << ",\"fg_submit_to_complete_last_ms\":" << fg_pacing.fg_submit_to_complete_last_ms << "}"
+        << ",\"fg_submit_to_complete_ms\":" << fg_pacing.fg_submit_to_complete_ms << ",\"fg_submit_to_complete_last_ms\":" << fg_pacing.fg_submit_to_complete_last_ms
+        << ",\"late_submit\":" << bool(fg_pacing.late_submit_enabled)
+        << ",\"late_submit_sleep_ms\":" << fg_pacing.late_submit_sleep_ms << ",\"late_submit_sleep_last_ms\":" << fg_pacing.late_submit_sleep_last_ms
+        << ",\"late_submit_margin_ms\":" << fg_pacing.late_submit_margin_ms
+        << ",\"late_submit_sleeps\":" << fg_pacing.late_submit_sleeps << ",\"late_submit_missed\":" << fg_pacing.late_submit_missed << "}"
         << ",\"native_submission_latency\":{\"supported\":" << bool(fg_native_latency.supported)
         << ",\"enabled\":" << bool(fg_native_latency.enabled)
         << ",\"gpu_samples\":" << fg_native_latency.gpu_samples

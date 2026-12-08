@@ -213,6 +213,11 @@ struct CheekyFgPacingTimeline {
     double presenter_content_ms{},presenter_content_last_ms{};
     double native_xr_end_ms{},native_xr_end_last_ms{},generated_xr_end_ms{},generated_xr_end_last_ms{};
     double fg_submit_to_complete_ms{},fg_submit_to_complete_last_ms{};
+    // Late submit: the presenter sleeps after xrWaitFrame until one refresh plus
+    // margin before display. missed counts frames whose target had already passed.
+    std::uint32_t late_submit_enabled{},late_submit_reserved{};
+    std::uint64_t late_submit_sleeps{},late_submit_missed{};
+    double late_submit_sleep_ms{},late_submit_sleep_last_ms{},late_submit_margin_ms{};
 };
 using CheekyFgPacingTimelineFn=bool(__cdecl*)(CheekyFgPacingTimeline*);
 
@@ -262,8 +267,11 @@ struct CheekyFgPacingOptions {
     std::uint32_t clock_mode{}; // Retired; current layers use demand-driven production for all values.
     std::uint32_t native11_release_point{3}; // Shared release setting, including 8: color capture GPU completion (D3D12).
     std::uint32_t extra_frame_slots{}; // 1: 5 capture slots instead of 3 (more VRAM). Absent in older layers.
-    std::uint32_t dedicated_present_queue{}; // Retired; reserved ABI slot, always zero.
-    std::uint32_t gpu_waited_present{}; // Retired; reserved ABI slot, always zero.
+    // Former dedicated_present_queue slot. Layers before steamvr_runtime_queue
+    // read it as a retired zero; runtimes before it always write zero.
+    std::uint32_t steamvr_runtime_queue{}; // 1: SteamVR D3D12 gets a layer-owned runtime queue (read at session creation).
+    // Former gpu_waited_present slot, with the same compatibility.
+    std::uint32_t late_submit{}; // 1: with that queue, submit FG frames one refresh plus margin before display.
     std::uint32_t limit_gpu_ahead{}; // 1: release Never holds while the previous frame is not yet captured on the GPU.
     std::uint32_t carry_missed_ticks{}; // Retired; production does not bank timer ticks.
     std::uint32_t pacing_headroom{}; // Retired; no adaptive production clock.

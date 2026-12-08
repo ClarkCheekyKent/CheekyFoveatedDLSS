@@ -39,8 +39,14 @@ inline bool BufferedPresenter::setup(XrSession s,const XrFns& f,ID3D12Device* de
     // Failure merely disables split-queue FG; the native OpenXR path
     // remains usable, and matching queues need no additional fence.
     dev->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&guide_sync_fence));
-    // Capture and XR uploads use the original game/binding queue.
-    return producer.initialize(dev,q)&&output.initialize(dev,q)&&uploads.initialize(dev,q);
+    // Capture stays on the game queue. XR uploads use the runtime's queue when
+    // the layer gave it its own; otherwise the original game/binding queue.
+    upload_order_fence.Reset();upload_order_value=0;
+    // XrFns then forward image waits/releases without a game-queue handoff, so
+    // the presenter must not fall back to uploading on the game queue.
+    if(runtime_queue&&FAILED(dev->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&upload_order_fence))))return false;
+    if(runtime_queue&&trace)trace("Runtime queue: presenter uploads on runtime queue (GPU waits on capture/FG/NR fences; direct XR output off)");
+    return producer.initialize(dev,q)&&output.initialize(dev,q)&&uploads.initialize(dev,runtime_queue?runtime_queue.Get():q);
 }
 
 inline void BufferedPresenter::measure_worker_memory() {
@@ -213,7 +219,9 @@ inline bool BufferedPresenter::ensure_chain(Chain& chain,const Image& image,bool
         if(srgb&&d.Format==DXGI_FORMAT_R8G8B8A8_UNORM)d.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
     }
     const auto target_key=direct_target_key(unsigned(d.Width),d.Height,inference_color_format(d.Format));
-    const bool writable=scene&&direct_output_mode==1u&&direct_blocked_target!=target_key;
+    // Direct output writes XR images on the generation queue; the runtime's
+    // own queue is not ordered behind it.
+    const bool writable=scene&&!runtime_queue&&direct_output_mode==1u&&direct_blocked_target!=target_key;
     if(writable)d.Format=inference_color_format(d.Format);
     if(chain.handle&&(chain.desc.Width!=d.Width||chain.desc.Height!=d.Height||chain.desc.Format!=d.Format||chain.desc.DepthOrArraySize!=d.DepthOrArraySize||chain.direct_writable!=writable)) {
         uploads.drain();destroy_chain(chain.handle);chain={};
@@ -239,6 +247,33 @@ inline bool BufferedPresenter::ensure_chain(Chain& chain,const Image& image,bool
 inline bool BufferedPresenter::upload_image(Chain& chain,const Image& source,bool scene) {
     // One image through the same batched path as presentation.
     return ensure_chain(chain,source,scene)&&upload_batch({{&chain,source}});
+}
+
+// Uploads on the layer-owned runtime queue: GPU waits for the fences stamped
+// on their sources, so the runtime queue never follows the game queue's tail.
+// Every stamped value was signaled before its image was published, so these
+// waits cannot form a cycle with the game queue's waits on the runtime queue.
+template<class Items> inline bool BufferedPresenter::order_uploads(const Items& items) {
+    std::array<std::pair<ID3D12Fence*,std::uint64_t>,8> waits{};std::size_t count{};bool unordered{};
+    for(const auto& item:items){const auto& source=*item.source;
+        if(!source.ready_fence){unordered=true;continue;}
+        if(source.ready_fence->GetCompletedValue()>=source.ready_value)continue;
+        auto existing=std::find_if(waits.begin(),waits.begin()+count,[&](const auto& w){return w.first==source.ready_fence.Get();});
+        if(existing!=waits.begin()+count){existing->second=std::max(existing->second,source.ready_value);continue;}
+        if(count==waits.size()){unordered=true;continue;}
+        waits[count++]={source.ready_fence.Get(),source.ready_value};
+    }
+    for(std::size_t i=0;i<count;++i){if(FAILED(uploads.queue->Wait(waits[i].first,waits[i].second)))return false;++runtime_upload_waits;}
+    if(unordered){
+        // Not expected: every D3D12 upload source has a writer stamp. Stay
+        // correct by following everything already queued on the game queue.
+        ++runtime_upload_unordered;
+        const auto next=upload_order_value+1;
+        if(!upload_order_fence||FAILED(queue->Signal(upload_order_fence.Get(),next)))return false;
+        upload_order_value=next;
+        if(FAILED(uploads.queue->Wait(upload_order_fence.Get(),next)))return false;
+    }
+    return true;
 }
 
 inline bool BufferedPresenter::upload_batch(const std::vector<std::pair<Chain*,Image>>& requests) {
@@ -276,7 +311,10 @@ inline bool BufferedPresenter::upload_batch(const std::vector<std::pair<Chain*,I
             // Shared-queue phases were submitted before their announcement;
             // these uploads follow their output copies through queue order.
             // Separate HIGH phases must already be GPU-ready at selection.
-            if(good){std::uint64_t ticket{};good=uploads.execute(*c,ticket);
+            // On the runtime's own queue, wait instead for exactly the work
+            // that wrote each source (capture, NR, FG phase).
+            if(good&&uploads.queue.Get()!=queue.Get()&&!order_uploads(items)){good=false;c->list->Close();burst.abandon();}
+            else if(good){std::uint64_t ticket{};good=uploads.execute(*c,ticket);
                 if(good){burst.commit(uploads.fence.Get(),ticket);if(burst.strict)burst.wait_upload(uploads.fence.Get(),ticket);}
                 else burst.abandon();}
             else {c->list->Close();burst.abandon();}
@@ -332,7 +370,7 @@ struct BufferedBackend12 final : FrameBackend {
         owner.subimages(job->layers,[&](XrSwapchainSubImage& sub){next_plans[sub.swapchain].full_required=true;return true;});
         owner.capture_plans=std::move(next_plans);
         job->latency_diagnostics=owner.latency_diagnostics!=0;
-        job->direct_output_mode=owner.quad_input?0u:owner.direct_output_mode.load();
+        job->direct_output_mode=owner.quad_input||owner.runtime_queue?0u:owner.direct_output_mode.load();
         auto* c=owner.producer.begin(job->id,true);
         if(!c){
             if(inference_slot&&hookless_complete)hookless_complete(0);
@@ -564,6 +602,9 @@ struct BufferedBackend12 final : FrameBackend {
         status.reason=SUCCEEDED(ready)?output.reason:"Universal DLSS 5 capture dependency failed";
         status.fallback=good?0u:1u;status.reset=input.reset?1u:0u;
         if(good){
+            // Readers on another queue (runtime-queue uploads) follow NR's fence.
+            for(unsigned eye=0;eye<2;++eye)for(const auto* image:{&output.color[eye],&output.previous_copy[eye]})
+                if(*image)(*image)->stamp(universal.fence.Get(),universal.serial);
             if(input.convert_previous)for(unsigned eye=0;eye<2;++eye){previous->raw_color[eye]=previous->color[eye];previous->color[eye]=output.previous_copy[eye];}
             if(previous&&!owner.native_nr_only)previous->universal_nr=true;
             for(unsigned eye=0;eye<2;++eye){
@@ -765,6 +806,8 @@ struct BufferedBackend12 final : FrameBackend {
                         pair.submitted_at=owner.worker.submitted_at;
                         for(unsigned eye=0;eye<2;++eye){
                             pair.generated[eye]->state=copies[eye].state;
+                            // The phase's completion fence (already queued) covers its output.
+                            pair.generated[eye]->stamp(owner.worker.fence.Get(),owner.worker.serial);
                             pair.generated[eye]->presentation_format=srgb_color(d.Format)&&publication.Format==DXGI_FORMAT_R8G8B8A8_UNORM?
                                 DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:publication.Format;
                         }
@@ -869,7 +912,7 @@ struct BufferedBackend12 final : FrameBackend {
         return owner.runtime_dispatch([&]{return owner.xr.end_frame(owner.session,end);});
     }
     bool service_direct_output(double position,BufferedPair& result) override {return owner.service_direct_output(position,result);}
-    bool supports_direct_output() const override {return !owner.interop11;}
+    bool supports_direct_output() const override {return !owner.interop11&&!owner.runtime_queue;}
 };
 
 }

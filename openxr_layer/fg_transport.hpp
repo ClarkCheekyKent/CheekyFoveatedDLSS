@@ -15,6 +15,12 @@ struct TransportImage {ComPtr<ID3D12Resource> texture;D3D12_RESOURCE_STATES stat
     // Native D3D11 backend images (Backend11); texture stays null for these.
     ComPtr<ID3D11Texture2D> texture11;ComPtr<ID3D11ShaderResourceView> srv11;ComPtr<ID3D11RenderTargetView> rtv11;
     std::shared_ptr<void> pending11; // Backend11 deferred interpolation pass (direct OpenXR output).
+    // The GPU work that last wrote this image or moved it to its current
+    // state, on the queue that recorded it: a reader on another queue (the
+    // layer-owned runtime queue) waits for exactly this. Stamped by the one
+    // writer before the image is published; reset when the pool reuses it.
+    ComPtr<ID3D12Fence> ready_fence;std::uint64_t ready_value{};
+    void stamp(ID3D12Fence* fence,std::uint64_t value) noexcept {ready_fence=fence;ready_value=value;}
 };
 using Image=std::shared_ptr<TransportImage>;
 struct ColorReadyStamp {
@@ -30,6 +36,7 @@ struct Transport {
         std::vector<Image> images;
         std::vector<ComPtr<ID3D12Resource>> borrowed;
         std::vector<ComPtr<IUnknown>> leases;
+        std::vector<Image> written; // Destinations this context writes; stamped with its fence at execute.
         std::uint64_t retired{};
         cheeky::gpu::Span gpu_span;
         ColorDrawBindings bindings;
@@ -100,7 +107,7 @@ struct Transport {
         if(!device||FAILED(device->GetDeviceRemovedReason()))return nullptr;
         const auto done=fence->GetCompletedValue();
         collect(done);
-        for(auto& c:contexts)if(c.retired<=done){c.images.clear();c.borrowed.clear();c.leases.clear();}
+        for(auto& c:contexts)if(c.retired<=done){c.images.clear();c.borrowed.clear();c.leases.clear();c.written.clear();}
         trim_unused(GetTickCount64());
         for(auto& c:contexts)if(c.retired<=done) {
             if(!c.allocator) {
@@ -128,7 +135,9 @@ struct Transport {
         ID3D12CommandList* lists[]{c.list.Get()};queue->ExecuteCommandLists(1,lists);++submissions;
         // Even a failed signal must not make this allocator reusable.
         c.retired=UINT64_MAX;
-        if(FAILED(queue->Signal(fence.Get(),++serial)))return false;
+        if(FAILED(queue->Signal(fence.Get(),++serial))){c.written.clear();return false;}
+        for(const auto& image:c.written)image->stamp(fence.Get(),serial);
+        c.written.clear();
         c.retired=ticket=serial;c.profile_pending=c.frame&&c.gpu_span.pending;return true;
     }
     Image image(D3D12_RESOURCE_DESC desc,D3D12_RESOURCE_FLAGS flags=D3D12_RESOURCE_FLAG_NONE) {
@@ -138,7 +147,7 @@ struct Transport {
         for(auto& p:pool)if(p.use_count()==1) {
             const auto d=p->texture->GetDesc();
             if(d.Width==desc.Width&&d.Height==desc.Height&&d.DepthOrArraySize==desc.DepthOrArraySize&&d.MipLevels==desc.MipLevels&&
-               d.Format==desc.Format&&d.Flags==desc.Flags){p->presentation_format=DXGI_FORMAT_UNKNOWN;p->layout={};p->fg_border={};p->alignment_borders={};p->presentation_feather=-1;p->identity=++next_identity;p->last_used_tick=now;return p;}
+               d.Format==desc.Format&&d.Flags==desc.Flags){p->presentation_format=DXGI_FORMAT_UNKNOWN;p->layout={};p->fg_border={};p->alignment_borders={};p->presentation_feather=-1;p->stamp(nullptr,0);p->identity=++next_identity;p->last_used_tick=now;return p;}
         }
         // Bounded storage even if the consumer stops or shapes keep changing.
         if(pool.size()>=48) {
@@ -162,7 +171,7 @@ struct Transport {
         c.list->CopyResource(destination->texture.Get(),source);++full_copies;
         color_transition(c.list.Get(),destination->texture.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COMMON);
         color_transition(c.list.Get(),source,D3D12_RESOURCE_STATE_COPY_SOURCE,state);
-        destination->state=D3D12_RESOURCE_STATE_COMMON;c.borrowed.emplace_back(source);c.images.push_back(destination);return destination;
+        destination->state=D3D12_RESOURCE_STATE_COMMON;c.borrowed.emplace_back(source);c.images.push_back(destination);c.written.push_back(destination);return destination;
     }
     Image region_copy(Context& c,ID3D12Resource* from,D3D12_RESOURCE_STATES from_state,
                       XrRect2Di rect,unsigned layer,DXGI_FORMAT typed=DXGI_FORMAT_UNKNOWN) {
@@ -183,7 +192,7 @@ struct Transport {
         c.list->CopyTextureRegion(&b,0,0,0,&a,&box);++region_copies;
         color_transition(c.list.Get(),to,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COMMON);
         color_transition(c.list.Get(),from,D3D12_RESOURCE_STATE_COPY_SOURCE,from_state);
-        destination->state=D3D12_RESOURCE_STATE_COMMON;c.images.push_back(destination);c.borrowed.emplace_back(from);return destination;
+        destination->state=D3D12_RESOURCE_STATE_COMMON;c.images.push_back(destination);c.borrowed.emplace_back(from);c.written.push_back(destination);return destination;
     }
     Image crop(Context& c,const Image& source,XrRect2Di rect,unsigned layer) {
         if(!source)return {};
@@ -211,7 +220,7 @@ struct Transport {
         }
         color_transition(c.list.Get(),destination->texture.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COMMON);
         destination->layout=layout;destination->presentation_feather=2.f/std::min(layout.width,layout.height);
-        destination->state=D3D12_RESOURCE_STATE_COMMON;c.images.push_back(destination);
+        destination->state=D3D12_RESOURCE_STATE_COMMON;c.images.push_back(destination);c.written.push_back(destination);
         // The two raw planes stay separate until final publication.
         return good?destination:Image{};
     }
@@ -238,7 +247,7 @@ struct Transport {
         color_transition(c.list.Get(),destination->texture.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COMMON);
         color_transition(c.list.Get(),source,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,source_state);
         destination->state=D3D12_RESOURCE_STATE_COMMON;destination->layout=layout;
-        c.images.push_back(destination);c.borrowed.emplace_back(source);++region_copies;
+        c.images.push_back(destination);c.borrowed.emplace_back(source);c.written.push_back(destination);++region_copies;
         return good?destination:Image{};
     }
     bool record_alignment_borders(Context& c,const Image& source,ID3D12Resource* target,DXGI_FORMAT format,D3D12_RESOURCE_STATES state) {
@@ -301,6 +310,9 @@ struct Transport {
         return record_alignment_borders(c,source,target,target_format,target_state);
     }
     void freeze(Context& c,const Image& image) {
+        // Only a real transition restamps: an image already frozen may be
+        // published, and its readers rely on its existing stamp.
+        if(image->state!=D3D12_RESOURCE_STATE_GENERIC_READ)c.written.push_back(image);
         color_transition(c.list.Get(),image->texture.Get(),image->state,D3D12_RESOURCE_STATE_GENERIC_READ);
         image->state=D3D12_RESOURCE_STATE_GENERIC_READ;c.images.push_back(image);
     }
@@ -312,7 +324,7 @@ struct Transport {
         }
         if(event)CloseHandle(event);
         collect(fence->GetCompletedValue());
-        for(auto& c:contexts){c.images.clear();c.borrowed.clear();c.leases.clear();}
+        for(auto& c:contexts){c.images.clear();c.borrowed.clear();c.leases.clear();c.written.clear();}
     }
     ~Transport(){drain();}
 };
