@@ -71,9 +71,9 @@ border to verify both eyes and edges. Returning to an automatic method restarts
 calibration; there is no separate calibration enable switch. Existing verified mapping routes still take precedence over the
 manual fallback.
 
-**Height offset** moves fixed, runtime-gaze and simulated-gaze placement, including
-AFW and tracking-loss fallback. Negative moves up; positive moves down. Zero
-preserves the detected center.
+**Height offset** moves the region in Fixed mode. Under **Advanced eye tracking**,
+**Fallback Fixed Offset** moves the region shown after tracking loss. Negative
+values move it up. Use **Preview fallback** to see its red border while adjusting it.
 
 Manual stereo offsets are a troubleshooting fallback, not a replacement for calibration: scene changes can swap eye assignments. If calibration does not become active, check the layer installation and collect a report.
 

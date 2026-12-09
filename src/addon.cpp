@@ -863,6 +863,7 @@ void load_settings_from_reshade() noexcept {
     reshade::get_config_value(nullptr,config_section,"QuadSavedSourceCount",settings.quad_saved_source_count);
     for(unsigned i=0;i<8;++i){const auto key="QuadView"+std::to_string(i+1)+"Role";reshade::get_config_value(nullptr,config_section,key.c_str(),settings.quad_saved_roles[i]);}
     reshade::get_config_value(nullptr, config_section, "IndependentOpenXRGaze", settings.independent_openxr_gaze);
+    reshade::get_config_value(nullptr, config_section, "GazeFallbackFixedOffset", settings.gaze_fallback_fixed_offset);
     static_cast<void>(reshade::get_config_value(
         nullptr, config_section, "GazeSmoothingMs",
         settings.gaze_smoothing_ms
@@ -1060,6 +1061,7 @@ void save_settings_to_reshade(const Settings& settings) noexcept {
     reshade::set_config_value(nullptr,config_section,"QuadSavedSourceCount",settings.quad_saved_source_count);
     for(unsigned i=0;i<8;++i){const auto key="QuadView"+std::to_string(i+1)+"Role";reshade::set_config_value(nullptr,config_section,key.c_str(),settings.quad_saved_roles[i]);}
     reshade::set_config_value(nullptr, config_section, "IndependentOpenXRGaze", settings.independent_openxr_gaze);
+    reshade::set_config_value(nullptr, config_section, "GazeFallbackFixedOffset", settings.gaze_fallback_fixed_offset);
     reshade::set_config_value(
         nullptr, config_section, "GazeSmoothingMs",
         settings.gaze_smoothing_ms
@@ -1277,7 +1279,8 @@ void draw_sr_controls(Settings& settings, bool& changed) {
         settings.center_mode = static_cast<FoveationCenterMode>(center_mode);
         changed = true;
     }
-    if (settings.center_mode == FoveationCenterMode::openxr_gaze) {
+    if (gaze_fallback_preview_enabled(settings)) ImGui::TextUnformatted("Previewing fallback placement.");
+    else if (settings.center_mode == FoveationCenterMode::openxr_gaze) {
         const auto gaze = gaze_diagnostics();
         const char* unavailable{};
         if (!gaze.layer_present)
@@ -1369,20 +1372,12 @@ void draw_sr_controls(Settings& settings, bool& changed) {
         ImGui::TextDisabled("For packed layouts with reversed eye order; normally leave off.");
         ImGui::TreePop();
     }
-    changed |= ImGui::SliderFloat(
-        "Height offset",
-        settings.auto_stereo_alignment ? &settings.aligned_height_offset : &settings.height_offset,
-        -1.0F,
-        1.0F,
-        "%.2f",
-        ImGuiSliderFlags_AlwaysClamp
-    );
-    if (settings.center_mode != FoveationCenterMode::fixed)
-        ImGui::TextDisabled("Adjusts fixed placement when gaze is unavailable; does not shift valid gaze.");
-    else if (settings.auto_stereo_alignment)
-        ImGui::TextDisabled("Negative moves up, positive moves down. Zero keeps the automatic center.");
-    else
+    if (settings.center_mode == FoveationCenterMode::fixed) {
+        changed |= ImGui::SliderFloat("Height offset",
+            settings.auto_stereo_alignment ? &settings.aligned_height_offset : &settings.height_offset,
+            -1.0F, 1.0F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::TextDisabled("Negative moves up, positive moves down.");
+    }
     changed |= ImGui::SliderFloat(
         "Roundness",
         &settings.roundness,
@@ -1431,6 +1426,10 @@ void draw_sr_controls(Settings& settings, bool& changed) {
         ImGui::TextDisabled(
             "Covers blinks; longer loss returns to fixed placement."
         );
+        changed |= ImGui::SliderFloat("Fallback Fixed Offset", &settings.gaze_fallback_fixed_offset,
+            -1.0F, 1.0F, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        changed |= ImGui::Checkbox("Preview fallback", &settings.preview_gaze_fallback);
+        ImGui::TextDisabled("Negative moves the tracking-loss position up.");
         int quantization = static_cast<int>(
             settings.gaze_quantization_pixels
         );
@@ -1483,6 +1482,8 @@ void draw_sr_controls(Settings& settings, bool& changed) {
         settings.manual_stereo_mapping = defaults.manual_stereo_mapping;
         settings.manual_stereo_right_first = defaults.manual_stereo_right_first;
         settings.independent_openxr_gaze = defaults.independent_openxr_gaze;
+        settings.gaze_fallback_fixed_offset = defaults.gaze_fallback_fixed_offset;
+        settings.preview_gaze_fallback = false;
         settings.gaze_smoothing_ms = defaults.gaze_smoothing_ms;
         settings.gaze_hold_ms = defaults.gaze_hold_ms;
         settings.gaze_quantization_pixels =

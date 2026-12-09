@@ -88,7 +88,7 @@ struct ScopedCoordinatedCrop {
     std::uint64_t native_resource_identity = 0
 ) noexcept;
 
-void apply_next_jump_preview(Settings& settings, DlssViewId view_id) noexcept;
+void apply_gaze_previews(Settings& settings, DlssViewId view_id) noexcept;
 // Placement only: does not require enabled SR or run a DLSS evaluation.
 // When SR already resolved a center, reuse it instead of advancing gaze twice.
 [[nodiscard]] bool calculate_coordinated_center(

@@ -108,10 +108,10 @@ the headset supplies eye tracking.
 Valid gaze sets both eye centers directly; it needs no manual stereo X offset.
 SR and foveated NR share gaze and automatic alignment. NR continues tracking with
 SR foveation disabled; **Use DLSS-SR size and shape** only links region settings.
-**Fallback height offset** only adjusts fixed placement when gaze is unavailable
-and does not shift valid gaze. If tracking is unavailable, a red message appears
-directly below the selector and the add-on falls back to fixed placement, using
-automatic alignment where available and saved manual placement otherwise.
+Under **Advanced eye tracking**, **Fallback Fixed Offset** moves the tracking-loss
+position up or down. Use **Preview fallback** to put the foveated region there with its red border while
+you adjust it. The offset is saved with your settings, and the preview is temporary.
+The fallback uses automatic alignment where available and manual placement otherwise.
 Temporary signal loss, such as a blink, holds the last valid gaze for
 **Hold gaze on signal loss** (default 400 ms, under **Advanced eye tracking**),
 then moves the crop toward the fixed fallback over 150 ms. DLSS history carries

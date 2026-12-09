@@ -103,7 +103,7 @@ std::string_view setting_group(std::string_view key) {
     for (const auto gaze : {"XOffset", "HeightOffset", "InvertStereoXOffset", "CenterMode",
             "AutoStereoAlignment", "EyeCalibrationContinuous", "EyeCalibrationMethod", "EyeCalibrationLearnedMethod", "EyeCalibrationLearnedSignature", "EyeCalibrationLearnedSessions", "AlignedHeightOffset", "ShowNextJumpTarget", "SimulationPattern",
             "ManualStereoMapping", "ManualStereoRightFirst", "ManualQuadViewAssignment", "ShowQuadViewNumbers", "IndependentOpenXRGaze",
-            "GazeSmoothingMs", "GazeHoldMs", "GazeQuantizationPixels",
+            "GazeFallbackFixedOffset", "PreviewGazeFallback", "GazeSmoothingMs", "GazeHoldMs", "GazeQuantizationPixels",
             "AfwManualCoverage", "AfwAutomaticCoverage", "AfwWarpMargin"})
         if (key == gaze) return "gaze";
     return "sr";
@@ -127,7 +127,9 @@ std::string serialize_settings(const Settings& s) {
     std::ostringstream out; out.imbue(std::locale::classic()); out << std::setprecision(9);
     out << "[CheekyFoveatedDLSS]\nSchemaVersion=1\n";
 #define CHEEKY_SETTING(name, field) out << name << '=' << number(s.field) << '\n';
+#define CHEEKY_PROFILE_SETTINGS
 #include "settings_fields.inc"
+#undef CHEEKY_PROFILE_SETTINGS
 #undef CHEEKY_SETTING
     return out.str();
 }
@@ -159,6 +161,8 @@ bool read_settings_file(const std::filesystem::path& path, Settings& s, std::str
     candidate.quad_manual_assignment=false;candidate.quad_show_numbers=false;
     candidate.quad_saved_roles={};candidate.quad_saved_source_count=0;
     candidate.independent_openxr_gaze = false;
+    candidate.gaze_fallback_fixed_offset = Settings{}.gaze_fallback_fixed_offset;
+    candidate.preview_gaze_fallback = false;
     candidate.fix_motion_blur = false; // Compatibility copies are always opt-in.
     // Older files predate this additive key and use After, even when loaded
     // over a currently configured Before setting. Commit only after validation.
@@ -185,7 +189,9 @@ bool read_settings_file(const std::filesystem::path& path, Settings& s, std::str
             // the file as a transaction instead of applying half a configuration.
             bool known = key == "FgWaitForCompletion";
 #define CHEEKY_SETTING(name, field) known |= key == name;
+#define CHEEKY_PROFILE_SETTINGS
 #include "settings_fields.inc"
+#undef CHEEKY_PROFILE_SETTINGS
 #undef CHEEKY_SETTING
             if (known && !set_named_setting(candidate, key, value)) {
                 error = "Invalid setting: " + std::string(key); return false;

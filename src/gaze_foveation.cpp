@@ -312,7 +312,6 @@ bool calculate_afw_crop(const Settings& settings, DlssViewId view_id, IUnknown* 
         valid &= source.structure_size >= sizeof(source) && source.view_index == eye && (source.flags & CHEEKY_GAZE_VIEW_ORIENTATION_VALID) &&
             afw_project_gaze(source, projection.projections[eye], source.center_u, source.center_v, raw[eye]);
     }
-    for (auto& center : raw) center.v = std::clamp(center.v + settings.afw_gaze_height_bias, 0.F, 1.F);
     diagnostics.status_flags = loaded ? snapshot.status_flags : 0;
     diagnostics.sample_age_ms = loaded && snapshot.publication_qpc && now >= snapshot.publication_qpc
         ? static_cast<float>(seconds_between(now, snapshot.publication_qpc) * 1000.) : -1.F;
@@ -325,6 +324,7 @@ bool calculate_afw_crop(const Settings& settings, DlssViewId view_id, IUnknown* 
     AfwGazeBounds bounds;
     FoveationMask mask{};
     bool tracking{};
+    const bool preview_fallback = gaze_fallback_preview_enabled(settings);
     const bool focus_lost = loaded && !(snapshot.status_flags & CHEEKY_GAZE_STATUS_SESSION_FOCUSED);
     for (unsigned eye = 0; eye < 2; ++eye) {
         if (focus_lost) afw.temporal[eye] = {};
@@ -333,6 +333,11 @@ bool calculate_afw_crop(const Settings& settings, DlssViewId view_id, IUnknown* 
         const auto filtered = update_gaze_temporal_policy(afw.temporal[eye],
             {seconds_between(now, 0), snapshot.predicted_display_time, raw[eye].u, raw[eye].v,
                 eye_fallback.u, eye_fallback.v, settings.gaze_smoothing_ms, gaze_hold_seconds(settings), gaze_return_seconds, valid});
+        if (preview_fallback) {
+            diagnostics.views[eye].center_u = eye_fallback.u;
+            diagnostics.views[eye].center_v = eye_fallback.v;
+            continue;
+        }
         tracking |= filtered.using_gaze;
         bounds.include({filtered.center_u, filtered.center_v, 1}, settings.afw_gaze_width, settings.afw_gaze_height);
         afw_mask_include(mask, {filtered.center_u, filtered.center_v, 1}, settings.afw_gaze_width, settings.afw_gaze_height,
@@ -345,8 +350,11 @@ bool calculate_afw_crop(const Settings& settings, DlssViewId view_id, IUnknown* 
         }
         diagnostics.views[eye].center_u = filtered.center_u; diagnostics.views[eye].center_v = filtered.center_v;
     }
-    bounds.pad(settings.afw_warp_margin);
-    if (!tracking) bounds.include(fixed_center, static_cast<float>(fixed.input_width) / rw, static_cast<float>(fixed.input_height) / rh);
+    if (tracking) bounds.pad(settings.afw_warp_margin);
+    else {
+        bounds = {};
+        bounds.include(fixed_center, static_cast<float>(fixed.input_width) / rw, static_cast<float>(fixed.input_height) / rh);
+    }
     state.afw_mask = tracking ? mask : settings.afw_mask;
     if (source_known && state.afw_mask.count) {
         const auto b = afw_mask_extent(state.afw_mask, &projection, settings.afw_source_eye);
@@ -366,7 +374,7 @@ bool calculate_afw_crop(const Settings& settings, DlssViewId view_id, IUnknown* 
     }
     // Prefer fresh gaze when smoothing lags outside the fixed budget. Never
     // enlarge the allocation to span a saccade or a tracking-loss transition.
-    if (valid) {
+    if (valid && !preview_fallback) {
         FoveationMask fresh_mask{};
         for (unsigned eye = 0; eye < 2; ++eye)
             afw_mask_include(fresh_mask, raw[eye], settings.afw_gaze_width, settings.afw_gaze_height,
@@ -385,7 +393,7 @@ bool calculate_afw_crop(const Settings& settings, DlssViewId view_id, IUnknown* 
     auto parameters = foveation_parameters(settings);
     parameters.width = static_cast<float>(afw.allocated_width) / rw;
     parameters.height = static_cast<float>(afw.allocated_height) / rh;
-    if (valid && settings.show_next_jump_target && settings.center_mode == FoveationCenterMode::simulated_gaze &&
+    if (valid && !preview_fallback && settings.show_next_jump_target && settings.center_mode == FoveationCenterMode::simulated_gaze &&
             (settings.simulation_pattern == 2U || settings.simulation_pattern == 3U)) {
         AfwGazeBounds next;
         FoveationMask next_mask{};
@@ -397,7 +405,6 @@ bool calculate_afw_crop(const Settings& settings, DlssViewId view_id, IUnknown* 
                 afw_project_gaze(source, projection.projections[eye], source.next_jump_u, source.next_jump_v, target);
             next_valid &= projected;
             if (projected) {
-                target.v = std::clamp(target.v + settings.afw_gaze_height_bias, 0.F, 1.F);
                 next.include(target, settings.afw_gaze_width, settings.afw_gaze_height);
                 afw_mask_include(next_mask, target, settings.afw_gaze_width, settings.afw_gaze_height, settings.afw_warp_margin,
                     &projection, eye, settings.afw_source_eye);
@@ -484,7 +491,11 @@ bool calculate_coordinated_crop(
         return true;
     }
     reset_history = false;
-    const auto fixed_settings = settings_for_view(settings, view_id);
+    auto fixed_settings = settings_for_view(settings, view_id);
+    const bool use_gaze = settings.center_mode != FoveationCenterMode::fixed;
+    const bool automatic = settings.auto_stereo_alignment;
+    const auto aligned_offset = placement_height_offset(settings, true);
+    if (use_gaze) fixed_settings.height_offset = settings.gaze_fallback_fixed_offset;
     if (resolved_center) *resolved_center = fixed_center(fixed_settings, render_width, render_height);
     const auto eye_assignment = stereo_eye_assignment(view_id);
     sync_openxr_gaze_settings(settings);
@@ -515,7 +526,6 @@ bool calculate_coordinated_crop(
 
     std::lock_guard lock(coordinator_mutex);
     state_for_view(view_id).next_jump_visible = false;
-    const bool automatic = settings.auto_stereo_alignment;
     const auto camera = active_gaze_projection.view == view_id ?
         active_gaze_projection.projection : GazeProjection{};
     // A projection belongs to the current DLSS view, so this route does not
@@ -538,10 +548,8 @@ bool calculate_coordinated_crop(
         }
         diagnostics.alignment_source = source;
         if (source != 0U) center = {u, v, 1U};
-        // A user bias for fixed placement (including gaze-loss fallback),
-        // also applied to gaze samples below. Independent of fovea size.
-        if (automatic) {
-            center.v = std::clamp(center.v + 0.5F * settings.aligned_height_offset, 0.F, 1.F);
+        if (automatic && (!use_gaze || source != 0U)) {
+            center.v = std::clamp(center.v + 0.5F * aligned_offset, 0.F, 1.F);
             center.quantization_pixels = 1U;
         }
         const auto index = xr_view ? xr_view->view_index : eye_assignment.eye_index;
@@ -560,7 +568,7 @@ bool calculate_coordinated_crop(
     const auto auto_crop = [&](const CheekyGazeViewV1* xr_view, bool remapped = false) {
         const auto center = aligned_center(xr_view);
         if (resolved_center) *resolved_center = center;
-        const bool valid = diagnostics.alignment_source == 0U && settings.aligned_height_offset == 0.F
+        const bool valid = diagnostics.alignment_source == 0U && (use_gaze || !automatic || aligned_offset == 0.F)
             ? calculate_foveation_geometry(foveation_parameters(fixed_settings), render_width, render_height, output_width,
                 output_height, output_origin_x, output_origin_y, crop)
             : calculate_foveation_geometry_at_center(foveation_parameters(fixed_settings),
@@ -605,14 +613,7 @@ bool calculate_coordinated_crop(
             diagnostics.abi_compatible = true;
         }
     }
-    if (!loaded) {
-        if (automatic) return auto_crop(nullptr);
-        diagnostics.using_gaze = false;
-        return calculate_foveation_geometry(
-            foveation_parameters(fixed_settings), render_width, render_height,
-            output_width, output_height, output_origin_x, output_origin_y, crop
-        );
-    }
+    if (!loaded) return auto_crop(nullptr);
     diagnostics.status_flags = snapshot.status_flags;
     static_cast<void>(strncpy_s(
         diagnostics.runtime_name, snapshot.runtime_name, _TRUNCATE
@@ -966,16 +967,15 @@ bool calculate_coordinated_crop(
         sample_age_seconds <= gaze_stale_seconds;
     const bool use_sample = mapping_stable && snapshot_valid && (!shared_source ||
         (std::isfinite(shared_view.center_u) && std::isfinite(shared_view.center_v)));
-    const float height_bias = automatic ? .5F * settings.aligned_height_offset :
-        fixed_center(fixed_settings, render_width, render_height).v - .5F;
-    if (use_sample && settings.show_next_jump_target &&
+    const bool preview_fallback = gaze_fallback_preview_enabled(settings);
+    if (use_sample && !preview_fallback && settings.show_next_jump_target &&
         settings.center_mode == FoveationCenterMode::simulated_gaze &&
         (settings.simulation_pattern == 2U || settings.simulation_pattern == 3U)) {
         const auto& target = shared_source ? shared_view : snapshot.views[state.mapping.view_index];
         CropGeometry next_crop{};
         if ((target.flags & CHEEKY_GAZE_VIEW_NEXT_JUMP_VALID) != 0U &&
             calculate_foveation_geometry_at_center(foveation_parameters(fixed_settings),
-                {target.next_jump_u, std::clamp((calibrated_vertical_flip ? 1.F - target.next_jump_v : target.next_jump_v) + height_bias, 0.F, 1.F),
+                {target.next_jump_u, calibrated_vertical_flip ? 1.F - target.next_jump_v : target.next_jump_v,
                     settings.gaze_quantization_pixels},
                 render_width, render_height, output_width, output_height,
                 output_origin_x, output_origin_y, next_crop)) {
@@ -989,7 +989,7 @@ bool calculate_coordinated_crop(
     if (use_sample) {
         const auto& source = shared_source ? shared_view : snapshot.views[state.mapping.view_index];
         raw_u = source.center_u;
-        raw_v = std::clamp((calibrated_vertical_flip ? 1.F - source.center_v : source.center_v) + height_bias, 0.F, 1.F);
+        raw_v = calibrated_vertical_flip ? 1.F - source.center_v : source.center_v;
     }
     const auto temporal_result = update_gaze_temporal_policy(
         state.temporal,
@@ -1007,7 +1007,7 @@ bool calculate_coordinated_crop(
         }
     );
     diagnostics.using_gaze = temporal_result.using_gaze;
-    if (!state.temporal.has_filtered) {
+    if (preview_fallback || !temporal_result.using_gaze) {
         return auto_crop(alignment_view,
             mapping_result.changed || mapping_result.invalidated || calibration_changed);
     }
@@ -1089,7 +1089,9 @@ bool calculate_coordinated_center(
     return true;
 }
 
-void apply_next_jump_preview(Settings& settings, const DlssViewId view_id) noexcept {
+void apply_gaze_previews(Settings& settings, const DlssViewId view_id) noexcept {
+    if (gaze_fallback_preview_enabled(settings) && (settings.width < 1.F || settings.height < 1.F))
+        settings.alignment_border_enabled = true;
     settings.next_jump_visible = false;
     const bool preview = settings.show_next_jump_target && settings.center_mode == FoveationCenterMode::simulated_gaze;
     if (!preview && !settings.eye_independent_coverage) return;

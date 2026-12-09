@@ -326,6 +326,18 @@ void settings_tests(const std::filesystem::path& root) {
     require(!read_settings_file(path, r, error) && r.width == s.width, "Atomic malformed file rejection");
     { std::ofstream out(path); out << "[CheekyFoveatedDLSS]\nSchemaVersion=99\n"; }
     require(!read_settings_file(path, r, error), "Unknown schema rejection");
+    Settings preview;
+    preview.center_mode = FoveationCenterMode::openxr_gaze;
+    require(set_named_setting(preview, "GazeFallbackFixedOffset", "-0.3") &&
+        set_named_setting(preview, "PreviewGazeFallback", "true"), "Fallback controls accept settings edits");
+    update_settings(preview);
+    require(configured_settings().preview_gaze_fallback &&
+        settings_json(configured_settings()).find("\"PreviewGazeFallback\":true") != std::string::npos,
+        "The live menu receives the preview state");
+    require(write_settings_file(path, configured_settings(), error) && read_settings_file(path, preview, error) &&
+        preview.gaze_fallback_fixed_offset == -.3F && !preview.preview_gaze_fallback &&
+        serialize_settings(configured_settings()).find("PreviewGazeFallback") == std::string::npos,
+        "The offset roundtrips through the profile and preview starts off");
     update_settings(s); set_processing_allowed(false);
     require(!current_settings().enabled && configured_settings().width == s.width, "Detach preserves configured settings");
     set_processing_allowed(true);
@@ -722,6 +734,13 @@ int main(int argc, char** argv) {
             const auto border_fn=reinterpret_cast<CheekyXrGetBorderOptionsV1Fn>(GetProcAddress(runtime,"CheekyOpenXR_GetBorderOptionsV1"));
             CheekyXrBorderOptionsV1 border_options;
             require(border_fn&&border_fn(&border_options)&&border_options.gaze_mask==3,"Boxes follow layer gaze without game DLSS");
+            command("1\n949\nset\nGazeFallbackFixedOffset=-0.3\nPreviewGazeFallback=true");
+            require(color_fn(&color_options) && !color_options.gaze_mask &&
+                std::abs(color_options.aligned_height_offset + .3F) < 1.e-5F &&
+                nr_fn(&nr_options) && !nr_options.follow_gaze && std::abs(nr_options.aligned_height_offset + .3F) < 1.e-5F &&
+                border_fn(&border_options) && !border_options.gaze_mask && border_options.show_sr &&
+                std::abs(border_options.aligned_height_offset + .3F) < 1.e-5F,
+                "Direct OpenXR consumers and the red border preview the same fixed offset");
             color_options={};color_options.abi=3;color_options.size=CHEEKY_FG_COLOR_OPTIONS_V3_SIZE;color_options.gaze_mask=0x12345678;
             require(color_fn(&color_options)&&color_options.gaze_mask==0x12345678,"Color options retain ABI v3 prefix compatibility");
             nr_options={};nr_options.abi=2;nr_options.size=CHEEKY_NR_UNIVERSAL_OPTIONS_V2_SIZE;nr_options.follow_gaze=0x12345678;

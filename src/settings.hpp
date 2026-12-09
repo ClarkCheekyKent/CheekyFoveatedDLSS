@@ -113,9 +113,8 @@ struct Settings {
     unsigned afw_source_eye{UINT32_MAX}; // Verified identity scoped to the original core evaluation.
     bool eye_independent_coverage{}; // Transient: never mirror a resolved AFW envelope by guessed view role.
     float afw_gaze_width{}, afw_gaze_height{}; // Requested size before the fixed fallback envelope expands it.
-    float afw_gaze_height_bias{}; // Transient placement bias before fallback geometry is baked.
     struct AfwNrCoverage {
-        float width{}, height{}, x{}, y{}, gaze_width{}, gaze_height{}, gaze_height_bias{};
+        float width{}, height{}, x{}, y{}, gaze_width{}, gaze_height{};
     } afw_nr; // Evaluation-local NR envelope; never persisted.
     bool afw_nr_coverage{}; // NR uses its own gaze allocation without replacing SR coverage diagnostics.
     FoveationMask afw_mask{}, afw_nr_mask{};
@@ -151,6 +150,8 @@ struct Settings {
     bool quad_view_mode{}; // Evaluation-local; the submitted view already defines its fovea.
     unsigned quad_view_region{}; // 0 unresolved, 1 periphery, 2 center; never persisted.
     bool independent_openxr_gaze{false};
+    float gaze_fallback_fixed_offset{0.0F};
+    bool preview_gaze_fallback{}; // Session-only calibration control.
     float gaze_smoothing_ms{20.0F};
     // Shorter gaze loss (a blink) keeps the last gaze without a DLSS history reset.
     float gaze_hold_ms{400.0F};
@@ -319,6 +320,15 @@ void clear_stereo_calibration() noexcept;
 [[nodiscard]] bool universal_nr_requested() noexcept;
 [[nodiscard]] Settings configured_settings() noexcept;
 void update_settings(const Settings& settings) noexcept;
+
+[[nodiscard]] inline float placement_height_offset(const Settings& settings, bool aligned) noexcept {
+    if (settings.center_mode != FoveationCenterMode::fixed) return settings.gaze_fallback_fixed_offset;
+    return aligned ? settings.aligned_height_offset : settings.height_offset;
+}
+
+[[nodiscard]] inline bool gaze_fallback_preview_enabled(const Settings& settings) noexcept {
+    return settings.center_mode != FoveationCenterMode::fixed && settings.preview_gaze_fallback;
+}
 // A host can stop processing on detach without taking locks under DllMain.
 // User preferences remain intact; snapshots consumed by rendering are gated.
 void set_processing_allowed(bool allowed) noexcept;

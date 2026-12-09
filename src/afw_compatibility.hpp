@@ -118,9 +118,6 @@ inline Settings afw_coverage_settings(Settings settings, const AfwStereoProjecti
     };
     const float width = finite(settings.width, .7F, .2F, 1.F);
     const float height = finite(settings.height, .7F, .2F, 1.F);
-    settings.afw_gaze_height_bias = settings.afw_automatic_coverage
-        ? .5F * finite(settings.aligned_height_offset, 0.F, -1.F, 1.F)
-        : .5F * (1.F - height) * finite(settings.height_offset, 0.F, -1.F, 1.F);
     settings.afw_gaze_width = width; settings.afw_gaze_height = height;
     settings.afw_warp_margin = finite(settings.afw_warp_margin, .05F, 0.F, .25F);
     const float manual_x = settings.x_offset;
@@ -128,7 +125,7 @@ inline Settings afw_coverage_settings(Settings settings, const AfwStereoProjecti
     settings.x_offset = 0.F;
     if (settings.afw_automatic_coverage && projection && projection->valid) {
         const float margin = settings.afw_warp_margin;
-        const float bias = .5F * finite(settings.aligned_height_offset, 0.F, -1.F, 1.F);
+        const float bias = .5F * finite(placement_height_offset(settings, true), 0.F, -1.F, 1.F);
         float left = 1.F, top = 1.F, right = 0.F, bottom = 0.F;
         for (unsigned eye = 0; eye < 2; ++eye) {
             const auto& center = projection->centers[eye];
@@ -146,7 +143,7 @@ inline Settings afw_coverage_settings(Settings settings, const AfwStereoProjecti
     } else if (!settings.afw_automatic_coverage && settings.afw_manual_coverage) {
         const float margin = settings.afw_warp_margin;
         const float x = finite(manual_x, 0.F, -1.F, 1.F);
-        const float y = finite(settings.height_offset, 0.F, -1.F, 1.F);
+        const float y = finite(placement_height_offset(settings, false), 0.F, -1.F, 1.F);
         for (unsigned eye = 0; eye < 2; ++eye) {
             const float sign = eye == 0 ? -1.F : 1.F;
             afw_mask_include(settings.afw_mask, {.5F + sign * x * (1.F - width) * .5F,
@@ -162,7 +159,8 @@ inline Settings afw_coverage_settings(Settings settings, const AfwStereoProjecti
     } else {
         settings.width = (std::max)(width, .70F);
         settings.height = (std::max)(height, .70F);
-        settings.height_offset = 0.F;
+        settings.height_offset = settings.center_mode == FoveationCenterMode::fixed
+            ? 0.F : settings.gaze_fallback_fixed_offset;
         if (afw_has_source_projection(settings, projection))
             for (unsigned eye = 0; eye < 2; ++eye)
                 afw_mask_include(settings.afw_mask, projection->centers[eye], settings.width, settings.height, 0.F,
@@ -184,7 +182,7 @@ inline Settings afw_experiment_settings(Settings settings, const AfwStereoProjec
     if (!settings.nr_use_sr_foveation) { nr.width = settings.nr_width; nr.height = settings.nr_height; }
     nr = afw_coverage_settings(nr, projection);
     settings = afw_coverage_settings(settings, projection);
-    settings.afw_nr = {nr.width, nr.height, nr.x_offset, nr.height_offset, nr.afw_gaze_width, nr.afw_gaze_height, nr.afw_gaze_height_bias};
+    settings.afw_nr = {nr.width, nr.height, nr.x_offset, nr.height_offset, nr.afw_gaze_width, nr.afw_gaze_height};
     settings.afw_nr_mask = nr.afw_mask;
     return settings;
 }

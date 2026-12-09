@@ -201,14 +201,14 @@ void draw_gaze(Settings& s, bool hidden) {
         ImGui::TextWrapped("Runtime gaze needs the Cheeky OpenXR layer or a supported OpenVR runtime. Fixed placement is used when tracking is unavailable.");
     if (!s.auto_stereo_alignment && s.center_mode == FoveationCenterMode::fixed)
         slider("Stereo X offset", s.x_offset, -1.0F, 1.0F);
-    slider("Height offset",
-        s.auto_stereo_alignment ? s.aligned_height_offset : s.height_offset, -1.0F, 1.0F);
+    if (s.center_mode == FoveationCenterMode::fixed) {
+        slider("Height offset", s.auto_stereo_alignment ? s.aligned_height_offset : s.height_offset, -1.0F, 1.0F);
+    }
     if (!hidden && !s.auto_stereo_alignment && ImGui::TreeNode("Stereo mapping override")) {
         ImGui::Checkbox("Invert stereo eye order", &s.invert_stereo_x_offset);
         ImGui::TextWrapped("For packed layouts with reversed eye order; normally leave off.");
         ImGui::TreePop();
     }
-    ImGui::TextWrapped("Height offset moves fixed and eye-tracked placement. Negative = up; positive = down.");
     if (ImGui::TreeNode("OpenXR input compatibility")) {
         ImGui::Checkbox("Independent OpenXR gaze (restart application required)", &s.independent_openxr_gaze);
         ImGui::TextWrapped("For hosts without OpenXR input only. After 90 frames, lets the layer attach gaze actions. A host that initializes input later cannot attach its own actions until restart.");
@@ -223,6 +223,9 @@ void draw_gaze(Settings& s, bool hidden) {
         slider("Gaze smoothing", s.gaze_smoothing_ms, 0.0F, 100.0F, "%.0f ms");
         slider("Hold gaze on signal loss", s.gaze_hold_ms, 0.0F, 1000.0F, "%.0f ms");
         ImGui::TextDisabled("Covers blinks; longer loss returns to fixed placement.");
+        slider("Fallback Fixed Offset", s.gaze_fallback_fixed_offset, -1.0F, 1.0F);
+        ImGui::Checkbox("Preview fallback", &s.preview_gaze_fallback);
+        ImGui::TextDisabled("Negative moves the tracking-loss position up.");
         int pixels = static_cast<int>(s.gaze_quantization_pixels);
         ImGui::TextUnformatted("Crop origin quantization");
         ImGui::SetNextItemWidth(-1);
@@ -590,7 +593,9 @@ const char* alignment_name(unsigned source) {
 void draw_gaze_status(const Settings& s, std::string_view snapshot) {
     const auto gaze = member(snapshot, "gaze");
     ImGui::SeparatorText("Tracking and alignment status");
-    if (s.center_mode == FoveationCenterMode::fixed)
+    if (gaze_fallback_preview_enabled(s))
+        ImGui::TextUnformatted("Previewing fallback placement.");
+    else if (s.center_mode == FoveationCenterMode::fixed)
         ImGui::TextWrapped("Eye Tracking Ready: Not in use (fixed placement selected).");
     else if (s.center_mode == FoveationCenterMode::simulated_gaze)
         ImGui::TextWrapped("Eye Tracking Ready: Not in use (simulated gaze selected).");
@@ -900,7 +905,8 @@ void draw_diagnostics_summary(const OverlayUiState& r, const char* status) {
     row("Frame generation", !s.fg.enabled ? "Off" : fg.empty() ? "Unavailable" :
         !flag(fg, "layer_present") ? "OpenXR layer not loaded" :
         !flag(fg, "compatible_session") ? "Waiting for a compatible OpenXR session" : plain(member(fg, "state")));
-    const char* tracking = s.center_mode == FoveationCenterMode::fixed ? "Not in use (fixed placement)" :
+    const char* tracking = gaze_fallback_preview_enabled(s) ? "Previewing fallback placement" :
+        s.center_mode == FoveationCenterMode::fixed ? "Not in use (fixed placement)" :
         s.center_mode == FoveationCenterMode::simulated_gaze ? "Not in use (simulated gaze)" :
         !s.enabled && !(s.nr_enabled && s.nr_foveated) ? "Not evaluated (SR and foveated NR are off)" :
         gaze_warning(s, snapshot) ? "No" : "Yes";

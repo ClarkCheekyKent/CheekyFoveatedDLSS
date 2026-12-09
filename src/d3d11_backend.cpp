@@ -883,7 +883,7 @@ extern "C" D3D11Evaluation* prepare_d3d11_private(
         );
         effective_settings.x_offset = offsets.x;
         effective_settings.height_offset = offsets.y;
-        apply_next_jump_preview(effective_settings, view_id);
+        apply_gaze_previews(effective_settings, view_id);
     }
 
     // DLSS supports output sizes down to 32x32. Do not attempt to create a

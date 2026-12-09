@@ -166,7 +166,7 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
         auto coverage=settings;coverage.enabled=true;
         if(!calculate_coordinated_crop(coverage,c.view_id,nullptr,c.render_width,c.render_height,c.output_width,c.output_height,
                 c.output_base_x,c.output_base_y,crop,gaze_reset,nullptr,&center,reinterpret_cast<std::uint64_t>(output->resource.image.image)))return skip("Cannot resolve Vulkan crop");
-        if(uses_coordinated_center(settings)) {const auto offsets=foveation_offsets_from_geometry(crop,c.render_width,c.render_height);effective.x_offset=offsets.x;effective.height_offset=offsets.y;apply_next_jump_preview(effective,c.view_id);}
+        if(uses_coordinated_center(settings)) {const auto offsets=foveation_offsets_from_geometry(crop,c.render_width,c.render_height);effective.x_offset=offsets.x;effective.height_offset=offsets.y;apply_gaze_previews(effective,c.view_id);}
         const auto reconstruction=supersampled_crop(crop,settings.center_supersampling);
         auto& gpu=pipelines[a->device];gpu.api=a;if(settings.enabled && !gpu.initialize(*a))return skip("Vulkan compute pipeline creation failed");
         auto* composite=gpu.composite(output->resource.image.format);if(!composite)return skip("Unsupported Vulkan output format");

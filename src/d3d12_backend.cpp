@@ -884,7 +884,7 @@ D3D12Evaluation* prepare_d3d12(
             effective_settings.width = static_cast<float>(crop.input_width) / render_width;
             effective_settings.height = static_cast<float>(crop.input_height) / render_height;
         }
-        apply_next_jump_preview(effective_settings, view_id);
+        apply_gaze_previews(effective_settings, view_id);
     }
 
     // The allocation may contain packed views or padding. Its dimensions only
@@ -1196,7 +1196,7 @@ D3D12Evaluation* prepare_d3d12_streamline(
             effective_settings.width = static_cast<float>(crop.input_width) / render_width;
             effective_settings.height = static_cast<float>(crop.input_height) / render_height;
         }
-        apply_next_jump_preview(effective_settings, view_id);
+        apply_gaze_previews(effective_settings, view_id);
     }
 
     ID3D12Device* device{};

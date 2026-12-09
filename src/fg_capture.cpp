@@ -258,7 +258,7 @@ void fg_publish_shader11(ID3D11DeviceContext* context,const NgxHandle* handle,co
         : 0.f;
     const auto sr=fg_sr_prepared_for(view_id,w,h);
     const float base_u=sr.valid ? sr.center_u : fg_fallback_center(settings.width,signed_sr_x);
-    const float base_v=sr.valid ? sr.center_v : fg_fallback_center(settings.height,settings.height_offset);
+    const float base_v=sr.valid ? sr.center_v : fg_fallback_center(settings.height,placement_height_offset(settings,false));
     m.focus_x=base_u-.5f+settings.fg.x;
     m.focus_y=base_v-.5f+settings.fg.y;
     if(settings.fg.foveated&&settings.fg.match_sr_region){
@@ -447,7 +447,7 @@ void fg_publish_ngx(ID3D12GraphicsCommandList* cmd,const NgxHandle* handle,
         : 0.f;
     const auto sr=fg_sr_prepared_for(view_id,w,h);
     const float base_u=sr.valid ? sr.center_u : fg_fallback_center(settings.width,signed_sr_x);
-    const float base_v=sr.valid ? sr.center_v : fg_fallback_center(settings.height,settings.height_offset);
+    const float base_v=sr.valid ? sr.center_v : fg_fallback_center(settings.height,placement_height_offset(settings,false));
     m.focus_x=base_u-.5f+settings.fg.x;
     m.focus_y=base_v-.5f+settings.fg.y;
     if(settings.fg.foveated&&settings.fg.match_sr_region){
@@ -689,9 +689,9 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetColorOptionsV1(CheekyF
     out->enabled=enabled()&&cheeky_fg_image_only(f.center_method,f.peripheral_method,f.foveated);
     const bool nr_guides=out->enabled&&universal_nr_wants_game_guides();
     out->foveated=f.foveated;out->queue_priority=f.queue_priority;out->release_point=f.release_point;
-    if(out->abi>=3){out->automatic_alignment_mask=0;out->aligned_height_offset=s.aligned_height_offset;}
+    if(out->abi>=3){out->automatic_alignment_mask=0;out->aligned_height_offset=placement_height_offset(s,true);}
     if(out->abi>=4)out->gaze_mask=0;
-    const bool follow_gaze=f.foveated&&s.center_mode!=FoveationCenterMode::fixed;
+    const bool follow_gaze=f.foveated&&s.center_mode!=FoveationCenterMode::fixed&&!gaze_fallback_preview_enabled(s);
     std::lock_guard lock(mutex);
     if(nr_guides){
         // While the game evaluates DLSS for both eyes, its guides are being
@@ -714,7 +714,7 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetColorOptionsV1(CheekyF
             g.focus_feather=f.match_sr_region?s.transition_width:f.feather;
             const float sx=(bool(eye==1)!=s.invert_stereo_x_offset)?-s.x_offset:s.x_offset;
             g.focus_x=fg_fallback_center(s.width,sx)-.5f+(f.match_sr_region?0.f:f.x);
-            g.focus_y=fg_fallback_center(s.height,s.height_offset)-.5f+(f.match_sr_region?0.f:f.y);
+            g.focus_y=fg_fallback_center(s.height,placement_height_offset(s,false))-.5f+(f.match_sr_region?0.f:f.y);
         }
         g.center_method=f.center_method;g.peripheral_method=f.peripheral_method;g.optical=f.optical;
         g.resolution_percent=f.resolution_percent;g.peripheral_percent=f.peripheral_percent;
@@ -730,7 +730,7 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyOpenXR_GetBorderOptionsV1(Ch
     if(out->abi>=2){
         // Boxes follow the same per-frame gaze the layer uses for FG focus and NR.
         out->gaze_mask=0;
-        if(s.center_mode!=FoveationCenterMode::fixed){
+        if(s.center_mode!=FoveationCenterMode::fixed&&!gaze_fallback_preview_enabled(s)){
             const auto key=configuration(current_settings());bool intercepted{};
             {std::lock_guard lock(mutex);const auto now=GetTickCount64();
                 for(const auto& cached:color_metadata)intercepted|=cached.configuration==key&&now-cached.time<500;}
@@ -740,15 +740,15 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyOpenXR_GetBorderOptionsV1(Ch
             if(!nr_from_fg||sr_gaze)out->gaze_mask|=2u;
         }
     }
-    out->show_sr=s.alignment_border_enabled;out->show_nr=s.nr_foveated&&s.nr_alignment_border_enabled;
-    out->automatic_alignment=s.auto_stereo_alignment;out->aligned_height_offset=s.aligned_height_offset;
+    out->show_sr=s.alignment_border_enabled||gaze_fallback_preview_enabled(s);out->show_nr=s.nr_foveated&&s.nr_alignment_border_enabled;
+    out->automatic_alignment=s.auto_stereo_alignment;out->aligned_height_offset=placement_height_offset(s,true);
     out->width[0]=s.width;out->height[0]=s.height;
     out->width[1]=s.nr_use_sr_foveation?s.width:s.nr_width;
     out->height[1]=s.nr_use_sr_foveation?s.height:s.nr_height;
     for(unsigned eye=0;eye<2;++eye){
         const float sx=(bool(eye==1)!=s.invert_stereo_x_offset)?-s.x_offset:s.x_offset;
         out->center_u[eye]=fg_fallback_center(s.width,sx);
-        out->center_v[eye]=fg_fallback_center(s.height,s.height_offset);
+        out->center_v[eye]=fg_fallback_center(s.height,placement_height_offset(s,false));
     }
     return true;
 }

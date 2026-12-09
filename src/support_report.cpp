@@ -118,6 +118,7 @@ std::string settings_text(const Settings& s) {
     out << "independent_openxr_gaze=" << s.independent_openxr_gaze << '\n';
     out << "gaze_smoothing_ms=" << s.gaze_smoothing_ms << '\n';
     out << "gaze_hold_ms=" << s.gaze_hold_ms << '\n';
+    out << "gaze_fallback_fixed_offset=" << s.gaze_fallback_fixed_offset << '\n';
     out << "gaze_quantization_pixels=" << s.gaze_quantization_pixels << '\n';
     out << "nr_enabled=" << s.nr_enabled << '\n';
     out << "nr_foveated=" << s.nr_foveated << '\n';

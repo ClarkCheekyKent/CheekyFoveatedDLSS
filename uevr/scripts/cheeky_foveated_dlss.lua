@@ -629,8 +629,10 @@ uevr.lua.add_script_panel("Cheeky Foveated DLSS", function()
         end
         section("Foveation placement")
         local aligned_height = afw_active and draft.AfwAutomaticCoverage or (not afw_active and draft.AutoStereoAlignment)
-        slider("Height offset", aligned_height and "AlignedHeightOffset" or "HeightOffset", -1, 1)
-        text("Moves fixed and eye-tracked placement. Negative = up; positive = down.")
+        if draft.CenterMode == 0 then
+            slider("Height offset", aligned_height and "AlignedHeightOffset" or "HeightOffset", -1, 1)
+            text("Negative moves up, positive moves down.")
+        end
         if afw_active then
             if draft.AfwAutomaticCoverage and afw.coverage_mode ~= 2 and afw.coverage_mode ~= 3 then
                 text("Automatic coverage is waiting for matching UEVR projections; using centered fallback.")
@@ -700,6 +702,11 @@ uevr.lua.add_script_panel("Cheeky Foveated DLSS", function()
         if imgui.tree_node("Advanced eye tracking") then
             slider("Gaze smoothing (ms)", "GazeSmoothingMs", 0, 100)
             slider("Hold gaze on signal loss (ms)", "GazeHoldMs", 0, 1000)
+            if draft.CenterMode ~= 0 then
+                slider("Fallback Fixed Offset", "GazeFallbackFixedOffset", -1, 1)
+                check("Preview fallback", "PreviewGazeFallback")
+                text("Negative moves the tracking-loss position up.")
+            end
             slider("Crop quantization (pixels)", "GazeQuantizationPixels", 1, 64, true)
             imgui.tree_pop()
         end
@@ -710,7 +717,9 @@ uevr.lua.add_script_panel("Cheeky Foveated DLSS", function()
             rows("gaze_summary", {{"Alignment", alignment[g.alignment] or "Unknown"}, {"Gaze driving foveation", yes(g.using_gaze)},
                 {"Mapped left / right", yes(g.left_mapped) .. " / " .. yes(g.right_mapped)}})
         end
-        if draft.CenterMode == 1 and not g.using_gaze then
+        if draft.CenterMode ~= 0 and draft.PreviewGazeFallback then
+            text("Previewing fallback placement.")
+        elseif draft.CenterMode == 1 and not g.using_gaze then
             imgui.text_colored(afw_active and "Eye tracking or UEVR projections unavailable; using fixed fallback." or "Eye tracking unavailable or awaiting mapping; using fixed fallback.", 0xFFFFBC70)
         end
         if draft.CenterMode ~= 0 or not afw_active then

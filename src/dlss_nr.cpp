@@ -1025,7 +1025,6 @@ bool resolve_afw_nr_coverage(DlssNrFrame& frame, Settings& settings) noexcept {
     coverage.width = settings.afw_nr.width; coverage.height = settings.afw_nr.height;
     coverage.x_offset = settings.afw_nr.x; coverage.height_offset = settings.afw_nr.y;
     coverage.afw_gaze_width = settings.afw_nr.gaze_width; coverage.afw_gaze_height = settings.afw_nr.gaze_height;
-    coverage.afw_gaze_height_bias = settings.afw_nr.gaze_height_bias;
     coverage.afw_nr_coverage = true;
     coverage.afw_mask = settings.afw_nr_mask;
     CropGeometry crop{}; bool reset{};
@@ -1034,11 +1033,11 @@ bool resolve_afw_nr_coverage(DlssNrFrame& frame, Settings& settings) noexcept {
         if (!frame.input_width || !frame.input_height) return false;
         frame.center = foveation_center_from_geometry(crop, frame.input_width, frame.input_height);
         coverage.afw_mask = settings.afw_mask;
-        apply_next_jump_preview(coverage, frame.view_id);
+        apply_gaze_previews(coverage, frame.view_id);
     } else if (!calculate_coordinated_crop(coverage, afw_nr_gaze_view(frame.view_id), frame.color,
             frame.input_width, frame.input_height, frame.output_width, frame.output_height,
             frame.view_output_base_x, frame.view_output_base_y, crop, reset, nullptr, &frame.center)) return false;
-    else apply_next_jump_preview(coverage, afw_nr_gaze_view(frame.view_id));
+    else apply_gaze_previews(coverage, afw_nr_gaze_view(frame.view_id));
     frame.has_center = true; frame.reset |= reset;
     settings.nr_width = static_cast<float>(crop.input_width) / frame.input_width;
     settings.nr_height = static_cast<float>(crop.input_height) / frame.input_height;
@@ -1833,7 +1832,8 @@ constexpr DlssViewId universal_view_base = 0x43554E5200000000ULL; // "CUNR", nev
 // Static SR placement in eye UV, mirrored for the second eye as SR does.
 FoveationCenter universal_static_center(const Settings& settings, std::uint32_t eye) noexcept {
     const float sx = (eye == 1U) != settings.invert_stereo_x_offset ? -settings.x_offset : settings.x_offset;
-    return {.5F + .5F * sx * (1.0F - settings.width), .5F + .5F * settings.height_offset * (1.0F - settings.height)};
+    return {.5F + .5F * sx * (1.0F - settings.width),
+        .5F + .5F * placement_height_offset(settings, false) * (1.0F - settings.height)};
 }
 }  // namespace
 
@@ -1950,11 +1950,12 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyNR_GetUniversalOptionsV1(Che
     out->optical_grid = s.nr_universal.optical_grid;
     if (out->abi >= 2) {
         out->automatic_alignment = s.auto_stereo_alignment ? 1U : 0U;
-        out->aligned_height_offset = s.aligned_height_offset;
+        out->aligned_height_offset = placement_height_offset(s, true);
     }
     // Eye tracking or simulated gaze: the layer centers NR's own region on the
     // frame's projected gaze, with or without the game's DLSS views.
-    if (out->abi >= 3) out->follow_gaze = s.nr_foveated && s.center_mode != FoveationCenterMode::fixed ? 1U : 0U;
+    if (out->abi >= 3) out->follow_gaze = s.nr_foveated && s.center_mode != FoveationCenterMode::fixed &&
+        !gaze_fallback_preview_enabled(s) ? 1U : 0U;
     // FG's guide/color metadata carries SR placement and gaze when it matches SR.
     out->center_from_fg = s.fg.foveated && s.fg.match_sr_region && s.nr_foveated && s.nr_use_sr_foveation ? 1U : 0U;
     out->foveated = s.nr_foveated ? 1U : 0U;

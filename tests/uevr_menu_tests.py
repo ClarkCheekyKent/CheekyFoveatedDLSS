@@ -580,11 +580,26 @@ def run(engine):
     receive(state)
     for center_mode in (0, 1, 2):
         height_state = copy.deepcopy(state)
-        height_state["settings"].update(CenterMode=center_mode, AlignedHeightOffset=.2, AutoStereoAlignment=True)
+        height_state["settings"].update(CenterMode=center_mode, AlignedHeightOffset=.2, AutoStereoAlignment=True,
+                                         GazeFallbackFixedOffset=-.3, PreviewGazeFallback=False)
         receive(height_state)
         draw()
-        assert g["values"]["Height offset"] == .2
-        assert "Fallback height offset" not in g["values"]
+        if center_mode == 0:
+            assert g["values"]["Height offset"] == .2
+            assert g["values"]["Fallback Fixed Offset"] is None
+            assert g["values"]["Preview fallback"] is None
+        else:
+            assert g["values"]["Height offset"] is None
+            assert g["values"]["Fallback Fixed Offset"] == -.3
+            assert g["values"]["Preview fallback"] is False
+    g.closed_trees["Advanced eye tracking"] = True
+    draw()
+    assert g["values"]["Fallback Fixed Offset"] is None
+    assert g["values"]["Preview fallback"] is None
+    g.closed_trees["Advanced eye tracking"] = None
+    draw(changes={"Fallback Fixed Offset": -.4, "Preview fallback": True})
+    assert "GazeFallbackFixedOffset=-0.4" in last() and "PreviewGazeFallback=true" in last()
+    state["request"] = state["applied_request"] = int(last().splitlines()[1])
     receive(state)
     rr = copy.deepcopy(state)
     rr["renderer"] = 1

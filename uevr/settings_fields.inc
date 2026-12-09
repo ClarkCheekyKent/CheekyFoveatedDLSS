@@ -80,6 +80,10 @@ CHEEKY_SETTING("QuadView6Role", quad_saved_roles[5])
 CHEEKY_SETTING("QuadView7Role", quad_saved_roles[6])
 CHEEKY_SETTING("QuadView8Role", quad_saved_roles[7])
 CHEEKY_SETTING("IndependentOpenXRGaze", independent_openxr_gaze)
+CHEEKY_SETTING("GazeFallbackFixedOffset", gaze_fallback_fixed_offset)
+#ifndef CHEEKY_PROFILE_SETTINGS
+CHEEKY_SETTING("PreviewGazeFallback", preview_gaze_fallback)
+#endif
 CHEEKY_SETTING("GazeSmoothingMs", gaze_smoothing_ms)
 CHEEKY_SETTING("GazeHoldMs", gaze_hold_ms)
 CHEEKY_SETTING("GazeQuantizationPixels", gaze_quantization_pixels)

@@ -1660,7 +1660,7 @@ bool evaluate_d3d11_via_d3d12(
         );
         effective_settings.x_offset = offsets.x;
         effective_settings.height_offset = offsets.y;
-        apply_next_jump_preview(effective_settings, view_id);
+        apply_gaze_previews(effective_settings, view_id);
     }
 
     bool has_nr_center{}, nr_gaze_reset{};

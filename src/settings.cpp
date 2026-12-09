@@ -86,6 +86,8 @@ std::atomic<bool> independent_openxr_gaze{false};
 std::atomic<std::uint32_t> simulation_pattern{};
 std::atomic<bool> show_next_jump_target{true};
 std::atomic<std::uint32_t> gaze_smoothing_ms_bits{0x41A00000U};
+std::atomic<std::uint32_t> gaze_fallback_fixed_offset_bits{};
+std::atomic<bool> preview_gaze_fallback{false};
 std::atomic<std::uint32_t> gaze_hold_ms_bits{0x43C80000U};
 std::atomic<std::uint32_t> gaze_quantization_pixels{8U};
 std::atomic<bool> nr_enabled{false};
@@ -242,6 +244,8 @@ Settings configured_settings() noexcept {
     settings.quad_manual_assignment=quad_manual_assignment.load();settings.quad_show_numbers=quad_show_numbers.load();
     settings.quad_saved_roles=quad_saved_roles;settings.quad_saved_source_count=quad_saved_source_count;
     settings.independent_openxr_gaze = independent_openxr_gaze.load(std::memory_order_acquire);
+    settings.gaze_fallback_fixed_offset = load_float(gaze_fallback_fixed_offset_bits);
+    settings.preview_gaze_fallback = preview_gaze_fallback.load(std::memory_order_acquire);
     settings.gaze_smoothing_ms = load_float(gaze_smoothing_ms_bits);
     settings.gaze_hold_ms = load_float(gaze_hold_ms_bits);
     settings.gaze_quantization_pixels = gaze_quantization_pixels.load(
@@ -420,6 +424,9 @@ void update_settings(const Settings& settings) noexcept {
     quad_manual_assignment.store(settings.quad_manual_assignment);quad_show_numbers.store(settings.quad_show_numbers);
     quad_saved_roles=settings.quad_saved_roles;quad_saved_source_count=std::min(settings.quad_saved_source_count,8u);
     independent_openxr_gaze.store(settings.independent_openxr_gaze, std::memory_order_release);
+    store_float(gaze_fallback_fixed_offset_bits, std::isfinite(settings.gaze_fallback_fixed_offset)
+        ? std::clamp(settings.gaze_fallback_fixed_offset, -1.0F, 1.0F) : 0.0F);
+    preview_gaze_fallback.store(gaze_fallback_preview_enabled(settings), std::memory_order_release);
     show_next_jump_target.store(settings.show_next_jump_target, std::memory_order_release);
     simulation_pattern.store(std::min(settings.simulation_pattern, 5U), std::memory_order_release);
     store_float(

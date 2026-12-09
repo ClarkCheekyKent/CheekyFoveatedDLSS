@@ -1254,6 +1254,7 @@ void test_packed_alignment_coordinator(bool openvr = false) {
         "height bias keeps its screen position when fovea height changes");
     settings.height = 0.4F;
     settings.center_mode = FoveationCenterMode::openxr_gaze;
+    settings.gaze_fallback_fixed_offset = -0.2F;
     frame();
     expect(gaze_diagnostics().alignment_source == (openvr ? 3U : 2U) && !gaze_diagnostics().using_gaze,
         "gaze mode uses automatic fixed fallback when tracker is unavailable");
@@ -1291,7 +1292,7 @@ void test_packed_alignment_coordinator(bool openvr = false) {
         }
     }
     expect_near((crops[0].input_base_y + crops[0].input_height * 0.5F) / 1418.F, 0.4F, 0.004F,
-        "gaze fallback retains fixed height preference");
+        "gaze fallback uses the saved fallback height");
     snapshot.status_flags |= CHEEKY_GAZE_STATUS_GAZE_VALID;
     frame();
     expect(gaze_diagnostics().using_gaze, "valid gaze remains active with automatic alignment enabled");
@@ -1299,7 +1300,7 @@ void test_packed_alignment_coordinator(bool openvr = false) {
         const float actual = (crops[i].input_base_x + crops[i].input_width * 0.5F) / 1512.F;
         expect_near(actual, snapshot.views[i].center_u, 0.004F, "gaze center is not offset a second time");
         expect_near((crops[i].input_base_y + crops[i].input_height * 0.5F) / 1418.F,
-            snapshot.views[i].center_v - .1F, 0.004F, "height bias shifts valid gaze once with automatic alignment");
+            snapshot.views[i].center_v, 0.004F, "Fixed offsets leave valid gaze at the tracked height");
     }
     settings.center_mode = FoveationCenterMode::simulated_gaze;
     snapshot.status_flags |= CHEEKY_GAZE_STATUS_SIMULATED;
@@ -1360,7 +1361,7 @@ void test_packed_alignment_coordinator(bool openvr = false) {
         frame(); frame(); frame();
         for (unsigned i = 0; i < 2; ++i)
             expect_near((crops[i].input_base_y + crops[i].input_height * 0.5F) / 1418.F,
-                1.F - snapshot.views[i].center_v + .5F * settings.aligned_height_offset, 0.004F, "Flipped submissions apply height bias once after mapping into DLSS coordinates");
+                1.F - snapshot.views[i].center_v, 0.004F, "Flipped submissions map live gaze into DLSS coordinates");
         settings.center_mode = FoveationCenterMode::fixed;
         settings.aligned_height_offset = 0;
         snapshot.views[0].forward_v = 0.3F; snapshot.views[1].forward_v = 0.65F;
@@ -1403,6 +1404,8 @@ void test_mono_gaze_coordinator() {
     settings.gaze_smoothing_ms = 0;
     settings.gaze_quantization_pixels = 1;
     settings.auto_stereo_alignment = true;
+    settings.gaze_fallback_fixed_offset = -.3F;
+    settings.aligned_height_offset = .2F;
     expect(settings_for_view(settings, view).x_offset == 0, "Mono fallback must not inherit a stereo horizontal offset");
     CheekyGazeSnapshotV1 snapshot{};
     snapshot.abi_version = CHEEKY_GAZE_ABI_VERSION; snapshot.structure_size = sizeof(snapshot);
@@ -1442,10 +1445,23 @@ void test_mono_gaze_coordinator() {
                 "Both headset eyes must report the same verified mono source");
         if (mode == FoveationCenterMode::simulated_gaze) {
             auto preview = settings;
-            apply_next_jump_preview(preview, view);
+            apply_gaze_previews(preview, view);
             expect(preview.next_jump_visible, "Mono simulation retains the next-jump preview");
         }
     }
+    settings.preview_gaze_fallback = true;
+    frame();
+    expect(!reset && !gaze_diagnostics().using_gaze, "Preview selects the fallback while tracking stays active");
+    expect_near(center.v, .25F, .002F, "The fallback offset raises the aligned center");
+    const auto preview_crop = crop;
+    auto preview_settings = settings;
+    apply_gaze_previews(preview_settings, view);
+    expect(preview_settings.alignment_border_enabled && !preview_settings.next_jump_visible,
+        "Fallback preview shows the red border and hides the simulated jump target");
+    settings.preview_gaze_fallback = false;
+    frame();
+    expect(!reset && gaze_diagnostics().using_gaze, "Turning off preview immediately resumes live gaze");
+    expect_near(center.v, .4F, .002F, "Fixed and fallback offsets leave valid gaze aligned");
     snapshot.status_flags &= ~CHEEKY_GAZE_STATUS_GAZE_VALID;
     frame();
     expect(!reset && gaze_diagnostics().using_gaze, "A held blink preserves mono crop history");
@@ -1453,6 +1469,8 @@ void test_mono_gaze_coordinator() {
     Sleep(180);
     frame();
     expect(!reset && !gaze_diagnostics().using_gaze, "An extended dropout reaches the fallback and preserves mono crop history");
+    expect(crop.input_base_x == preview_crop.input_base_x && crop.input_base_y == preview_crop.input_base_y,
+        "Tracking loss uses exactly the previewed crop position");
     snapshot.status_flags |= CHEEKY_GAZE_STATUS_GAZE_VALID;
     frame();
     expect(!reset && gaze_diagnostics().using_gaze, "Gaze returning after the hold expires preserves mono crop history");
@@ -1463,7 +1481,7 @@ void test_mono_gaze_coordinator() {
     settings.center_mode = FoveationCenterMode::fixed;
     frame();
     expect_near(center.u, .55F, .002F, "Mono fixed alignment uses the binocular forward center");
-    expect_near(center.v, .6F, .002F, "Mono fixed alignment applies the same vertical transform");
+    expect_near(center.v, .7F, .002F, "Fixed mode applies its own height offset to the transformed center");
     constexpr std::uint64_t other_view = 19903;
     register_stereo_view(other_view);
     expect(publish_stereo_calibration(view, other_view, generation, stereo_view_generation(other_view),
@@ -2567,17 +2585,30 @@ void test_afw_gaze_integration() {
         "Bilateral gaze does not claim a DLSS handle-to-eye assignment");
     const auto unbiased = crop;
     requested.aligned_height_offset = -.2F;
+    requested.gaze_fallback_fixed_offset = -.3F;
     settings = afw_experiment_settings(requested, &projection);
-    fresh(); expect(evaluate(), "AFW height offset applies to a live sample");
+    fresh(); expect(evaluate() && !reset, "AFW offset edits preserve live history");
     for (const auto& eye : gaze_diagnostics().views)
-        expect_near(eye.center_v, .4F, .001F, "AFW live gaze uses height bias once");
-    expect(crop.input_base_y < unbiased.input_base_y && crop.input_height == unbiased.input_height,
-        "AFW height correction translates the crop without resizing it");
+        expect_near(eye.center_v, .5F, .001F, "AFW live gaze ignores both fixed offsets");
+    expect(crop.input_base_y == unbiased.input_base_y && crop.input_height == unbiased.input_height,
+        "AFW live crop stays in place when editing the fallback");
+    settings.preview_gaze_fallback = true;
+    fresh(); expect(evaluate() && !reset && !gaze_diagnostics().using_gaze &&
+        crop.input_base_y < unbiased.input_base_y && crop.input_height == unbiased.input_height,
+        "AFW fallback preview raises the crop without resizing it");
+    const auto afw_preview = crop;
+    settings.preview_gaze_fallback = false;
+    sample.status_flags &= ~CHEEKY_GAZE_STATUS_SESSION_FOCUSED;
+    fresh(); expect(evaluate() && !reset && crop.input_base_x == afw_preview.input_base_x &&
+        crop.input_base_y == afw_preview.input_base_y, "AFW tracking loss selects the previewed position");
+    sample.status_flags |= CHEEKY_GAZE_STATUS_SESSION_FOCUSED;
+    fresh(); expect(evaluate() && !reset && gaze_diagnostics().using_gaze && crop.input_base_y == unbiased.input_base_y,
+        "AFW returns to live gaze when tracking recovers");
     requested.center_mode = FoveationCenterMode::fixed;
     settings = afw_experiment_settings(requested, &projection);
     fresh(); expect(evaluate(), "AFW fixed height offset evaluates");
     expect_near((crop.input_base_y + crop.input_height * .5F) / 800.F, .4F, .004F,
-        "AFW fixed and gaze modes share the same height adjustment");
+        "AFW fixed mode uses its own height offset");
     requested.center_mode = FoveationCenterMode::openxr_gaze;
     requested.aligned_height_offset = 0;
     settings = afw_experiment_settings(requested, &projection);
@@ -2641,7 +2672,7 @@ void test_afw_gaze_integration() {
     }
     fresh(); evaluate(); fresh(); expect(evaluate(), "Jump-preview mode acquires a fresh simulation sample");
     auto preview = settings;
-    apply_next_jump_preview(preview, 700);
+    apply_gaze_previews(preview, 700);
     expect(preview.next_jump_visible && preview.next_jump_width > 0 && preview.next_jump_height > 0 &&
         preview.afw_mask.count == 4, "AFW publishes an independently sized jump preview and both raw/filtered eye masks");
     const auto preview_crop = crop;
@@ -2659,11 +2690,11 @@ void test_afw_gaze_integration() {
     settings.show_next_jump_target = false;
     fresh(); expect(evaluate() && crop.input_width == preview_crop.input_width && crop.input_height == preview_crop.input_height,
         "Turning off the preview cannot resize current DLSS coverage");
-    apply_next_jump_preview(preview = settings, 700);
+    apply_gaze_previews(preview = settings, 700);
     expect(!preview.next_jump_visible, "Disabled preview is cleared without disabling rounded coverage");
     settings.show_next_jump_target = true;
     sample.views[1].flags &= ~CHEEKY_GAZE_VIEW_NEXT_JUMP_VALID;
-    fresh(); evaluate(); apply_next_jump_preview(preview = settings, 700);
+    fresh(); evaluate(); apply_gaze_previews(preview = settings, 700);
     expect(!preview.next_jump_visible, "One missing future eye suppresses an incomplete preview");
     sample.status_flags &= ~CHEEKY_GAZE_STATUS_GAZE_VALID;
     settings.gaze_hold_ms = 100.F;
@@ -2707,7 +2738,7 @@ void test_afw_source_projection_coverage() {
         expect(calculate_coordinated_crop(settings, 771, nullptr, 1000, 800, 2000, 1600, 0, 0, crops[eye], reset, &sample),
             "Verified source-eye gaze resolves without an NGX-handle eye assignment");
         if (frame >= 2) expect(!reset, "Alternating optical offsets must not reset DLSS temporal history");
-        apply_next_jump_preview(settings, 771); masks[eye] = settings.afw_mask;
+        apply_gaze_previews(settings, 771); masks[eye] = settings.afw_mask;
         expect(crops[eye].input_width < 500, "Same gaze ray must not become a 70% raw-UV stereo union");
     }
     for (unsigned source : {UINT32_MAX, 0U, UINT32_MAX, 1U}) {
