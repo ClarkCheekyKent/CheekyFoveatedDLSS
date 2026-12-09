@@ -103,7 +103,7 @@ GazeTemporalPolicyResult update_gaze_temporal_policy(
     const GazeTemporalPolicyInput& input
 ) noexcept {
     GazeTemporalPolicyResult result{
-        input.fallback_u, input.fallback_v, false, false
+        input.fallback_u, input.fallback_v, false
     };
     if (input.sample_valid) {
         const auto raw_u = std::clamp(input.raw_u, 0.0F, 1.0F);
@@ -131,10 +131,6 @@ GazeTemporalPolicyResult update_gaze_temporal_policy(
             state.last_sample_time = input.sample_time;
             state.last_update_seconds = input.now_seconds;
         }
-        result.reacquired = state.returning_to_fixed ||
-            !state.was_using_valid_gaze;
-        state.returning_to_fixed = false;
-        state.was_using_valid_gaze = true;
         state.last_valid_seconds = input.now_seconds;
         result.center_u = state.filtered_u;
         result.center_v = state.filtered_v;
@@ -153,25 +149,17 @@ GazeTemporalPolicyResult update_gaze_temporal_policy(
         return result;
     }
 
-    if (!state.returning_to_fixed) {
-        state.returning_to_fixed = true;
-        state.return_start_u = state.filtered_u;
-        state.return_start_v = state.filtered_v;
-    }
     const auto denominator = std::max(input.return_seconds, 0.000001);
     const auto amount = std::clamp(
         (elapsed - input.hold_seconds) / denominator, 0.0, 1.0
     );
     result.center_u = static_cast<float>(
-        state.return_start_u + amount *
-            (input.fallback_u - state.return_start_u)
+        state.filtered_u + amount * (input.fallback_u - state.filtered_u)
     );
     result.center_v = static_cast<float>(
-        state.return_start_v + amount *
-            (input.fallback_v - state.return_start_v)
+        state.filtered_v + amount * (input.fallback_v - state.filtered_v)
     );
     result.using_gaze = amount < 1.0;
-    if (amount >= 1.0) state.was_using_valid_gaze = false;
     return result;
 }
 
@@ -179,9 +167,7 @@ GazeResetPolicyResult evaluate_gaze_reset(
     const GazeCropPolicyState& previous,
     const GazeCropPolicyState& current,
     const bool using_valid_sample,
-    const bool reacquired,
-    const bool remapped,
-    const float jump_reset_ratio
+    const bool remapped
 ) noexcept {
     GazeResetPolicyResult result{};
     if (previous.valid) {
@@ -194,27 +180,12 @@ GazeResetPolicyResult evaluate_gaze_reset(
     }
     if (!previous.valid && using_valid_sample) {
         result.reason = GazeResetReason::first_valid;
-    } else if (reacquired) {
-        result.reason = GazeResetReason::reacquired;
     } else if (remapped) {
         result.reason = GazeResetReason::remapped;
     } else if (previous.valid &&
                (previous.width != current.width ||
                 previous.height != current.height)) {
         result.reason = GazeResetReason::crop_size_changed;
-    } else if (previous.valid) {
-        const auto ratio = std::max(jump_reset_ratio, 0.0F);
-        const auto threshold_x = (std::max)(
-            64U,
-            static_cast<std::uint32_t>(std::lround(current.width * ratio))
-        );
-        const auto threshold_y = (std::max)(
-            64U,
-            static_cast<std::uint32_t>(std::lround(current.height * ratio))
-        );
-        if (result.delta_x >= threshold_x || result.delta_y >= threshold_y) {
-            result.reason = GazeResetReason::large_jump;
-        }
     }
     return result;
 }

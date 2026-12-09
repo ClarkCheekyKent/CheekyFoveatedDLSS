@@ -37,7 +37,6 @@ The main controls and their defaults are:
 | Gaze smoothing | `20 ms` | Sets the time constant for gaze motion. |
 | Hold gaze on signal loss | `400 ms` | Keeps the last gaze through blinks and short dropouts before returning to fixed placement. |
 | Crop origin quantization | `8 px` | Snaps motion to render-pixel increments. |
-| Jump reset threshold | `0.125 crop` | Resets DLSS history above the larger of 64 px or 12.5% of the crop dimension. |
 
 Center supersampling leaves the game's render resolution and the fovea's screen
 size unchanged. The range is `1.00x` to `2.00x`. At `1.50x`, DLSS reconstructs 2.25 times as many center output
@@ -137,8 +136,9 @@ zero unless a game needs a vertical placement correction. If tracking is unavail
 directly below the selector and the add-on falls back to fixed placement, using
 automatic alignment where available and saved manual placement otherwise.
 Temporary signal loss, such as a blink, holds the last valid gaze for
-**Hold gaze on signal loss** (default 400 ms, under **Advanced eye tracking**)
-without resetting DLSS history, then returns toward the fixed fallback over 150 ms.
+**Hold gaze on signal loss** (default 400 ms, under **Advanced eye tracking**),
+then moves the crop toward the fixed fallback over 150 ms. DLSS history carries
+through the fallback and recovery while the crop size and view mapping stay the same.
 
 Separate, packed and array-slice submissions can use marker calibration on D3D11 and D3D12. Quad views are not supported. See [Eye calibration](EYE-CALIBRATION.md) for path-specific limits.
 Missing, stale, or ambiguous data also causes fallback. To test motion without an
@@ -314,8 +314,8 @@ This path remains experimental; game/headset validation is limited. Cropped RR c
 requires input-resolution motion and valid albedo/normal/roughness guides.
 Output alpha and legacy research inputs without independent crop coordinates
 use the game's native full-frame RR with optional NR. Moving the RR center
-preserves history using crop-relative motion vectors and a cropped projection;
-game resets, gaze jumps, geometry changes and discontinuities still invalidate it.
+preserves history using crop-relative motion vectors and a cropped projection.
+Game resets, geometry changes and other discontinuities can invalidate that history.
 
 The center uses crop-sized inputs and fractional composite alignment to preserve
 the full-frame sampling grid as it moves. Change-only eye calibration retains the

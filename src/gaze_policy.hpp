@@ -60,11 +60,7 @@ struct GazeTemporalPolicyState {
     double last_valid_seconds{};
     float filtered_u{0.5F};
     float filtered_v{0.5F};
-    float return_start_u{0.5F};
-    float return_start_v{0.5F};
     bool has_filtered{};
-    bool returning_to_fixed{};
-    bool was_using_valid_gaze{};
 };
 
 struct GazeTemporalPolicyInput {
@@ -84,7 +80,6 @@ struct GazeTemporalPolicyResult {
     float center_u{0.5F};
     float center_v{0.5F};
     bool using_gaze{};
-    bool reacquired{};
 };
 
 [[nodiscard]] GazeTemporalPolicyResult update_gaze_temporal_policy(
@@ -95,10 +90,8 @@ struct GazeTemporalPolicyResult {
 enum class GazeResetReason : std::uint32_t {
     none,
     first_valid,
-    reacquired,
-    remapped,
+    remapped = 3U, // Keep the values reported in diagnostics after retiring reason 2.
     crop_size_changed,
-    large_jump,
 };
 
 struct GazeCropPolicyState {
@@ -119,9 +112,7 @@ struct GazeResetPolicyResult {
     const GazeCropPolicyState& previous,
     const GazeCropPolicyState& current,
     bool using_valid_sample,
-    bool reacquired,
-    bool remapped,
-    float jump_reset_ratio
+    bool remapped
 ) noexcept;
 
 }  // namespace cheeky::foveated_dlss

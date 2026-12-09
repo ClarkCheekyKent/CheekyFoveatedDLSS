@@ -1169,19 +1169,28 @@ void verify_afw_gaze_history(CheekyUEVRSnapshotFn get, void (*command)(const cha
         require(ngx_succeeded(f.evaluate()), "AFW gaze evaluation succeeds"); f.finish_gpu();
         require(afw_contract_ok && afw_order_ok, "Gaze preserves full AFW inputs and corrected motion order");
     };
-    command("1\n231\nset\nEnabled=true\nCenterMode=1\nAfwAutomaticCoverage=true\nWidth=0.25\nHeight=0.3\nAfwWarpMargin=0.03\nGazeSmoothingMs=0\nCenterSupersampling=1\nPeripheralDlaa=true");
+    command("1\n231\nset\nEnabled=true\nCenterMode=1\nAfwAutomaticCoverage=true\nWidth=0.25\nHeight=0.3\nAfwWarpMargin=0.03\nGazeSmoothingMs=0\nGazeHoldMs=0\nCenterSupersampling=1\nPeripheralDlaa=true");
     evaluate(); // Changing source rejects the publication preceding that change.
     evaluate();
     if (snapshot(get).find("\"afw_fresh_sample\":true") == std::string::npos || snapshot(get).find("\"coverage_mode\":3") == std::string::npos)
         puts(snapshot(get).c_str());
     require(snapshot(get).find("\"afw_fresh_sample\":true") != std::string::npos &&
         snapshot(get).find("\"coverage_mode\":3") != std::string::npos, "Real hook consumes bilateral gaze without eye mapping");
-    require(afw_history.size() == 2 && afw_history.back().reset, "Gaze acquisition resets center history");
+    require(afw_history.size() == 2, "Gaze drives the private center and peripheral evaluations");
     const auto first = afw_history;
     const auto creates = f.creates();
     evaluate();
     require(afw_history.size() == 2 && !afw_history[0].reset && !afw_history[1].reset && f.creates() == creates,
         "Stable shared game handle preserves both private histories");
+    gaze.status_flags &= ~CHEEKY_GAZE_STATUS_GAZE_VALID;
+    Sleep(180);
+    evaluate();
+    require(afw_history.size() == 2 && !afw_history[0].reset && !afw_history[1].reset,
+        "Gaze fallback preserves both private histories");
+    gaze.status_flags |= CHEEKY_GAZE_STATUS_GAZE_VALID;
+    evaluate();
+    require(afw_history.size() == 2 && !afw_history[0].reset && !afw_history[1].reset && f.creates() == creates,
+        "Gaze returning after a dropout preserves both private histories");
     afw_expected_reset = 1; f.params.Set("Reset", 1U); evaluate();
     require(afw_history.size() == 2 && afw_history[0].reset && afw_history[1].reset && get_ui(&f.params, "Reset") == 1,
         "Game reset reaches both private histories and original Reset is restored");

@@ -237,7 +237,7 @@ bool calculate_afw_crop(const Settings& settings, DlssViewId view_id, IUnknown* 
     for (auto& eye : diagnostics.views) eye = {};
     state.next_jump_visible = false;
     state.afw_mask = settings.afw_mask;
-    const auto finish = [&](bool valid, bool sample = false, bool reacquired = false, bool epoch = false) {
+    const auto finish = [&](bool valid, bool sample = false, bool epoch = false) {
         if (!valid) return false;
         if (epoch) state.afw_has_crop[0] = state.afw_has_crop[1] = false;
         const auto source = settings.afw_source_eye;
@@ -246,13 +246,11 @@ bool calculate_afw_crop(const Settings& settings, DlssViewId view_id, IUnknown* 
         const auto decision = evaluate_gaze_reset(
             {previous.input_base_x, previous.input_base_y, previous.input_width, previous.input_height, previous_valid},
             {crop.input_base_x, crop.input_base_y, crop.input_width, crop.input_height, true},
-            sample, reacquired, epoch, settings.gaze_jump_reset_ratio);
+            sample, epoch);
         reset = decision.reason != GazeResetReason::none;
         diagnostics.last_reset_reason = decision.reason;
         state.last_crop = crop; state.has_crop = true;
-        // Compare gaze movement with the previous observation of this eye.
-        // Alternating optical offsets are not gaze jumps. DLSS itself retains
-        // the game's shared temporal convention and crop-motion compensation.
+        // Track crop geometry separately for each eye when AFW alternates sources.
         if (source < 2) { state.afw_last_crop[source] = crop; state.afw_has_crop[source] = true; }
         auto selected = settings;
         selected.width = static_cast<float>(crop.input_width) / rw;
@@ -326,7 +324,7 @@ bool calculate_afw_crop(const Settings& settings, DlssViewId view_id, IUnknown* 
     const auto fixed_center = foveation_center_from_geometry(fixed, rw, rh);
     AfwGazeBounds bounds;
     FoveationMask mask{};
-    bool reacquired{}, tracking{};
+    bool tracking{};
     const bool focus_lost = loaded && !(snapshot.status_flags & CHEEKY_GAZE_STATUS_SESSION_FOCUSED);
     for (unsigned eye = 0; eye < 2; ++eye) {
         if (focus_lost) afw.temporal[eye] = {};
@@ -335,7 +333,7 @@ bool calculate_afw_crop(const Settings& settings, DlssViewId view_id, IUnknown* 
         const auto filtered = update_gaze_temporal_policy(afw.temporal[eye],
             {seconds_between(now, 0), snapshot.predicted_display_time, raw[eye].u, raw[eye].v,
                 eye_fallback.u, eye_fallback.v, settings.gaze_smoothing_ms, gaze_hold_seconds(settings), gaze_return_seconds, valid});
-        reacquired |= filtered.reacquired; tracking |= filtered.using_gaze;
+        tracking |= filtered.using_gaze;
         bounds.include({filtered.center_u, filtered.center_v, 1}, settings.afw_gaze_width, settings.afw_gaze_height);
         afw_mask_include(mask, {filtered.center_u, filtered.center_v, 1}, settings.afw_gaze_width, settings.afw_gaze_height,
             settings.afw_warp_margin, &projection, eye, settings.afw_source_eye);
@@ -424,7 +422,7 @@ bool calculate_afw_crop(const Settings& settings, DlssViewId view_id, IUnknown* 
     diagnostics.using_gaze = tracking;
     return finish(calculate_foveation_geometry_at_center(parameters,
         {(x + afw.allocated_width * .5F) / rw, (y + afw.allocated_height * .5F) / rh, 1},
-        rw, rh, ow, oh, ox, oy, crop), valid, reacquired, epoch);
+        rw, rh, ow, oh, ox, oy, crop), valid, epoch);
 }
 
 }  // namespace
@@ -571,14 +569,13 @@ bool calculate_coordinated_crop(
         diagnostics.using_gaze = false;
         if (valid) {
             auto& state = state_for_view(view_id);
-            // Automatic alignment can fluctuate by a pixel. Preserve history
-            // through the backend's crop-motion correction, just as gaze does;
-            // only mapping changes, resizing and large jumps require a reset.
+            // The backend's crop-motion correction handles alignment changes
+            // that move the crop while keeping its size and view mapping.
             const auto decision = evaluate_gaze_reset(
                 {state.last_crop.input_base_x, state.last_crop.input_base_y,
                     state.last_crop.input_width, state.last_crop.input_height, state.has_crop},
                 {crop.input_base_x, crop.input_base_y, crop.input_width, crop.input_height, true},
-                false, false, remapped, settings.gaze_jump_reset_ratio);
+                false, remapped);
             reset_history |= decision.reason != GazeResetReason::none;
             if (reset_history) {
                 diagnostics.last_reset_reason = decision.reason;
@@ -1046,9 +1043,7 @@ bool calculate_coordinated_crop(
             true,
         },
         use_sample,
-        temporal_result.reacquired,
-        mapping_result.changed,
-        settings.gaze_jump_reset_ratio
+        mapping_result.changed || calibration_changed
     );
     reset_history |= reset_result.reason != GazeResetReason::none;
     if (reset_history) {

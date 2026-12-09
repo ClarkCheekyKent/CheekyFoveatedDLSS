@@ -611,10 +611,8 @@ void draw_nr_performance() {
 ) noexcept {
     switch (reason) {
     case GazeResetReason::first_valid: return "First valid gaze";
-    case GazeResetReason::reacquired: return "Gaze reacquired";
     case GazeResetReason::remapped: return "View remapped";
     case GazeResetReason::crop_size_changed: return "Crop size changed";
-    case GazeResetReason::large_jump: return "Large gaze jump";
     default: return "None";
     }
 }
@@ -875,10 +873,6 @@ void load_settings_from_reshade() noexcept {
         nullptr, config_section, "GazeQuantizationPixels",
         settings.gaze_quantization_pixels
     ));
-    static_cast<void>(reshade::get_config_value(
-        nullptr, config_section, "GazeJumpResetRatio",
-        settings.gaze_jump_reset_ratio
-    ));
     std::uint32_t nr_order{};
     static_cast<void>(reshade::get_config_value(nullptr, config_section, "NrProcessingOrder", nr_order));
     settings.nr_processing_order = nr_processing_order(nr_order);
@@ -1075,10 +1069,6 @@ void save_settings_to_reshade(const Settings& settings) noexcept {
     reshade::set_config_value(
         nullptr, config_section, "GazeQuantizationPixels",
         settings.gaze_quantization_pixels
-    );
-    reshade::set_config_value(
-        nullptr, config_section, "GazeJumpResetRatio",
-        settings.gaze_jump_reset_ratio
     );
     reshade::set_config_value(nullptr, config_section, "NrProcessingOrder",
         static_cast<std::uint32_t>(settings.nr_processing_order));
@@ -1457,17 +1447,6 @@ void draw_sr_controls(Settings& settings, bool& changed) {
             );
             changed = true;
         }
-        changed |= ImGui::SliderFloat(
-            "Jump reset threshold",
-            &settings.gaze_jump_reset_ratio,
-            0.01F,
-            1.0F,
-            "%.3f crop",
-            ImGuiSliderFlags_AlwaysClamp
-        );
-        ImGui::TextDisabled(
-            "History resets above max(64 px, threshold x crop dimension)."
-        );
         ImGui::TreePop();
     }
 
@@ -1508,7 +1487,6 @@ void draw_sr_controls(Settings& settings, bool& changed) {
         settings.gaze_hold_ms = defaults.gaze_hold_ms;
         settings.gaze_quantization_pixels =
             defaults.gaze_quantization_pixels;
-        settings.gaze_jump_reset_ratio = defaults.gaze_jump_reset_ratio;
         width_draft = defaults.width;
         height_draft = defaults.height;
         editing_width = false;

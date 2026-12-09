@@ -183,10 +183,10 @@ compatibility with arbitrary shader warps or headset behavior.
 
 `CheekyTests.exe --alignment-history` exercises the production crop coordinator
 with OpenXR/OpenVR snapshots and camera projections. One-pixel alignment
-oscillations must move the crop without resetting DLSS history, allowing the
-backend's existing crop-motion correction to preserve accumulation. Mapping
-changes or loss, large jumps and crop resizing must still reset history. The
-snapshot cases use the BG3 report's 1464-to-2928 resolution and odd crop sizes.
+oscillations and large jumps must move the crop without resetting DLSS history.
+The backend's crop-motion correction preserves accumulation. Mapping changes,
+mapping loss and crop resizing still reset history. The snapshot cases use the
+BG3 report's 1464-to-2928 resolution and odd crop sizes.
 These checks also run in the default suite. Marker-based gaze fixtures publish
 verified source dimensions and crop geometry as well as eye identity. Mono
 cases check crop offsets and scale, and reject missing geometry, an unverified

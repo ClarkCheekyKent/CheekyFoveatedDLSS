@@ -297,7 +297,7 @@ void settings_tests(const std::filesystem::path& root) {
         require(!read_settings_file(path, r, error) && serialize_settings(r) == before,
             "Invalid NR order file was not rejected atomically");
     }
-    { std::ofstream out(path); out << "[CheekyFoveatedDLSS]\nSchemaVersion=1\nAfwDepthCoverage=1\nNrWorkingScale=0.37\n"; }
+    { std::ofstream out(path); out << "[CheekyFoveatedDLSS]\nSchemaVersion=1\nAfwDepthCoverage=1\nGazeJumpResetRatio=0.125\nNrWorkingScale=0.37\n"; }
     require(read_settings_file(path, r, error) && r.nr_processing_order == NrProcessingOrder::after_upscaling &&
         r.nr_working_scale == 0.37f, "Missing NR order must default to After");
     require(r.nr_style == 0U, "Legacy settings must restore Standard style");
@@ -307,6 +307,8 @@ void settings_tests(const std::filesystem::path& root) {
         "Files without gaze opt-ins cannot inherit previously enabled compatibility modes");
     require(serialize_settings(r).find("AfwDepthCoverage") == std::string::npos,
         "Retired depth setting is ignored when loading older files and omitted on save");
+    require(serialize_settings(r).find("GazeJumpResetRatio") == std::string::npos,
+        "Retired gaze jump setting is ignored when loading older files and omitted on save");
     require(!r.afw_manual_coverage && !r.afw_automatic_coverage && r.afw_warp_margin == .05F,
         "Legacy settings restore centered AFW mode even over existing manual settings");
     for (const auto key : {"AfwManualCoverage", "AfwAutomaticCoverage", "AfwWarpMargin"})

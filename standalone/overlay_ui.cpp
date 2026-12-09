@@ -227,7 +227,6 @@ void draw_gaze(Settings& s, bool hidden) {
         ImGui::TextUnformatted("Crop origin quantization");
         ImGui::SetNextItemWidth(-1);
         if (ImGui::SliderInt("##quantization", &pixels, 1, 64, "%d px", ImGuiSliderFlags_AlwaysClamp)) s.gaze_quantization_pixels = static_cast<std::uint32_t>(pixels);
-        slider("Jump reset threshold", s.gaze_jump_reset_ratio, .01F, 1.0F, "%.3f crop");
         ImGui::TreePop();
     }
     if (ImGui::TreeNode("AFW coverage")) {

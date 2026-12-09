@@ -155,7 +155,6 @@ struct Settings {
     // Shorter gaze loss (a blink) keeps the last gaze without a DLSS history reset.
     float gaze_hold_ms{400.0F};
     std::uint32_t gaze_quantization_pixels{8U};
-    float gaze_jump_reset_ratio{0.125F};
 
     bool nr_enabled{false};
     NrProcessingOrder nr_processing_order{NrProcessingOrder::after_upscaling};

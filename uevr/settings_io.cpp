@@ -103,7 +103,7 @@ std::string_view setting_group(std::string_view key) {
     for (const auto gaze : {"XOffset", "HeightOffset", "InvertStereoXOffset", "CenterMode",
             "AutoStereoAlignment", "EyeCalibrationContinuous", "EyeCalibrationMethod", "EyeCalibrationLearnedMethod", "EyeCalibrationLearnedSignature", "EyeCalibrationLearnedSessions", "AlignedHeightOffset", "ShowNextJumpTarget", "SimulationPattern",
             "ManualStereoMapping", "ManualStereoRightFirst", "ManualQuadViewAssignment", "ShowQuadViewNumbers", "IndependentOpenXRGaze",
-            "GazeSmoothingMs", "GazeHoldMs", "GazeQuantizationPixels", "GazeJumpResetRatio",
+            "GazeSmoothingMs", "GazeHoldMs", "GazeQuantizationPixels",
             "AfwManualCoverage", "AfwAutomaticCoverage", "AfwWarpMargin"})
         if (key == gaze) return "gaze";
     return "sr";

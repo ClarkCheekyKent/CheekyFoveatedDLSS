@@ -481,8 +481,7 @@ void test_temporal_policy() {
         state, {1.0, 1, 0.2F, 0.8F, 0.5F, 0.5F, 20.0F,
                 0.100, 0.150, true}
     );
-    expect(result.using_gaze && result.reacquired,
-        "first valid sample starts gaze tracking");
+    expect(result.using_gaze, "first valid sample starts gaze tracking");
     expect_near(result.center_u, 0.2F, 0.0001F,
         "first valid sample is not delayed");
 
@@ -506,10 +505,17 @@ void test_temporal_policy() {
     expect(result.center_u < held_u && result.center_u > 0.5F,
         "tracking loss interpolates toward fixed center");
     result = update_gaze_temporal_policy(
+        state, {1.280, 2, 0.0F, 0.0F, 0.5F, 0.5F, 20.0F,
+                0.100, 0.150, false}
+    );
+    expect(!result.using_gaze && std::abs(result.center_u - 0.5F) < 0.0001F,
+        "an extended tracking loss finishes the move to fixed placement");
+    result = update_gaze_temporal_policy(
         state, {1.300, 3, 0.25F, 0.75F, 0.5F, 0.5F, 20.0F,
                 0.100, 0.150, true}
     );
-    expect(result.reacquired, "new sample after return is marked reacquired");
+    expect(result.using_gaze && result.center_u < 0.5F,
+        "a new sample resumes gaze placement after the fallback");
 
     GazeTemporalPolicyState blink{};
     result = update_gaze_temporal_policy(blink, {2.0, 1, 0.2F, 0.3F, 0.5F, 0.5F, 0.0F, 0.400, 0.150, true});
@@ -517,7 +523,8 @@ void test_temporal_policy() {
     expect(result.using_gaze && std::abs(result.center_u - 0.2F) < 0.0001F,
         "a 300 ms blink within a 400 ms hold keeps the last gaze");
     result = update_gaze_temporal_policy(blink, {2.35, 2, 0.21F, 0.3F, 0.5F, 0.5F, 0.0F, 0.400, 0.150, true});
-    expect(result.using_gaze && !result.reacquired, "gaze after a held blink does not reset DLSS history");
+    expect(result.using_gaze && std::abs(result.center_u - 0.21F) < 0.0001F,
+        "a new sample resumes gaze placement after a held blink");
 }
 
 void test_reset_policy() {
@@ -525,36 +532,30 @@ void test_reset_policy() {
     const GazeCropPolicyState none{};
     const GazeCropPolicyState first{100U, 100U, 400U, 300U, true};
     auto result = evaluate_gaze_reset(
-        none, first, true, false, false, 0.125F
+        none, first, true, false
     );
     expect(result.reason == GazeResetReason::first_valid,
         "first valid gaze resets history");
     const GazeCropPolicyState small_move{140U, 120U, 400U, 300U, true};
     result = evaluate_gaze_reset(
-        first, small_move, true, false, false, 0.125F
+        first, small_move, true, false
     );
     expect(result.reason == GazeResetReason::none,
         "small gaze motion preserves history");
-    const GazeCropPolicyState boundary{164U, 100U, 400U, 300U, true};
+    const GazeCropPolicyState non_overlapping{500U, 100U, 400U, 300U, true};
     result = evaluate_gaze_reset(
-        first, boundary, true, false, false, 0.125F
+        first, non_overlapping, true, false
     );
-    expect(result.reason == GazeResetReason::large_jump,
-        "origin jump at the 64-pixel floor resets history");
-    const GazeCropPolicyState large{180U, 100U, 400U, 300U, true};
-    result = evaluate_gaze_reset(
-        first, large, true, false, false, 0.125F
-    );
-    expect(result.reason == GazeResetReason::large_jump,
-        "origin jump above 64 pixels resets history");
+    expect(result.reason == GazeResetReason::none && result.delta_x == 400U,
+        "crop movement preserves history and reports displacement even without overlap");
     const GazeCropPolicyState resized{100U, 100U, 420U, 300U, true};
     result = evaluate_gaze_reset(
-        first, resized, true, false, false, 0.125F
+        first, resized, true, false
     );
     expect(result.reason == GazeResetReason::crop_size_changed,
         "crop-size change resets history");
     result = evaluate_gaze_reset(
-        first, first, true, false, true, 0.125F
+        first, first, true, true
     );
     expect(result.reason == GazeResetReason::remapped,
         "view remapping resets history");
@@ -1421,10 +1422,10 @@ void test_mono_gaze_coordinator() {
     }
     CropGeometry crop{};
     FoveationCenter center{};
+    bool reset{};
     const auto frame = [&] {
         LARGE_INTEGER now{}; QueryPerformanceCounter(&now);
         snapshot.publication_qpc = now.QuadPart; ++snapshot.predicted_display_time;
-        bool reset{};
         expect(calculate_coordinated_crop(settings, view, nullptr, 1000, 1000, 1000, 1000, 0, 0,
             crop, reset, &snapshot, &center), "Mono gaze resolves a crop");
     };
@@ -1445,6 +1446,16 @@ void test_mono_gaze_coordinator() {
             expect(preview.next_jump_visible, "Mono simulation retains the next-jump preview");
         }
     }
+    snapshot.status_flags &= ~CHEEKY_GAZE_STATUS_GAZE_VALID;
+    frame();
+    expect(!reset && gaze_diagnostics().using_gaze, "A held blink preserves mono crop history");
+    settings.gaze_hold_ms = 0.0F;
+    Sleep(180);
+    frame();
+    expect(!reset && !gaze_diagnostics().using_gaze, "An extended dropout reaches the fallback and preserves mono crop history");
+    snapshot.status_flags |= CHEEKY_GAZE_STATUS_GAZE_VALID;
+    frame();
+    expect(!reset && gaze_diagnostics().using_gaze, "Gaze returning after the hold expires preserves mono crop history");
     expect(publish_stereo_calibration(view, view, generation, generation, 2, GetTickCount64(), nullptr, session, true, true, &source_crops),
         "Shared-source vertical transform publishes");
     frame(); frame();
@@ -1561,11 +1572,13 @@ void test_auto_alignment_history(bool openvr) {
     expect(resets[0] && resets[1], "Losing a fixed eye mapping invalidates history");
     for (auto& view : snapshot.views) view.flags |= CHEEKY_GAZE_VIEW_RESOURCE_VALID;
     frame(); frame(); frame();
+    const auto before_jump = crops[0];
     for (auto& view : snapshot.views) view.forward_u += .15F;
     frame();
-    expect(resets[0] && resets[1], "Large automatic alignment jumps still reset history");
+    expect(!resets[0] && !resets[1] && crops[0].input_base_x > before_jump.input_base_x,
+        "Large automatic alignment jumps move the crop and preserve history");
     frame();
-    expect(!resets[0] && !resets[1], "History settles after a large alignment jump");
+    expect(!resets[0] && !resets[1], "Stable alignment preserves history after a large move");
     settings.width = .5F;
     frame();
     expect(resets[0] && resets[1], "Fixed aligned crop resizing still resets history");
@@ -1633,8 +1646,8 @@ void test_auto_alignment() {
         expect(calculate() && crop.input_base_x == 0U,
             "large crop stays within texture bounds");
     }
-    expect(calculate() && gaze_diagnostics().alignment_source == 0U && reset,
-        "missing projection returns to manual fallback and resets history");
+    expect(calculate() && gaze_diagnostics().alignment_source == 0U && !reset,
+        "missing projection returns to manual fallback and preserves history");
     const auto fallback = crop;
     {
         ScopedGazeProjection wrong_view(902U, {-0.8F, 1.2F, 1.2F, -0.8F, true});
@@ -2574,8 +2587,8 @@ void test_afw_gaze_integration() {
     fresh(); expect(evaluate() && !reset && crop.input_width == first.input_width && crop.input_base_x == first.input_base_x,
         "Stable gaze reuses geometry and does not reset history each frame");
     for (auto& v : sample.views) v.center_u = .5F;
-    fresh(); expect(evaluate() && reset && crop.input_base_x > first.input_base_x && crop.input_width == first.input_width,
-        "Gaze jump translates a stable-size envelope and resets its center history");
+    fresh(); expect(evaluate() && !reset && crop.input_base_x > first.input_base_x && crop.input_width == first.input_width,
+        "Gaze jump translates a stable-size envelope and preserves its center history");
     for (unsigned eye = 0; eye < 2; ++eye) {
         FoveationCenter projected;
         expect(afw_project_gaze(sample.views[eye], projection.projections[eye], .5F, .5F, projected), "Project both runtime gaze rays");
@@ -2595,7 +2608,7 @@ void test_afw_gaze_integration() {
     sample.status_flags &= ~CHEEKY_GAZE_STATUS_SESSION_FOCUSED;
     fresh(); expect(evaluate() && !gaze_diagnostics().using_gaze, "Focus loss stops gaze immediately");
     sample.status_flags |= CHEEKY_GAZE_STATUS_SESSION_FOCUSED;
-    fresh(); expect(evaluate() && reset && gaze_diagnostics().using_gaze, "Focus reacquisition resets center history");
+    fresh(); expect(evaluate() && !reset && gaze_diagnostics().using_gaze, "Gaze resumes after focus returns and preserves center history");
     ++sample.session_generation;
     fresh(); expect(evaluate() && reset && crop.input_width == grown, "New runtime session resets smoothing without resizing the configured allocation");
     sample.status_flags |= CHEEKY_GAZE_STATUS_OPENVR;
