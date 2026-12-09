@@ -677,16 +677,13 @@ void note_runtime_queue_counters_locked(SessionState& session) noexcept {
     order->next_report_tick = now + 10000;
     const auto uploads = session.fg ? session.fg->runtime_upload_waits.load() : 0;
     const auto unordered = session.fg ? session.fg->runtime_upload_unordered.load() : 0;
-    const auto backlog_skips = session.fg ? session.fg->fg_backlog_skips.load() : 0;
-    const double backlog_skip_wait_ms = session.fg ? session.fg->fg_backlog_skip_wait_ms.load() : 0.;
     const auto& releases = app_release_order;
     const auto forwards = [&](const AppReleaseForward why) {
         return static_cast<unsigned long long>(releases.forwards[static_cast<std::size_t>(why)].load());
     };
     log_startup("Runtime queue: counters handoffs=%llu failures=%llu presenter_upload_gpu_waits=%llu unordered_uploads=%llu "
         "app_releases held=%llu after_submit=%llu safety_forwards acquire=%llu wait=%llu destroy=%llu passthrough=%llu referenced=%llu stopped=%llu aged=%llu signal_failed=%llu "
-        "pending=%zu max_pending=%zu release_failures=%llu signal_failures=%llu wait_fallbacks=%llu "
-        "fg_backlog_skips=%llu last_skip_worker_wait_ms=%.1f\n",
+        "pending=%zu max_pending=%zu release_failures=%llu signal_failures=%llu wait_fallbacks=%llu\n",
         static_cast<unsigned long long>(order->handoffs.load()), static_cast<unsigned long long>(order->failures.load()),
         static_cast<unsigned long long>(uploads), static_cast<unsigned long long>(unordered),
         static_cast<unsigned long long>(releases.held_total.load()), forwards(AppReleaseForward::after_submit),
@@ -694,8 +691,7 @@ void note_runtime_queue_counters_locked(SessionState& session) noexcept {
         forwards(AppReleaseForward::passthrough), forwards(AppReleaseForward::referenced), forwards(AppReleaseForward::stopped), forwards(AppReleaseForward::aged),
         forwards(AppReleaseForward::signal_failed),
         releases.pending.load(), releases.max_pending.load(), static_cast<unsigned long long>(releases.failures.load()),
-        static_cast<unsigned long long>(releases.signal_failures.load()), static_cast<unsigned long long>(releases.wait_fallbacks.load()),
-        static_cast<unsigned long long>(backlog_skips), backlog_skip_wait_ms);
+        static_cast<unsigned long long>(releases.signal_failures.load()), static_cast<unsigned long long>(releases.wait_fallbacks.load()));
 }
 struct InstanceState {
     bool quad_capture_enabled{};

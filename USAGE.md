@@ -347,17 +347,12 @@ There is no setting for it; the OpenXR log confirms it when the game starts its
 VR session (`Runtime queue: on (automatic for SteamVR with D3D12)`).
 
 While FG runs on the separate runtime queue, the layer hands each game image to
-SteamVR right after the FG presenter's next frame submission, so SteamVR never
-waits for the game's next frame on the GPU. The OpenXR log prints a `Runtime
-queue: counters` line every 10 seconds (queue handoffs, how game images were
-handed over, FG upload waits, and FG backlog skips).
+SteamVR right after the FG presenter's next frame submission. The game queue's
+fence is signaled at the original release, so it covers writes for that image.
 
-If a hitch leaves the FG worker a frame behind, its next job would reach the
-GPU after the game's following frame and keep the frame rate stuck low. When a
-job has waited for the busy worker longer than a third of the game's frame
-interval, FG shows that real frame without generating one (at most once every
-500 ms), which lets it catch up. The FG log and the counters line report these
-as `fg_backlog_skips`.
+The game’s frame rate targets the display refresh rate divided by the FG
+multiplier (45 fps at 90 Hz with 2x). The layer caps production near that rate
+when SteamVR issues frame predictions faster than the headset can display them.
 
 Choose **FG multiplier** in the standalone/OptiScaler FG tab or UEVR FG panel:
 **2x** (default), **3x**, or **4x** (`FgMultiplier=2`, `3`, or `4`). These produce

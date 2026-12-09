@@ -125,6 +125,27 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
     std::atomic<bool> extra_frame_slots{};
     std::atomic<bool> limit_gpu_ahead{}; // Release Never: optional hold while the GPU is a frame behind.
     std::uint64_t carried_ticks{},clock_ticks{};
+    // Game frame rate cap at the FG native target (display period x
+    // multiplier, 1% slack): a token bucket of up to two frames, so normal
+    // jitter never waits but the long-run rate cannot exceed the display.
+    // While the runtime's xrEndFrame blocks, SteamVR's xrWaitFrame stops
+    // throttling the presenter (~1.3 ms instead of ~8-10 ms); the
+    // generated-submission release then followed the presenter's loop rate
+    // and the game ran at 48-49 fps (96-98 submissions/s on a 90 Hz headset,
+    // the excess overwritten unseen). Hold mx.
+    TimingClock::time_point credit_rate_floor{};
+    TimingClock::duration credit_rate_period{};
+    bool credit_rate_limited(TimingClock::time_point now,TimingClock::time_point& until) noexcept {
+        const double target_ms=pacing_active?native_clock_ms*.99:0.;
+        if(target_ms<=1.){credit_rate_floor={};credit_rate_period={};return false;}
+        credit_rate_period=std::chrono::duration_cast<TimingClock::duration>(std::chrono::duration<double,std::milli>(target_ms));
+        if(credit_rate_floor==TimingClock::time_point{}||credit_rate_floor<now-2*credit_rate_period)credit_rate_floor=now-2*credit_rate_period;
+        if(now-credit_rate_floor>=credit_rate_period)return false;
+        until=credit_rate_floor+credit_rate_period;return true;
+    }
+    void consume_credit_rate() noexcept {
+        if(credit_rate_floor!=TimingClock::time_point{}&&credit_rate_period.count()>0)credit_rate_floor+=credit_rate_period;
+    }
     // Hold mx. The previous frame is still on the GPU.
     bool gpu_behind_now() const {return latest_native&&!capture_completed(latest_native->ready);}
     bool capture_release_gate() const {
@@ -218,7 +239,6 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
     TimingAverage clock_late,credit_deferral,begin_gate_wait,presenter_content_wait;
     TimingAverage native_xr_end,generated_xr_end;
     TimingClock::time_point credit_deferred_since{};
-    TimingClock::time_point last_backlog_skip{}; // Hold mx. Rate limit of the generation backlog skip.
     TimingClock::time_point release_delay_until{}; // Mode 4: 4 ms after FG submission; not a GPU fence wait.
     std::uint64_t last_generated_submit_tick{};
     TimingAverage app_image_wait,present_image_wait,runtime_begin,runtime_end,present_cpu;
@@ -552,6 +572,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
         auto_multiplier={};active_multiplier=2;
         presented_native_ms=native_clock_ms=0;last_native_present={};display_clock={};
         backlog_holds=gpu_behind_holds=gpu_behind_waits=0;carried_ticks=clock_ticks=0;
+        credit_rate_floor={};credit_rate_period={};
         presentation_trace_last_time=0;presentation_trace_last_position=-1.;
         presentation_trace_events=presentation_trace_anomalies=0;
         stop_in_progress=false;changed.notify_all();
@@ -687,8 +708,14 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
             const bool gated=release_gate_active();
             const bool capacity=degraded||producer_has_capacity();
             const bool queued=pending.size()>=max_pending()||ready.size()>=max_pending();
-            if(ordered&&!gated&&capacity&&!gpu_gate()){
-                release_deferred_credit();++granted_credits;break;
+            TimingClock::time_point rate_until{};
+            const bool rate_limited=ordered&&!gated&&capacity&&!gpu_gate()&&credit_rate_limited(TimingClock::now(),rate_until);
+            if(ordered&&!gated&&capacity&&!gpu_gate()&&!rate_limited){
+                consume_credit_rate();release_deferred_credit();++granted_credits;break;
+            }
+            if(rate_limited){
+                changed.wait_until(lock,rate_until);
+                continue;
             }
             if(ordered&&gated)mark_credit_deferred();
             if(ordered&&!capacity&&!capacity_counted){++capped_credits;capacity_counted=true;}
@@ -1018,34 +1045,9 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
                     job->multiplier=auto_multiplier.selected;
                 }
             }
-            // Backlog skip. After a hitch the single worker can fall a frame
-            // behind: each job then waits for the previous one, reaches the
-            // shared game queue after the game's next frame, completes a whole
-            // frame later and keeps the next job waiting, a stable ~30 ms loop
-            // (only an FG restart ended it). When a job waited for the busy
-            // worker over a third of the native interval, show its real frame
-            // without generating, so the next job starts on time. At most one
-            // per 500 ms: a GPU-bound scene degrades gently. The next pair
-            // starts with fresh history; the native-only pair follows the
-            // regular ungenerated path (credit released, no generated gate).
-            bool backlog_skip{};
-            {
-                std::lock_guard lock(mx);
-                const auto now=TimingClock::now();
-                const double worker_queue_ms=span_ms(job->handed_off_at,now),interval=presented_native_ms;
-                if(fg_active&&pacing_active&&previous&&!previous->universal_nr&&job->guides_valid&&!job->direct_output_mode&&
-                   interval>0&&worker_queue_ms>interval/3.&&(last_backlog_skip==TimingClock::time_point{}||now-last_backlog_skip>=std::chrono::milliseconds(500))) {
-                    backlog_skip=true;last_backlog_skip=now;
-                    const auto count=fg_backlog_skips.fetch_add(1)+1;fg_backlog_skip_wait_ms.store(worker_queue_ms);
-                    if(trace&&(count<=8||(count&(count-1))==0)){char message[256]{};
-                        sprintf_s(message,"FG backlog skip: native=%llu waited_for_worker_ms=%.1f native_interval_ms=%.1f count=%llu (real frame shown, next pair resets history)",
-                            static_cast<unsigned long long>(job->id),worker_queue_ms,interval,static_cast<unsigned long long>(count));trace(message);}
-                }
-            }
             const auto generate_started=TimingClock::now();const auto rebuilds_before=optical::rebuilds.load();
             worker_wait_before_ms=worker_wait_complete_ms=0;
-            GenerationOutcome generation{};
-            if(!backlog_skip)generation=backend->generate(previous,job,pair,reset_history,logged_samples,direct_job);
+            const auto generation=backend->generate(previous,job,pair,reset_history,logged_samples,direct_job);
             {std::lock_guard lock(mx);auto& t=frame_trace(job->id);t.worker_start=pair.worker_started_at;t.worker_end=TimingClock::now();
                 t.wait_before_ms=worker_wait_before_ms;t.wait_complete_ms=worker_wait_complete_ms;}
             if(const auto generate_ms=elapsed_ms(generate_started);generate_ms>100.&&trace){char message[192]{};
@@ -1125,7 +1127,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
                 telemetry.color_token=color_token;telemetry.guide_token=guide_token;telemetry.mismatched_guides=mismatches;
                 telemetry.color_render_frame=color_frame;telemetry.guide_render_frame=guide_frame;
                 telemetry.source_depth_format=job->source_depth;telemetry.source_motion_format=job->source_motion;
-                if(!backlog_skip)state=success?CheekyFgState::generating:status.failed?(status.capability_ready?CheekyFgState::generation_failed:CheekyFgState::ngx_unavailable):
+                state=success?CheekyFgState::generating:status.failed?(status.capability_ready?CheekyFgState::generation_failed:CheekyFgState::ngx_unavailable):
                     job->guides_valid?CheekyFgState::waiting_for_history:job->guide_state;
                 if(job->guide_state==CheekyFgState::generation_failed&&!job->guides_valid)
                     sprintf_s(diagnostic,"FG guide snapshot unavailable: depth=%u motion=%u; native presentation continues",job->source_depth,job->source_motion);
@@ -1586,7 +1588,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
                 }
             }
             measure_presenter_memory();
-            char age_log[512]{},stage_log[512]{},cadence_log[512]{},gpu_age_log[512]{},pacing_log[640]{},native_latency_log[512]{};
+            char age_log[512]{},stage_log[512]{},cadence_log[512]{},gpu_age_log[512]{},pacing_log[512]{},native_latency_log[512]{};
             {std::lock_guard lock(mx);
                 if(is_generated&&submitted){++generated_count;last_generated_submit_tick=GetTickCount64();}
                 if(submitted&&!is_generated&&!raw_frame){++distinct_native;
@@ -1617,13 +1619,12 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
                         generation_stages[3].mean(),generation_stages[0].mean()+generation_stages[1].mean()+generation_stages[2].mean()+generation_stages[3].mean(),
                         static_cast<unsigned long long>(deferred_credits),static_cast<unsigned long long>(released_deferred_credits),unsigned(credit_deferred));
                     const auto time=pacing_timeline();
-                    sprintf_s(pacing_log,"FG CPU pacing timeline: clock_late=%.3f deferred_credit=%.3f credit_wait=%.3f begin_gate=%.3f presenter_content=%.3f native_end=%.3f generated_end=%.3f GPU_submit_to_complete=%.3f; deferred=%llu releases=%llu backlog_holds=%llu gpu_behind_holds=%llu gpu_behind_waits=%llu carried_ticks=%llu clock_ticks=%llu fg_backlog_skips=%llu last_skip_worker_wait_ms=%.1f",
+                    sprintf_s(pacing_log,"FG CPU pacing timeline: clock_late=%.3f deferred_credit=%.3f credit_wait=%.3f begin_gate=%.3f presenter_content=%.3f native_end=%.3f generated_end=%.3f GPU_submit_to_complete=%.3f; deferred=%llu releases=%llu backlog_holds=%llu gpu_behind_holds=%llu gpu_behind_waits=%llu carried_ticks=%llu clock_ticks=%llu",
                         time.clock_late_ms,time.credit_deferred_ms,time.game_wait_credit_ms,time.game_begin_gate_ms,
                         time.presenter_content_ms,time.native_xr_end_ms,time.generated_xr_end_ms,
                         time.fg_submit_to_complete_ms,time.deferred_events,time.deferred_releases,
                         static_cast<unsigned long long>(backlog_holds),static_cast<unsigned long long>(gpu_behind_holds),static_cast<unsigned long long>(gpu_behind_waits),
-                        static_cast<unsigned long long>(carried_ticks),static_cast<unsigned long long>(clock_ticks),
-                        static_cast<unsigned long long>(fg_backlog_skips.load()),fg_backlog_skip_wait_ms.load());
+                        static_cast<unsigned long long>(carried_ticks),static_cast<unsigned long long>(clock_ticks));
                     const auto native_latency=native_submission_latency();
                     sprintf_s(native_latency_log,"FG NATIVE submit latency (GPU final stereo capture end to xrEndFrame ENTER): enabled=%u samples=%llu pending=%llu missing=%llu signed_ms=%.3f last=%.3f hold_after_ready=%.3f early_before_ready=%.3f CPU_capture_to_submit=%.3f; NO FG-off baseline",
                         native_latency.enabled,static_cast<unsigned long long>(native_latency.gpu_samples),
