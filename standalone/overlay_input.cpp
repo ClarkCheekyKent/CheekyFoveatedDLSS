@@ -26,7 +26,10 @@ bool valid_menu_key(unsigned key) {
         key != VK_LMENU && key != VK_RMENU &&
         key != VK_LWIN && key != VK_RWIN;
 }
+std::wstring menu_config_directory;
 std::wstring menu_config_path() {
+    if (!menu_config_directory.empty())
+        return (std::filesystem::path(menu_config_directory) / L"CheekyOverlay.ini").wstring();
     HMODULE module{};
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -409,6 +412,7 @@ LRESULT CALLBACK overlay_wndproc(HWND window, UINT message, WPARAM wparam, LPARA
     return CallWindowProcW(input->previous, window, message, wparam, lparam);
 }
 
+void set_menu_config_directory(const std::wstring& directory) { menu_config_directory = directory; }
 InputState* attach_input(HWND window) {
     install_mouse_capture();
     if (auto* existing = static_cast<InputState*>(GetPropW(window, input_property))) {

@@ -10,6 +10,15 @@ The regression uses explicit monotonic times to check cooldown boundaries,
 marker suppression, repeated failure and later recovery without a manual reset.
 This validates the assignment path; DCS headset timing still needs an in-game check.
 
+# Host started by the OpenXR layer
+
+`CheekyStandaloneHostTests.exe layer-dx11` and `layer-dx12` load the real layer,
+host and runtime against a mock OpenXR runtime and WARP. They check that a game
+is off by default, the per-game settings folder, readiness from the OpenXR session
+alone, and takeover by a desktop window. They add and remove one value for the
+test executable under `HKCU\Software\CheekyFoveatedDLSS\OpenXR\Games` and redirect
+`LOCALAPPDATA` into the test folder. No headset or NVIDIA GPU is needed.
+
 # Shader FG without a D3D12 bridge
 
 `CheekyOpenXRBindingTests --fg-shader11` runs the native D3D11 presenter on WARP.

@@ -387,6 +387,22 @@ int main(int argc, char** argv) {
             FreeLibrary(loaded.module);
             loaded = load_runtime_library(L"cheeky-missing-test.dll", primary.c_str(), executable.c_str());
             require(!loaded.module && loaded.error != 0, "Missing optional runtime reports loader failure");
+            const auto layer = root / "layer", layer_host = layer / "Host";
+            std::filesystem::create_directories(layer_host);
+            const auto search = [&] {
+                loaded = load_runtime_library(L"cheeky-shared-test.dll", primary.c_str(), executable.c_str(), nullptr,
+                    layer.c_str(), layer_host.c_str());
+                const auto found = std::filesystem::path(loaded.path.data()).parent_path();
+                require(loaded.module != nullptr, "Optional runtime loads from the OpenXR install folder");
+                FreeLibrary(loaded.module);
+                return found;
+            };
+            std::filesystem::copy_file(fixture, layer_host / "cheeky-shared-test.dll");
+            require(search() == layer_host, "OpenXR Host subfolder is searched last");
+            std::filesystem::copy_file(fixture, layer / "cheeky-shared-test.dll");
+            require(search() == layer, "OpenXR folder precedes its Host subfolder");
+            std::filesystem::copy_file(fixture, executable / "cheeky-shared-test.dll");
+            require(search() == executable, "A game's own copy precedes the shared one");
             FrameCadence cadence;
             for (unsigned i = 0; i <= 100; ++i) cadence.sample(10 + i * 0.01, true);
             require(std::abs(cadence.average_ms - 10) < 0.001, "Present cadence averages real intervals");

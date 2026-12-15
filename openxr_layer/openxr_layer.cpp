@@ -18,6 +18,7 @@
 #include "openxr_startup_log.hpp"
 #include "gaze_math.hpp"
 #include "eye_calibration.hpp"
+#include "layer_host.hpp"
 #include "projection_selection.hpp"
 #include "fg_async.hpp"
 #include "fg_restart_policy.hpp"
@@ -1997,6 +1998,13 @@ void publish_snapshot_locked(const SessionState* const session) noexcept {
 
 enum class ExtensionAvailability { present, absent, unknown };
 
+void start_layer_host() noexcept {
+    HMODULE layer{};
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&start_layer_host), &layer)) return;
+    try { cheeky::layer_host::start(cheeky::layer_host::module_path(layer).parent_path(), &log_startup); } catch (...) {}
+}
+
 void log_startup(const char* format, ...) noexcept {
     // Failure to write diagnostics must never affect OpenXR. The file stays open:
     // reopening per line made every write pay for a fresh scan of the whole log.
@@ -2670,6 +2678,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
         return XR_ERROR_INITIALIZATION_FAILED;
     }
 
+    start_layer_host();
+
     const auto next_gipa = layer_info->nextInfo->nextGetInstanceProcAddr;
     const bool msfs_capture_host=msfs_quad_version_bridge_host();
     const bool prefer_quad_host=msfs_capture_host||dcs_quad_capture_host();
@@ -3155,12 +3165,14 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
         sessions.emplace(*session, session_state);
         publish_snapshot_locked(&sessions.at(*session));
     }
+    cheeky::layer_host::graphics(session_state.graphics_api, session_state.graphics_device, session_state.graphics_queue);
     return result;
 }
 
 extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     const XrSession session
 ) {
+    cheeky::layer_host::graphics(0, nullptr, nullptr);
     std::lock_guard menu_lock(menu_mutex);
     std::shared_ptr<cheeky::fg::Presenter> retired_fg;
     Dispatch dispatch{};
@@ -4886,10 +4898,14 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
     std::shared_ptr<cheeky::quad_capture::Compositor> quad;
     std::shared_ptr<cheeky::fg::Presenter> quad_presenter;
     Dispatch quad_dispatch{};
+    unsigned graphics_api{};
+    void* graphics_device{};
+    void* graphics_queue{};
     {
         std::lock_guard lock(state_mutex);
         const auto found=sessions.find(session);
         if(found!=sessions.end()){
+            graphics_api=found->second.graphics_api;graphics_device=found->second.graphics_device;graphics_queue=found->second.graphics_queue;
             quad=found->second.quad_capture;
             if(quad&&!found->second.native_frame_begun)quad_presenter=found->second.fg;
             quad_dispatch=instances.at(found->second.instance).dispatch;
@@ -4903,6 +4919,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
             }
         }
     }
+    if(graphics_device)cheeky::layer_host::graphics(graphics_api,graphics_device,graphics_queue);
     if(quad){
         std::unique_lock menu_lock(menu_mutex);
         SessionState* menu_session{};

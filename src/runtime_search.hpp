@@ -12,13 +12,16 @@ struct RuntimeLibrarySearch {
 // Absolute module directories only; never consult the process working directory.
 inline RuntimeLibrarySearch load_runtime_library(const wchar_t* filename,
     const wchar_t* primary, const wchar_t* executable,
-    void (*report)(const wchar_t*, DWORD) = nullptr) noexcept {
+    void (*report)(const wchar_t*, DWORD) = nullptr,
+    const wchar_t* layer = nullptr, const wchar_t* layer_host = nullptr) noexcept {
     RuntimeLibrarySearch result;
-    const wchar_t* directories[]{primary, executable};
-    for (unsigned i = 0; i < 2; ++i) {
+    const wchar_t* directories[]{primary, executable, layer, layer_host};
+    for (unsigned i = 0; i < std::size(directories); ++i) {
         const auto directory = directories[i];
         if (!directory || !*directory) continue;
-        if (i == 1 && primary && _wcsicmp(primary, executable) == 0) continue;
+        bool searched{};
+        for (unsigned j = 0; j < i; ++j) searched |= directories[j] && _wcsicmp(directories[j], directory) == 0;
+        if (searched) continue;
         if (std::wcslen(directory) + std::wcslen(filename) + 2 > result.path.size()) {
             result.error = ERROR_FILENAME_EXCED_RANGE;
             continue;

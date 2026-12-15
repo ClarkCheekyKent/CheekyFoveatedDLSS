@@ -11,6 +11,7 @@ enum class CheekyRuntimeHost : std::uint32_t {
     uevr = 0,
     standalone = 1,
     optiscaler = 2,
+    openxr_layer = 3, // Host started by the OpenXR layer; per-user settings folder.
 };
 struct CheekyRuntimeStart {
     std::uint32_t size{sizeof(CheekyRuntimeStart)};

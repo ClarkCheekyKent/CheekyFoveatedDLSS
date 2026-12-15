@@ -18,6 +18,7 @@ inline const char* runtime_support_name(CheekyRuntimeHost host) noexcept {
     switch (host) {
     case CheekyRuntimeHost::standalone: return "Standalone";
     case CheekyRuntimeHost::optiscaler: return "OptiScaler";
+    case CheekyRuntimeHost::openxr_layer: return "OpenXR";
     default: return "UEVR";
     }
 }
@@ -25,6 +26,7 @@ inline const char* runtime_log_filename(CheekyRuntimeHost host) noexcept {
     switch (host) {
     case CheekyRuntimeHost::standalone: return "CheekyFoveatedDLSS-Standalone.log";
     case CheekyRuntimeHost::optiscaler: return "CheekyFoveatedDLSS-OptiScaler.log";
+    case CheekyRuntimeHost::openxr_layer: return "CheekyFoveatedDLSS-OpenXR.log";
     default: return "CheekyFoveatedDLSS-UEVR.log";
     }
 }

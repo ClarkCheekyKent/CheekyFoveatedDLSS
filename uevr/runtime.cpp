@@ -1,6 +1,7 @@
 #include "vulkan_backend.hpp"
 #include "runtime_api.hpp"
 #include "settings_io.hpp"
+#include "../src/nr_runtime_module.hpp"
 #include "frame_cadence.hpp"
 #include "gpu_memory.hpp"
 #include "system_load.hpp"
@@ -117,6 +118,7 @@ const char* host_id(CheekyRuntimeHost host) noexcept {
     case CheekyRuntimeHost::uevr: return "uevr";
     case CheekyRuntimeHost::standalone: return "standalone";
     case CheekyRuntimeHost::optiscaler: return "optiscaler";
+    case CheekyRuntimeHost::openxr_layer: return "openxr_layer";
     }
     return "unknown";
 }
@@ -125,6 +127,7 @@ const char* host_label(CheekyRuntimeHost host) noexcept {
     case CheekyRuntimeHost::uevr: return "UEVR plugin";
     case CheekyRuntimeHost::standalone: return "Standalone";
     case CheekyRuntimeHost::optiscaler: return "OptiScaler integration";
+    case CheekyRuntimeHost::openxr_layer: return "OpenXR layer";
     }
     return "Unknown host";
 }
@@ -809,7 +812,7 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeSta
         if (!input || input->size != sizeof(*input) || input->abi != cheeky_runtime_abi ||
             !input->config_directory || !*input->config_directory || !input->attachment) return false;
         *input->attachment = 0;
-        if (input->renderer > 2 || static_cast<std::uint32_t>(input->host) > static_cast<std::uint32_t>(CheekyRuntimeHost::optiscaler)) return false;
+        if (input->renderer > 2 || static_cast<std::uint32_t>(input->host) > static_cast<std::uint32_t>(CheekyRuntimeHost::openxr_layer)) return false;
         auto& s = state();
         cheeky::startup::Step waiting(log_runtime_startup,"runtime_start_lock");
         std::lock_guard lock(s.mutex);
@@ -826,6 +829,8 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeSta
             s.directory = input->config_directory;
             std::filesystem::create_directories(s.directory);
             s.config = s.directory / L"CheekyFoveatedDLSS.ini";
+            // This host's DLL folder is shared and read-only; NGX writes to its data folder.
+            if (s.host == CheekyRuntimeHost::openxr_layer) set_nr_data_directory(s.directory.c_str());
             { std::lock_guard log_lock(s.log_mutex);
               s.log = CreateFileW((s.directory / runtime_log_filename(s.host)).c_str(), FILE_APPEND_DATA,
                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr); }

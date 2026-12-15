@@ -130,6 +130,26 @@ DWORD WINAPI hook_nr_get_module_file_name(
     return false;
 }
 
+std::array<wchar_t, 32768U> data_directory{};
+
+// The shared OpenXR install folder and its Host subfolder, so one copy of the
+// model serves every game. Known only while the layer is loaded.
+struct LayerDirectories {
+    std::array<wchar_t, 32768U> layer{}, host{};
+    void refresh() noexcept {
+        layer[0] = host[0] = L'\0';
+        const auto module = GetModuleHandleW(L"CheekyOpenXRLayer.dll");
+        const auto length = module ? GetModuleFileNameW(module, layer.data(), static_cast<DWORD>(layer.size())) : 0U;
+        auto* slash = length && length < layer.size() ? std::wcsrchr(layer.data(), L'\\') : nullptr;
+        if (!slash) { layer[0] = L'\0'; return; }
+        *slash = L'\0';
+        if (std::wcslen(layer.data()) + 6U <= host.size()) swprintf_s(host.data(), host.size(), L"%s\\Host", layer.data());
+    }
+};
+
+}
+void set_nr_data_directory(const wchar_t* directory) noexcept {
+    if (directory && std::wcslen(directory) < data_directory.size()) wcscpy_s(data_directory.data(), data_directory.size(), directory);
 }
 NrRuntimeModule load_nr_runtime_module() noexcept {
     static std::mutex mutex;
@@ -141,10 +161,13 @@ NrRuntimeModule load_nr_runtime_module() noexcept {
     const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
     auto* slash = length && length < executable.size() ? std::wcsrchr(executable.data(), L'\\') : nullptr;
     if (slash) *slash = L'\0'; else executable[0] = L'\0';
+    static LayerDirectories shared;
+    shared.refresh();
     const auto loaded = load_runtime_library(L"nvngx_dlssnr.dll", cached.directory.data(), executable.data(),
         [](const wchar_t* path, DWORD error) {
             trace_event("DLSS-NR runtime search path=%ls error=%lu", path, static_cast<unsigned long>(error));
-        });
+        }, shared.layer.data(), shared.host.data());
+    if (data_directory[0]) cached.directory = data_directory;
     cached.module = loaded.module;
     if (cached.module == nullptr) {
         cached.error=loaded.error; return cached;

@@ -36,6 +36,8 @@ struct InputState {
 bool foreground(HWND);
 void release_cursor(InputState&);
 void restore_cursor(InputState&,bool);
+// Folder of CheekyOverlay.ini. Set before the first menu; default: beside the host DLL.
+void set_menu_config_directory(const std::wstring&);
 InputState* attach_input(HWND);
 void poll_overlay_hotkey(InputState&);
 void begin_menu_key_rebind(InputState&);

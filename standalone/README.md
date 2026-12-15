@@ -41,6 +41,35 @@ readback; actual NVIDIA inference and headset behavior still need game testing.
 folder and desktop controls. The game must load the selected local DLL for Cheeky to
 start. For OptiScaler, use the ASI package below.
 
+### OpenXR games without a game-folder loader (experimental)
+
+In a D3D11 or D3D12 OpenXR game, the installed OpenXR layer can start Cheeky by
+itself, with no files in the game folder. It is off for every game until you
+enable that game by its executable name:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "C:\Program Files\CheekyFoveatedDLSS\OpenXR\cheeky-openxr-game.ps1" -Exe Game.exe
+```
+
+Add `-Disable` to turn it off again. Restart the game after either change.
+
+- **Use one Cheeky per game.** Do not enable a game here if it has a Cheeky
+  `dxgi.dll`, `version.dll` or ASI loader, the ReShade add-on, or the Cheeky UEVR
+  plugin. The layer does nothing when it finds another Cheeky already loaded, but
+  one that loads later, as the UEVR plugin does, is refused.
+- Settings, logs and support ZIPs are kept per game in
+  `%LOCALAPPDATA%\CheekyFoveatedDLSS\<executable name without .exe>`.
+- Frame generation and Universal DLSS 5 also start in games that show no desktop
+  window. The F8 menu still needs a desktop window, including in the headset.
+- For DLSS-NR, one `nvngx_dlssnr.dll` in
+  `C:\Program Files\CheekyFoveatedDLSS\OpenXR` serves every OpenXR game. Cheeky
+  looks beside its runtime DLL first, then beside the game executable, then there.
+- The `LAYER-HOST` line in `%TEMP%\CheekyOpenXR-*.log` says whether it started and why not.
+
+The setting is the DWORD value `<executable name>` = 1 under
+`HKCU\Software\CheekyFoveatedDLSS\OpenXR\Games`. The same key under `HKLM` enables
+a game for all users; a value in `HKCU` takes priority.
+
 ### Optional second DXGI mod
 
 With the game closed, back up the other mod's `dxgi.dll`, then rename it to

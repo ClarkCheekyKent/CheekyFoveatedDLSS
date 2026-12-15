@@ -2,6 +2,7 @@
 #include "vulkan_overlay.hpp"
 #include "runtime_host_api.hpp"
 #include "overlay.hpp"
+#include "overlay_input.hpp"
 #include "../shared/startup_diagnostics.hpp"
 #include <d3d11.h>
 #include <d3d12.h>
@@ -28,6 +29,12 @@ std::atomic_flag first_present{};
 std::atomic_flag first_ready_present{};
 std::atomic<bool> started{};
 std::uint32_t active_host{};
+constexpr auto layer_host=static_cast<std::uint32_t>(CheekyRuntimeHost::openxr_layer);
+const char* host_name() noexcept {
+    return active_host==2 ? "OptiScaler" : active_host==layer_host ? "OpenXR layer" : "Standalone";
+}
+std::atomic<ULONGLONG> last_present{};
+bool openxr_ticking{}; // frame_mutex
 std::uint64_t attachment{};
 CheekyRuntimeTickFn runtime_tick{};
 CheekyRuntimeCommandFn runtime_command{};
@@ -133,6 +140,7 @@ void present_frame(IDXGISwapChain* chain, UINT flags) noexcept {
     InternalScope guard;
     try {
         std::lock_guard lock(frame_mutex);
+        last_present = GetTickCount64(); openxr_ticking = false;
         auto queue = chain_queue(chain);
         tick(chain, queue.Get());
         if (first_ready) log_host("STARTUP milestone=first_game_present_tick_complete");
@@ -140,7 +148,7 @@ void present_frame(IDXGISwapChain* chain, UINT flags) noexcept {
         if (SUCCEEDED(chain->GetPrivateData(color_key,&size,&color)))
             cheeky::standalone::overlay_set_color_space(chain,color);
         cheeky::standalone::OverlayRuntime ui{attachment, runtime_command, runtime_snapshot,
-            active_host == 2 ? "OptiScaler" : "Standalone"};
+            host_name()};
         cheeky::standalone::overlay_present(chain, queue.Get(), ui);
         static const char* last_status{};
         const auto status=cheeky::standalone::overlay_status();
@@ -318,9 +326,9 @@ template<class T> bool load(HMODULE dll,const char* name,T& out) {
 }
 }
 
-bool start_host(std::uint32_t host,bool vulkan) {
+bool start_host(std::uint32_t host,bool vulkan,const wchar_t* config_directory=nullptr) {
     try {
-        if (host!=1 && host!=2) return false;
+        if (config_directory ? host!=layer_host || !*config_directory : host!=1 && host!=2) return false;
         HMODULE resident{};
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
                 reinterpret_cast<LPCWSTR>(&start_host),&resident)) return false;
@@ -328,8 +336,10 @@ bool start_host(std::uint32_t host,bool vulkan) {
         const auto length=GetModuleFileNameW(module,path,32768);
         if (!length || length>=32768) return false;
         const auto directory=std::filesystem::path(path).parent_path();
+        const auto settings=config_directory ? std::filesystem::path(config_directory) : directory;
+        if (config_directory) std::filesystem::create_directories(settings);
         std::call_once(host_log_once,[&] {
-            host_log=CreateFileW((directory/L"CheekyFoveatedDLSS-Host.log").c_str(),FILE_APPEND_DATA,
+            host_log=CreateFileW((settings/L"CheekyFoveatedDLSS-Host.log").c_str(),FILE_APPEND_DATA,
                 FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
             cheeky::startup::identity(log_host,"host",module);
             for (const auto* name : {L"dxgi.dll",L"version.dll",L"CheekyFoveatedDLSS.asi"}) {
@@ -346,7 +356,8 @@ bool start_host(std::uint32_t host,bool vulkan) {
         std::lock_guard lock(start_mutex);
         waiting.end();
         if (started) return host==active_host;
-        log_host(host==2 ? "Initializing OptiScaler host" : "Initializing standalone host");
+        log_host(host==2 ? "Initializing OptiScaler host" : host==layer_host ? "Initializing OpenXR layer host" : "Initializing standalone host");
+        if (config_directory) cheeky::standalone::set_menu_config_directory(settings.wstring());
         auto runtime=cheeky::startup::win32(log_host,"host_load_runtime",[&] {
             return LoadLibraryExW((directory/L"CheekyFoveatedDLSSRuntime.dll").c_str(),nullptr,
                 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32); });
@@ -357,7 +368,7 @@ bool start_host(std::uint32_t host,bool vulkan) {
             !load(runtime,"CheekyRuntime_Detach",runtime_detach)) { resolve.end("win32",GetLastError()); log_host("Runtime missing or API incompatible"); return false; }
         resolve.end();
         CheekyRuntimeStart input;
-        const auto config=directory.wstring();
+        const auto config=settings.wstring();
         input.config_directory=config.c_str(); input.attachment=&attachment;
         input.host=static_cast<CheekyRuntimeHost>(host);
         if (!cheeky::startup::status(log_host,"host_runtime_start","success",[&] { return start(&input); })) {
@@ -374,6 +385,31 @@ bool start_host(std::uint32_t host,bool vulkan) {
     }
 }
 extern "C" __declspec(dllexport) bool CheekyHost_Start(std::uint32_t host) {return start_host(host,false);}
+extern "C" __declspec(dllexport) bool CheekyHost_StartWithConfig(std::uint32_t host,const wchar_t* config_directory) {
+    return config_directory && start_host(host,false,config_directory);
+}
+// The layer calls this for each submitted frame. A presented desktop window owns
+// the frame callback as usual; this stands in only while none is presenting.
+extern "C" __declspec(dllexport) void CheekyHost_OpenXRGraphics(std::uint32_t renderer,void* device,void* queue) {
+    if (!started || active_host!=layer_host || renderer>1) return;
+    InternalScope guard;
+    try {
+        std::unique_lock lock(frame_mutex,std::defer_lock);
+        if (!device) {
+            lock.lock();
+            if (openxr_ticking) runtime_tick(attachment,renderer,nullptr,nullptr);
+            openxr_ticking=false;
+            return;
+        }
+        // Held means the desktop window is presenting or resizing right now.
+        if (!lock.try_lock()) return;
+        const auto presented=last_present.load();
+        if (presented && GetTickCount64()-presented<1000) return;
+        if (!openxr_ticking) log_host("No desktop presentation; using the OpenXR session's graphics device");
+        openxr_ticking=true;
+        runtime_tick(attachment,renderer,device,queue);
+    } catch (...) { log_host("OpenXR frame callback failed; game presentation continues"); }
+}
 extern "C" __declspec(dllexport) void __cdecl CheekyOpenXRMenuLogDiagnostic(const char* message) noexcept {
     if (message) log_host(message);
 }
@@ -382,7 +418,7 @@ extern "C" __declspec(dllexport) VkResult CheekyHost_VulkanPresent(const CheekyV
     if(!present || present->size!=sizeof(*present) || !present->next || !present->present)return VK_ERROR_INITIALIZATION_FAILED;
     if (!first_present.test_and_set(std::memory_order_relaxed))
         log_host("STARTUP milestone=first_game_present api=Vulkan");
-    const cheeky::standalone::OverlayRuntime api{attachment,runtime_command,runtime_snapshot,active_host==2?"OptiScaler":"Standalone"};
+    const cheeky::standalone::OverlayRuntime api{attachment,runtime_command,runtime_snapshot,host_name()};
     return cheeky::standalone::overlay_vulkan_present(*present,api);
 }
 extern "C" __declspec(dllexport) void CheekyHost_VulkanDestroy(VkDevice device,VkSwapchainKHR chain) {
