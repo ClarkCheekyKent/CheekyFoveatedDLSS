@@ -34,6 +34,12 @@ struct Key {
     ~Key() { if (value) RegCloseKey(value); }
 };
 
+inline std::filesystem::path module_file(HMODULE module = nullptr) {
+    std::wstring path(32768, L'\0');
+    const auto length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
+    path.resize(length < path.size() ? length : 0);
+    return path;
+}
 inline std::wstring lower(std::wstring text) {
     for (auto& c : text) c = static_cast<wchar_t>(std::towlower(c));
     return text;

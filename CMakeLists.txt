@@ -287,6 +287,15 @@ target_link_libraries(CheekyCtl PRIVATE advapi32)
 set_target_properties(CheekyCtl PROPERTIES OUTPUT_NAME cheeky-ctl CXX_EXTENSIONS OFF
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+add_executable(CheekyCompanion WIN32 companion/main.cpp companion/ui/canvas.cpp companion/companion.rc
+    companion/companion.manifest uevr/settings_io.cpp src/settings.cpp src/foveation.cpp)
+target_compile_features(CheekyCompanion PRIVATE cxx_std_20)
+target_compile_definitions(CheekyCompanion PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_include_directories(CheekyCompanion PRIVATE src shared uevr)
+target_link_libraries(CheekyCompanion PRIVATE advapi32 comdlg32 crypt32 d2d1 dwmapi dwrite gdi32 ole32 shell32 user32 version wintrust)
+set_target_properties(CheekyCompanion PROPERTIES CXX_EXTENSIONS OFF
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 option(CHEEKY_BUILD_UEVR "Build the UEVR plugin, resident runtime and host harness" ON)
 option(CHEEKY_BUILD_STANDALONE "Build standalone DXGI and OptiScaler ASI integrations" ON)
 if(CHEEKY_BUILD_UEVR OR CHEEKY_BUILD_STANDALONE)

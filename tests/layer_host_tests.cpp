@@ -12,7 +12,7 @@
 #include "../third_party/openxr/include/openxr/openxr_loader_negotiation.h"
 #include "../third_party/openxr/include/openxr/openxr_platform.h"
 #include "../openxr_layer/layer_host.hpp"
-#include "../companion/client.hpp"
+#include "../companion/worker.hpp"
 #include "host_api.hpp"
 #include <array>
 #include <cstring>
@@ -133,6 +133,7 @@ void run_layer_host_test(const std::filesystem::path& bin, const std::filesystem
     require(run_tool(tool, L"set " + name + L" Height=9", output) == 0 && run_tool(tool, L"get " + name, output) == 0 &&
         output.find("\nHeight=1\r\n") != std::string::npos, "Offline edits use the game's limits");
     require(run_tool(tool, L"snapshot " + name, output) == 1, "No snapshot of a closed game");
+    require(run_tool(tool, L"get 1234", output) == 2 && run_tool(tool, L"set 1234 Width=0.5", output) == 2, "Settings need an executable name");
 
     require(run_tool(tool, L"enable " + name, output) == 0 && run_tool(tool, L"list", output) == 0 &&
         output.find("enabled  cheekystandalonehosttests.exe") != std::string::npos, "The tool enables a game");
@@ -168,6 +169,24 @@ void run_layer_host_test(const std::filesystem::path& bin, const std::filesystem
     require(run_tool(tool, L"set " + name + L" Width=0.625", output) == 0 && state().find("\"Width\":0.625") != std::string::npos, "Another process changes a live setting");
     require(run_tool(tool, L"set " + name + L" Width=0.75 Nonsense=1", output) == 1 && state().find("\"Width\":0.625") != std::string::npos, "Reject an invalid live edit");
     require(run_tool(tool, L"command " + pid + L" nonsense", output) == 1 && output.find("Unknown command") != std::string::npos, "Errors reach the tool");
+    {   // The companion app's connection, as its window uses it.
+        companion::Worker worker(nullptr, WM_APP);
+        companion::Update update;
+        const auto wait_for = [&](auto condition) {
+            for (unsigned i = 0; i < 250; ++i, Sleep(20)) if (worker.take(update) && condition()) return true;
+            return false;
+        };
+        worker.select(opt_in.name);
+        require(wait_for([&] { return update.status.reachable; }) && !update.failed && companion::value_of(update.values, "Width") == .625, "The app shows a live game");
+        for (const auto* value : {"0.5", "0.5625", "0.6875"}) worker.edit(opt_in.name, "Width", value);
+        const auto last = worker.edit(opt_in.name, "Height", "0.375");
+        require(wait_for([&] { return update.edits >= last; }) && !update.failed && companion::value_of(update.values, "Width") == .6875 &&
+            companion::value_of(update.values, "Height") == .375 && state().find("\"Width\":0.6875") != std::string::npos, "The app changes a live game");
+        worker.edit(opt_in.name, "Width", "nonsense");
+        require(wait_for([&] { return update.failed; }) && update.message.find("invalid") != std::string::npos, "The app shows why an edit failed");
+        worker.edit(opt_in.name, "Width", "0.625"); // Closing the app right away still saves it.
+    }
+    require(state().find("\"Width\":0.625") != std::string::npos, "The last edit is saved when the app closes");
     {   // A stuck program may delay the next one but never block it.
         const companion::Handle idle(CreateFileW(companion::pipe_name(GetCurrentProcessId()).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr));
         require(bool(idle), "Open an idle connection");

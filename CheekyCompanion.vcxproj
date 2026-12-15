@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup Label="Globals"><ProjectGuid>{514AE60D-49DA-46DE-8541-4A8F45833221}</ProjectGuid><RootNamespace>CheekyCompanion</RootNamespace></PropertyGroup>
+  <PropertyGroup><ConfigurationType>Application</ConfigurationType><TargetName>CheekyCompanion</TargetName></PropertyGroup>
+  <Import Project="standalone\build.props" />
+  <ItemDefinitionGroup><Link><SubSystem>Windows</SubSystem></Link></ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="companion\main.cpp" />
+    <ClCompile Include="companion\ui\canvas.cpp" />
+    <ClCompile Include="uevr\settings_io.cpp" />
+    <ClCompile Include="src\settings.cpp" />
+    <ClCompile Include="src\foveation.cpp" />
+    <ResourceCompile Include="companion\companion.rc" />
+    <Manifest Include="companion\companion.manifest" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

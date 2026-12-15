@@ -45,7 +45,8 @@ start. For OptiScaler, use the ASI package below.
 
 In a D3D11 or D3D12 OpenXR game, the installed OpenXR layer can start Cheeky by
 itself, with no files in the game folder. It is off for every game until you
-enable that game by its executable name:
+turn that game on in **Cheeky Companion**, which the OpenXR installer adds to the
+Start menu, or by its executable name:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "C:\Program Files\CheekyFoveatedDLSS\OpenXR\cheeky-openxr-game.ps1" -Exe Game.exe
@@ -69,6 +70,21 @@ Add `-Disable` to turn it off again. Restart the game after either change.
 The setting is the DWORD value `<executable name>` = 1 under
 `HKCU\Software\CheekyFoveatedDLSS\OpenXR\Games`. The same key under `HKLM` enables
 a game for all users; a value in `HKCU` takes priority.
+
+#### Cheeky Companion
+
+The desktop app lists games that are on, running, or have saved settings. Use
+**Add a game** to choose another game's program file.
+
+- **Settings** change a running game at once. Otherwise they are saved for its
+  next launch. Frame release, GPU queue, quad-view and calibration options stay
+  in the F8 menu.
+- **Locate nvngx_dlssnr.dll** copies your own DLSS 5 file into the OpenXR support
+  folder, where every game turned on here finds it. Windows asks for permission.
+  The app warns if the file has no valid NVIDIA signature. A different file
+  already there is kept as `nvngx_dlssnr.dll.bak`.
+- Games that start Cheeky another way (`dxgi.dll`, ASI, ReShade or UEVR) are not
+  controlled by the app.
 
 #### Control from another program
 

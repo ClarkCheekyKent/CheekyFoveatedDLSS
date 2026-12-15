@@ -1,0 +1,25 @@
+Cheeky Companion: third-party parts
+===================================
+
+Sim-QVFR by Williem3
+  https://github.com/Williem3/Sim-QVFR
+  Required Notice: Copyright (c) 2026 Williem3 (https://github.com/Williem3/Sim-QVFR)
+
+  Adapted at commit 9c0eeef56cee397255b92ab84ad75e6c10f45db8:
+    companion/ui/canvas.hpp   from src/launcher/ui/canvas.h
+    companion/ui/canvas.cpp   from src/launcher/ui/canvas.cpp
+    companion/ui/tokens.hpp   type-style structure from src/launcher/ui/theme_tokens.h
+  The window's layout (game rail, tabs, summary cards) follows Sim-QVFR's
+  launcher and was written anew. No Sim-QVFR logo or artwork is used.
+
+  Sim-QVFR is published under the PolyForm Noncommercial License 1.0.0:
+  https://polyformproject.org/licenses/noncommercial/1.0.0
+  (companion/ui/Sim-QVFR-LICENSE.md).
+
+Inter 4.1 (https://github.com/rsms/inter)
+  Copyright (c) 2016 The Inter Project Authors. SIL Open Font License 1.1.
+  Embedded in CheekyCompanion.exe. License: companion/fonts/inter/LICENSE.txt
+
+Jost (https://github.com/indestructible-type/Jost)
+  Copyright 2020 The Jost Project Authors. SIL Open Font License 1.1.
+  Embedded in CheekyCompanion.exe. License: companion/fonts/jost/OFL.txt

@@ -19,6 +19,7 @@
 
 using Microsoft::WRL::ComPtr;
 void run_layer_host_test(const std::filesystem::path& bin, const std::filesystem::path& root, bool dx11);
+void run_companion_test(const std::filesystem::path& bin, const std::filesystem::path& root);
 namespace {
 void require(bool b,const char* why) { if (!b) throw std::runtime_error(why); }
 void check(HRESULT hr,const char* why) { require(SUCCEEDED(hr),why); }
@@ -359,6 +360,7 @@ int main(int argc,char** argv) {
         const auto bin=std::filesystem::path(executable).parent_path();
         const auto root=bin/"standalone-host-tests"/(mode+"-"+std::to_string(host)+"-"+std::to_string(GetCurrentProcessId()));
         std::filesystem::create_directories(root);
+        if (mode == "companion") { run_companion_test(bin,root); return 0; }
         if (mode.starts_with("layer-")) { run_layer_host_test(bin,root,dx11); return 0; }
         for (const auto* name : {L"CheekyFoveatedDLSSHost.dll",L"CheekyFoveatedDLSSRuntime.dll"})
             std::filesystem::copy_file(bin/"CheekyFoveatedDLSS"/name,root/name);

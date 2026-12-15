@@ -21,6 +21,12 @@ from idle or oversized pipe clients. They add and remove one value for the
 test executable under `HKCU\Software\CheekyFoveatedDLSS\OpenXR\Games` and redirect
 `LOCALAPPDATA` into the test folder. No headset or NVIDIA GPU is needed.
 
+`CheekyStandaloneHostTests.exe companion` checks the desktop app without its
+window: every offered value is one the game stores unchanged, status parsing, and
+the `nvngx_dlssnr.dll` copy into a test folder. The two `layer-` modes cover the
+app's live connection. The window, the file picker and the administrator prompt
+need a manual check.
+
 # Shader FG without a D3D12 bridge
 
 `CheekyOpenXRBindingTests --fg-shader11` runs the native D3D11 presenter on WARP.

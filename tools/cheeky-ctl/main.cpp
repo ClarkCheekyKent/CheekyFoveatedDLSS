@@ -49,6 +49,7 @@ int wmain(int argc, wchar_t** argv) {
             return finish(ok, ok ? "Takes effect when the game next starts" : "Could not change it; give the executable name, such as Game.exe");
         }
         std::string message;
+        if ((verb == L"get" || verb == L"set") && !valid_executable_name(target)) return usage(); // Settings belong to a name, not a pid.
         if (verb == L"get" && argc == 3) {
             Settings settings;
             // A running game saves every change, so its file is current.
