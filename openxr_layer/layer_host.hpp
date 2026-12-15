@@ -5,14 +5,15 @@
 #include <Windows.h>
 #include <cstdint>
 #include <cstdio>
-#include <cwctype>
 #include <filesystem>
 #include <string>
+#include "../shared/companion.hpp"
 #include "../shared/runtime_host_api.hpp"
-#pragma comment(lib, "advapi32.lib")
 
 namespace cheeky::layer_host {
-inline constexpr wchar_t games_key[] = L"Software\\CheekyFoveatedDLSS\\OpenXR\\Games";
+using companion::games_key;
+using companion::opted_in;
+using companion::config_directory;
 inline constexpr std::uint32_t host_kind = static_cast<std::uint32_t>(CheekyRuntimeHost::openxr_layer);
 using Log = void (*)(const char*, ...);
 using StartWithConfigFn = bool (*)(std::uint32_t, const wchar_t*);
@@ -24,27 +25,6 @@ inline std::filesystem::path module_path(HMODULE module) {
     if (!length || length >= path.size()) return {};
     path.resize(length);
     return path;
-}
-
-// HKCU decides when it has a value, so a user can turn off a machine-wide one.
-inline bool opted_in(std::wstring executable) {
-    if (executable.empty()) return false;
-    for (auto& c : executable) c = static_cast<wchar_t>(std::towlower(c));
-    for (const auto root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
-        DWORD value{}, bytes = sizeof(value);
-        if (RegGetValueW(root, games_key, executable.c_str(), RRF_RT_REG_DWORD, nullptr, &value, &bytes) == ERROR_SUCCESS)
-            return value == 1;
-    }
-    return false;
-}
-
-// One folder per game: the layer's own folder is shared and not user-writable.
-inline std::filesystem::path config_directory(const std::filesystem::path& executable) {
-    wchar_t local[32768]{};
-    const auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, static_cast<DWORD>(std::size(local)));
-    const auto name = executable.stem();
-    if (!length || length >= std::size(local) || name.empty()) return {};
-    return std::filesystem::path(local) / L"CheekyFoveatedDLSS" / name;
 }
 
 // Only one Cheeky may own a process. A game-folder loader can be present

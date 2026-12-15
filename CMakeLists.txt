@@ -279,6 +279,14 @@ add_test(NAME CheekyNrObserverTestsNoDebugLayer COMMAND CheekyNrObserverTests)
 set_tests_properties(CheekyNrObserverTestsNoDebugLayer PROPERTIES
     ENVIRONMENT "CHEEKY_NR_TEST_NO_DEBUG_LAYER=1")
 
+add_executable(CheekyCtl tools/cheeky-ctl/main.cpp uevr/settings_io.cpp src/settings.cpp src/foveation.cpp)
+target_compile_features(CheekyCtl PRIVATE cxx_std_20)
+target_compile_definitions(CheekyCtl PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_include_directories(CheekyCtl PRIVATE src shared uevr)
+target_link_libraries(CheekyCtl PRIVATE advapi32)
+set_target_properties(CheekyCtl PROPERTIES OUTPUT_NAME cheeky-ctl CXX_EXTENSIONS OFF
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 option(CHEEKY_BUILD_UEVR "Build the UEVR plugin, resident runtime and host harness" ON)
 option(CHEEKY_BUILD_STANDALONE "Build standalone DXGI and OptiScaler ASI integrations" ON)
 if(CHEEKY_BUILD_UEVR OR CHEEKY_BUILD_STANDALONE)

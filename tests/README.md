@@ -15,7 +15,9 @@ This validates the assignment path; DCS headset timing still needs an in-game ch
 `CheekyStandaloneHostTests.exe layer-dx11` and `layer-dx12` load the real layer,
 host and runtime against a mock OpenXR runtime and WARP. They check that a game
 is off by default, the per-game settings folder, readiness from the OpenXR session
-alone, and takeover by a desktop window. They add and remove one value for the
+alone, and takeover by a desktop window. They also drive `cheeky-ctl.exe` against
+the test process: the running-game list, live and offline settings, and recovery
+from idle or oversized pipe clients. They add and remove one value for the
 test executable under `HKCU\Software\CheekyFoveatedDLSS\OpenXR\Games` and redirect
 `LOCALAPPDATA` into the test folder. No headset or NVIDIA GPU is needed.
 

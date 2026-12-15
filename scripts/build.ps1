@@ -48,7 +48,7 @@ $toolset = if ($availableToolsets -contains "v143") {
 # SkipTests also avoids building test executables, including any still open
 # from a local diagnostic run. Production payloads are built normally.
 $buildTarget = if ($SkipTests) {
-    '/t:CheekyFoveatedDLSS;CheekyOpenXRLayer;CheekyFoveatedDLSSRuntime;CheekyFoveatedDLSSUEVR;CheekyFoveatedDLSSHost;CheekyStandaloneProxy;CheekyOptiScaler;CheekyVulkanLayer;CheekyVersionProxy'
+    '/t:CheekyFoveatedDLSS;CheekyOpenXRLayer;CheekyFoveatedDLSSRuntime;CheekyFoveatedDLSSUEVR;CheekyFoveatedDLSSHost;CheekyStandaloneProxy;CheekyOptiScaler;CheekyVulkanLayer;CheekyVersionProxy;CheekyCtl'
 } else { '/t:Build' }
 & $msbuild `
     (Join-Path $projectRoot "CheekyFoveatedDLSS.sln") `

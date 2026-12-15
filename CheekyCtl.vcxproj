@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup Label="Globals"><ProjectGuid>{514AE60D-49DA-46DE-8541-4A8F45833220}</ProjectGuid><RootNamespace>CheekyCtl</RootNamespace></PropertyGroup>
+  <PropertyGroup><ConfigurationType>Application</ConfigurationType><TargetName>cheeky-ctl</TargetName></PropertyGroup>
+  <Import Project="standalone\build.props" />
+  <ItemDefinitionGroup><Link><SubSystem>Console</SubSystem></Link></ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="tools\cheeky-ctl\main.cpp" />
+    <ClCompile Include="uevr\settings_io.cpp" />
+    <ClCompile Include="src\settings.cpp" />
+    <ClCompile Include="src\foveation.cpp" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

@@ -12,6 +12,7 @@
 #include "../third_party/openxr/include/openxr/openxr_loader_negotiation.h"
 #include "../third_party/openxr/include/openxr/openxr_platform.h"
 #include "../openxr_layer/layer_host.hpp"
+#include "../companion/client.hpp"
 #include "host_api.hpp"
 #include <array>
 #include <cstring>
@@ -46,6 +47,25 @@ struct OptIn {
     std::wstring name;
     ~OptIn() { RegDeleteKeyValueW(HKEY_CURRENT_USER, cheeky::layer_host::games_key, name.c_str()); }
 };
+// Runs the command-line tool and returns its exit code and combined output.
+int run_tool(const std::filesystem::path& tool, const std::wstring& arguments, std::string& output) {
+    SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+    HANDLE read_end{}, write_end{};
+    require(CreatePipe(&read_end, &write_end, &inherit, 1 << 18) && SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0), "Tool output pipe");
+    STARTUPINFOW startup{sizeof(startup)}; startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdOutput = startup.hStdError = write_end;
+    PROCESS_INFORMATION process{};
+    auto command = L"\"" + tool.wstring() + L"\" " + arguments;
+    require(CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process) != FALSE, "Start cheeky-ctl");
+    CloseHandle(write_end);
+    output.clear();
+    std::array<char, 4096> part;
+    DWORD bytes{}, code{};
+    while (ReadFile(read_end, part.data(), static_cast<DWORD>(part.size()), &bytes, nullptr) && bytes) output.append(part.data(), bytes);
+    WaitForSingleObject(process.hProcess, INFINITE); GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(read_end); CloseHandle(process.hThread); CloseHandle(process.hProcess);
+    return static_cast<int>(code);
+}
 std::string read(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(file), {}};
@@ -101,7 +121,21 @@ void run_layer_host_test(const std::filesystem::path& bin, const std::filesystem
     require(!GetModuleHandleW(L"CheekyFoveatedDLSSHost.dll") && !fs::exists(local), "A game that is off loads and writes nothing");
     call(instance, "xrDestroyInstance", PFN_xrDestroyInstance{})(instance);
 
-    set_opt_in(HKEY_CURRENT_USER, opt_in.name.c_str(), 1);
+    // Settings changed while the game is closed are used at its next launch.
+    namespace companion = cheeky::companion;
+    const auto tool = bin / "cheeky-ctl.exe";
+    const auto name = executable.filename().wstring();
+    std::string output;
+    require(run_tool(tool, L"set " + name + L" Width=0.5 FgMultiplier=3", output) == 0, "Edit settings while the game is closed");
+    require(run_tool(tool, L"set " + name + L" Width=0.75 FgMultiplier=99", output) == 1, "Reject an invalid offline edit");
+    require(run_tool(tool, L"get " + name, output) == 0 && output.find("Width=0.5") != std::string::npos && output.find("FgMultiplier=3") != std::string::npos,
+        "Offline edits are all or nothing");
+    require(run_tool(tool, L"set " + name + L" Height=9", output) == 0 && run_tool(tool, L"get " + name, output) == 0 &&
+        output.find("\nHeight=1\r\n") != std::string::npos, "Offline edits use the game's limits");
+    require(run_tool(tool, L"snapshot " + name, output) == 1, "No snapshot of a closed game");
+
+    require(run_tool(tool, L"enable " + name, output) == 0 && run_tool(tool, L"list", output) == 0 &&
+        output.find("enabled  cheekystandalonehosttests.exe") != std::string::npos, "The tool enables a game");
     require(opted_in(L"CHEEKYStandaloneHostTests.EXE"), "Executable names ignore case");
     instance = create_instance();
     const auto host = GetModuleHandleW(L"CheekyFoveatedDLSSHost.dll");
@@ -120,6 +154,40 @@ void run_layer_host_test(const std::filesystem::path& bin, const std::filesystem
     const auto started = reinterpret_cast<CheekyHostStartFn>(GetProcAddress(host, "CheekyHost_Start"));
     require(started && !started(1), "A game-folder loader cannot take over the layer's host");
     require(loaded_cheeky_module() != nullptr, "A second start is skipped");
+
+    require(state().find("\"Width\":0.5") != std::string::npos, "Offline edits are loaded at launch");
+    std::vector<companion::RunningGame> running;
+    for (unsigned i = 0; i < 100 && running.empty(); ++i) {
+        Sleep(20);
+        for (auto& game : companion::running_games()) if (game.pid == GetCurrentProcessId()) running.push_back(game);
+    }
+    require(running.size() == 1 && running[0].executable == executable && running[0].config == config, "A running game can be found");
+    const auto pid = std::to_wstring(GetCurrentProcessId());
+    require(run_tool(tool, L"list", output) == 0 && output.find("pid=" + std::to_string(GetCurrentProcessId())) != std::string::npos, "The tool lists the running game");
+    require(run_tool(tool, L"snapshot " + pid, output) == 0 && output.starts_with("{\"protocol\":1") && output.find("}") != std::string::npos, "Another process reads the snapshot");
+    require(run_tool(tool, L"set " + name + L" Width=0.625", output) == 0 && state().find("\"Width\":0.625") != std::string::npos, "Another process changes a live setting");
+    require(run_tool(tool, L"set " + name + L" Width=0.75 Nonsense=1", output) == 1 && state().find("\"Width\":0.625") != std::string::npos, "Reject an invalid live edit");
+    require(run_tool(tool, L"command " + pid + L" nonsense", output) == 1 && output.find("Unknown command") != std::string::npos, "Errors reach the tool");
+    {   // A stuck program may delay the next one but never block it.
+        const companion::Handle idle(CreateFileW(companion::pipe_name(GetCurrentProcessId()).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr));
+        require(bool(idle), "Open an idle connection");
+        std::string reply;
+        require(companion::send_request(GetCurrentProcessId(), "snapshot", reply, 5000) && reply.starts_with("{\"protocol\":1"), "An idle connection is dropped");
+        require(!companion::send_request(GetCurrentProcessId(), std::string(companion::pipe_request_capacity + 1, 'x'), reply), "Oversized requests are refused");
+        require(companion::send_request(GetCurrentProcessId(), "1\n1\nget\n", reply), "The pipe recovers from a refused request");
+        HANDLE second = CreateNamedPipeW(companion::pipe_name(GetCurrentProcessId()).c_str(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE, 2, 0, 0, 0, nullptr);
+        require(second == INVALID_HANDLE_VALUE, "Nothing else can serve the game's pipe");
+    }
+    {   // Entries of games that ended are ignored and removed.
+        const auto key = std::wstring(companion::running_key) + L"\\4294967292";
+        companion::Key stale;
+        const std::uint64_t created = 1;
+        require(RegCreateKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, nullptr, REG_OPTION_VOLATILE, KEY_WRITE, nullptr, &stale.value, nullptr) == ERROR_SUCCESS &&
+            RegSetValueExW(stale.value, L"Created", 0, REG_QWORD, reinterpret_cast<const BYTE*>(&created), sizeof(created)) == ERROR_SUCCESS, "Write a stale entry");
+        for (const auto& game : companion::running_games()) require(game.pid != 4294967292, "A game that ended is not listed");
+        companion::Key gone;
+        require(RegOpenKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, KEY_READ, &gone.value) == ERROR_FILE_NOT_FOUND, "A stale entry is removed");
+    }
 
     ComPtr<IDXGIFactory4> factory; ComPtr<IDXGIAdapter> warp;
     ComPtr<ID3D11Device> d11; ComPtr<ID3D12Device> d12; ComPtr<ID3D12CommandQueue> queue;
@@ -161,5 +229,5 @@ void run_layer_host_test(const std::filesystem::path& bin, const std::filesystem
     require(fs::exists(config / "CheekyFoveatedDLSS.ini"), "Settings are saved per game");
     for (const auto& entry : fs::directory_iterator(root / "Host"))
         require(entry.path().extension() == L".dll", "Nothing is written beside the installed host");
-    std::printf("PASS: OpenXR layer %s opt-in, host loading, per-game settings, readiness without and with a desktop window\n", dx11 ? "DX11" : "DX12");
+    std::printf("PASS: OpenXR layer %s opt-in, host loading, per-game settings, companion pipe, readiness without and with a desktop window\n", dx11 ? "DX11" : "DX12");
 }

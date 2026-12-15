@@ -1,6 +1,7 @@
 #include "vulkan_backend.hpp"
 #include "runtime_api.hpp"
 #include "settings_io.hpp"
+#include "companion_server.hpp"
 #include "../src/nr_runtime_module.hpp"
 #include "frame_cadence.hpp"
 #include "gpu_memory.hpp"
@@ -807,6 +808,7 @@ void log_runtime_startup(const char* message) noexcept {
     cheeky::startup::host_log(message);
 }
 }
+static std::string companion_request(const std::string& request);
 extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeStart* input) {
     try {
         if (!input || input->size != sizeof(*input) || input->abi != cheeky_runtime_abi ||
@@ -878,6 +880,12 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeSta
         s.cadence.reset();
         set_processing_allowed(s.graphics_ready);
         request_save(s);
+        static bool companion_started{};
+        if (s.host == CheekyRuntimeHost::openxr_layer && !companion_started) {
+            std::array<wchar_t, 32768> executable{};
+            GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size() - 1));
+            companion_started = cheeky::companion::start_server({companion_request, trace_event, executable.data(), s.directory});
+        }
         log_runtime_startup("STARTUP milestone=runtime_start_complete");
         return true;
     } catch (...) { set_processing_allowed(false); return false; }
@@ -1153,6 +1161,15 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Snapshot(char* output, std::
         if (text.size() >= capacity) return false;
         memcpy(output, text.c_str(), text.size()+1); return true;
     } catch (...) { return false; }
+}
+// The companion pipe offers what the in-process hosts already have, nothing more.
+static std::string companion_request(const std::string& request) {
+    auto& s = state();
+    try {
+        if (request == "snapshot") { std::lock_guard lock(s.mutex); return "ok\n" + snapshot_locked(s); }
+        const bool ok = CheekyRuntime_Command(active_attachment.load(), request.c_str());
+        std::lock_guard lock(s.mutex); return (ok ? "ok\n" : "failed\n") + s.message;
+    } catch (...) { return "failed\nInternal error"; }
 }
 extern "C" __declspec(dllexport) bool CheekyUEVR_Snapshot(char* output, std::uint32_t capacity) {
     return CheekyRuntime_Snapshot(output, capacity);

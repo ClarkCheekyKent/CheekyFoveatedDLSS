@@ -70,6 +70,28 @@ The setting is the DWORD value `<executable name>` = 1 under
 `HKCU\Software\CheekyFoveatedDLSS\OpenXR\Games`. The same key under `HKLM` enables
 a game for all users; a value in `HKCU` takes priority.
 
+#### Control from another program
+
+A game started this way can be controlled by other programs of the same Windows
+user. `cheeky-ctl.exe`, built to `bin\Release`, is the command-line example:
+
+```powershell
+cheeky-ctl list
+cheeky-ctl enable Game.exe
+cheeky-ctl set Game.exe Width=0.5 FgEnabled=true
+cheeky-ctl snapshot Game.exe
+```
+
+`set` changes a running game at once. For a closed game it edits that game's
+`CheekyFoveatedDLSS.ini`, which is read at the next launch. Setting names are the
+ones in that file. If the game runs as administrator, run the tool as
+administrator too.
+
+`shared/companion.hpp` documents the interface: running games are listed under
+`HKCU\Software\CheekyFoveatedDLSS\OpenXR\Running`, and each serves
+`\\.\pipe\CheekyFoveatedDLSS-<pid>`, which only the same user on the same PC can
+open. Other Cheeky hosts have no pipe.
+
 ### Optional second DXGI mod
 
 With the game closed, back up the other mod's `dxgi.dll`, then rename it to
