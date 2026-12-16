@@ -2264,6 +2264,8 @@ void test_rr_contract() {
     using namespace cheeky::foveated_dlss;
     expect(is_dlss_rr_runtime_path(L"C:/game/NVNGX_DLSSD.DLL"),"RR packaged DLL recognized");
     expect(is_dlss_rr_runtime_path(L"C:/NVIDIA/NGX/models/dlssd/versions/123/files/model.bin"),"RR OTA recognized");
+    expect(is_dlss_fg_runtime_path(L"C:/game/nvngx_dlssg.dll")&&is_dlss_fg_runtime_path(L"C:/NVIDIA/NGX/models//dlssg/versions/123/files/model.bin")&&
+        !is_dlss_fg_runtime_path(L"C:/game/nvngx_dlss.dll"),"FG files recognized");
     expect(!is_dlss_rr_runtime_path(L"C:/NVIDIA/NGX/models/dlss/versions/123/files/model.bin"),"SR cannot own RR callbacks");
     expect(!is_dlss_sr_runtime_path(L"C:/NVIDIA/NGX/models/dlssd/versions/123/files/model.bin"),"RR cannot own SR callbacks");
     MockNgxParameters p;

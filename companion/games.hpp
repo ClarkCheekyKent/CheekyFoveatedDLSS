@@ -1,5 +1,5 @@
 #pragma once
-// The companion's game list, and where games find NVIDIA's DLSS 5 file.
+// The companion's game list, and where games find NVIDIA's files.
 #include "client.hpp"
 #include "../src/runtime_search.hpp"
 #pragma comment(lib, "version.lib")
@@ -181,8 +181,9 @@ inline std::vector<Game> list_games(const std::vector<std::wstring>& kept) {
     return games;
 }
 
-// ---- nvngx_dlssnr.dll ----
-inline constexpr wchar_t nr_file[] = L"nvngx_dlssnr.dll";
+// ---- NVIDIA's files ----
+// For DLSS 5 and for frame generation.
+inline constexpr wchar_t nr_file[] = L"nvngx_dlssnr.dll", fg_file[] = L"nvngx_dlssg.dll";
 // The folder of the layer that games load, which is where its host looks. Also
 // while it is turned off, unless another copy is on.
 inline std::filesystem::path layer_directory() {
@@ -194,9 +195,9 @@ inline std::filesystem::path layer_directory() {
     }
     return found;
 }
-// One copy for all games, which the app downloads.
-inline std::filesystem::path shared_nr_directory() { return foveated_dlss::shared_runtime_directory().data(); }
-// The file a game loads, in the order load_nr_runtime_module searches. Beside
+// One copy of each for all games, which the app downloads.
+inline std::filesystem::path shared_directory() { return foveated_dlss::shared_runtime_directory().data(); }
+// The DLSS 5 file a game loads, in the order load_nr_runtime_module searches. Beside
 // Cheeky is the host's folder, or the UEVR plugin's. Any may be empty.
 inline std::filesystem::path find_nr(const std::filesystem::path& shared, const std::filesystem::path& layer, const std::filesystem::path& program, const std::filesystem::path& plugin = {}) {
     std::error_code error;

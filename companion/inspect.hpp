@@ -24,7 +24,9 @@ enum DlssPart : DWORD { dlss_upscaling = 1, dlss_frame_generation = 2, dlss_ray_
 struct DlssFiles {
     GameDlss state{};
     DWORD parts{};
+    std::array<std::filesystem::path, 3> files; // Super Resolution, Ray Reconstruction, frame generation.
 };
+inline constexpr const wchar_t* dlss_names[]{L"nvngx_dlss.dll", L"nvngx_dlssd.dll", fg_file};
 // DLSS 5 files do not count: Cheeky's users put them there themselves.
 inline DWORD dlss_part(const std::wstring& file) {
     const auto name = lower(file);
@@ -49,7 +51,8 @@ inline std::filesystem::path game_folder(const std::filesystem::path& executable
     return folder;
 }
 // Unknown when the folder cannot be read or the search was cut short without a find.
-inline DlssFiles find_dlss(const std::filesystem::path& folder, const std::atomic<bool>& stop, std::chrono::milliseconds limit = std::chrono::seconds(20)) {
+// Of several copies, the one beside the program counts, or else the newest.
+inline DlssFiles find_dlss(const std::filesystem::path& folder, const std::atomic<bool>& stop, const std::filesystem::path& beside = {}, std::chrono::milliseconds limit = std::chrono::seconds(20)) {
     namespace fs = std::filesystem;
     constexpr int deepest = 12;
     const auto end_time = std::chrono::steady_clock::now() + limit;
@@ -66,7 +69,14 @@ inline DlssFiles find_dlss(const std::filesystem::path& folder, const std::atomi
             // Copies that belong to a mod say nothing about the game.
             const auto lowered = lower(name);
             if (entry.depth() >= deepest || lowered == L"cheekyfoveateddlss" || lowered == L"qvfr") entry.disable_recursion_pending();
-        } else result.parts |= dlss_part(name);
+        } else if (const auto part = dlss_part(name)) {
+            result.parts |= part;
+            for (int kind = 0; kind < 3; ++kind) {
+                auto& file = result.files[kind];
+                if (lower(name) == dlss_names[kind] && (file.empty() || entry->path().parent_path() == beside ||
+                        (file.parent_path() != beside && file_version(file) < file_version(entry->path())))) file = entry->path();
+            }
+        }
     }
     if (error) complete = false;
     result.state = result.parts ? GameDlss::found : complete ? GameDlss::none : GameDlss::unknown;
@@ -90,7 +100,8 @@ inline std::uint64_t dlss_stamp(const std::filesystem::path& executable) {
     const auto program = std::filesystem::last_write_time(executable, error).time_since_epoch().count();
     if (error) return 0;
     const auto folder = std::filesystem::last_write_time(executable.parent_path(), error).time_since_epoch().count();
-    return error ? 0 : static_cast<std::uint64_t>(program) * 31 + static_cast<std::uint64_t>(folder) + std::hash<std::wstring>{}(lower(executable.wstring()));
+    constexpr std::uint64_t format = 2; // Of what is kept.
+    return error ? 0 : format + static_cast<std::uint64_t>(program) * 31 + static_cast<std::uint64_t>(folder) + std::hash<std::wstring>{}(lower(executable.wstring()));
 }
 inline DlssFiles game_dlss(const std::filesystem::path& executable, bool again, const std::atomic<bool>& stop) {
     const auto key = dlss_subkey(executable.filename().wstring());
@@ -100,8 +111,21 @@ inline DlssFiles game_dlss(const std::filesystem::path& executable, bool again, 
     DWORD parts{}, saved_bytes = sizeof(saved), parts_bytes = sizeof(parts);
     if (!again && RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"Stamp", RRF_RT_REG_QWORD, nullptr, &saved, &saved_bytes) == ERROR_SUCCESS && saved == stamp &&
         RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"Files", RRF_RT_REG_DWORD, nullptr, &parts, &parts_bytes) == ERROR_SUCCESS)
-        return {parts ? GameDlss::found : GameDlss::none, parts};
-    const auto result = find_dlss(game_folder(executable), stop);
+    {
+        DlssFiles kept{parts ? GameDlss::found : GameDlss::none, parts};
+        std::error_code error;
+        bool there = true;
+        for (int kind = 0; kind < 3; ++kind) {
+            kept.files[kind] = registry_text(HKEY_CURRENT_USER, key.c_str(), dlss_names[kind]);
+            there = there && (kept.files[kind].empty() || std::filesystem::exists(kept.files[kind], error));
+        }
+        if (there) return kept;
+    }
+    const auto result = find_dlss(game_folder(executable), stop, executable.parent_path());
+    for (int kind = 0; kind < 3 && result.state != GameDlss::unknown; ++kind) {
+        const auto file = result.files[kind].wstring();
+        RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), dlss_names[kind], REG_SZ, file.c_str(), static_cast<DWORD>((file.size() + 1) * sizeof(wchar_t)));
+    }
     if (result.state != GameDlss::unknown &&
         RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"Files", REG_DWORD, &result.parts, sizeof(result.parts)) == ERROR_SUCCESS)
         RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"Stamp", REG_QWORD, &stamp, sizeof(stamp));

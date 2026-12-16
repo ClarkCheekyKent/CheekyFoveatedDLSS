@@ -1,6 +1,7 @@
 #pragma once
-// Gets NVIDIA's DLSS 5 file. Cheeky does not include it: the app takes it out
-// of NVIDIA's own package when the user asks, and keeps one copy for all games.
+// Gets NVIDIA's files for DLSS 5 and for Cheeky's frame generation. Cheeky does
+// not include them: the app fetches them from NVIDIA when the user asks, and
+// keeps one copy for all games.
 #include "games.hpp"
 #include "lzma2.hpp"
 #include <atomic>
@@ -11,20 +12,29 @@
 #pragma comment(lib, "winhttp.lib")
 
 namespace cheeky::companion {
-// A file inside the package: each is packed on its own, so only its bytes are fetched.
-struct PackedFile {
+// A file on a server, or inside an archive there: each is packed on its own, so
+// only its bytes are fetched. Not packed when both sizes are the same.
+struct RemoteFile {
+    const wchar_t *host, *path;
     std::uint64_t offset;
     std::uint32_t packed, size;
     const char* sha256; // Of the unpacked file. Nothing else is ever kept.
 };
-// For a newer package, change all of this together.
-namespace nr_package {
-inline constexpr wchar_t host[] = L"d1oqksizpb0e3d.cloudfront.net", path[] = L"/rtx-remix-ngx_sdk_dlnr@2.7z";
-inline constexpr FileVersion version{310, 9, 16, 0};
-inline constexpr PackedFile library{183888123, 183962489, 266424944, "2bc19bc09a7b89dd44f73e2ac0108fcc586e2154bdd0830f242f4f040e28789f"};
-inline constexpr PackedFile license{32, 8597, 26727, "3027f23ca5a46dd9cb8183fbd522983a86f64d7daac5982912bf9f214671f294"};
-}
-inline constexpr wchar_t nr_license_file[] = L"nvngx_dlssnr LICENSE.txt";
+struct NvidiaFile {
+    const wchar_t *name, *license_name; // In the shared folder.
+    FileVersion version;
+    RemoteFile library, license;
+};
+enum NvidiaFileId { dlss5_file, frame_gen_file, nvidia_file_count };
+inline constexpr wchar_t remix_host[] = L"d1oqksizpb0e3d.cloudfront.net", remix_package[] = L"/rtx-remix-ngx_sdk_dlnr@2.7z", github[] = L"raw.githubusercontent.com";
+// For a newer version, change all of one entry together.
+inline constexpr NvidiaFile nvidia_files[nvidia_file_count]{
+    {nr_file, L"nvngx_dlssnr LICENSE.txt", {310, 9, 16, 0},
+        {remix_host, remix_package, 183888123, 183962489, 266424944, "2bc19bc09a7b89dd44f73e2ac0108fcc586e2154bdd0830f242f4f040e28789f"},
+        {remix_host, remix_package, 32, 8597, 26727, "3027f23ca5a46dd9cb8183fbd522983a86f64d7daac5982912bf9f214671f294"}},
+    {fg_file, L"nvngx_dlssg LICENSE.txt", {310, 9, 16, 0},
+        {github, L"/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlssg.dll", 0, 7506544, 7506544, "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7"},
+        {github, L"/NVIDIA/DLSS/v310.9.16/LICENSE.txt", 0, 26620, 26620, "d4216e39ebef5f9b50a6712ebb37beeb5379862a67733a9999c651f21592aaf0"}}};
 
 struct DownloadCancelled {};
 struct Internet {
@@ -41,12 +51,12 @@ inline std::string sha256(std::span<const BYTE> data) {
     for (const auto b : hash) { char part[3]{}; sprintf_s(part, "%02x", b); text += part; }
     return text;
 }
-inline std::vector<BYTE> fetch(const PackedFile& file, const std::atomic<bool>& cancel, const std::function<void(std::uint32_t)>& progress) {
+inline std::vector<BYTE> fetch(const RemoteFile& file, const std::atomic<bool>& cancel, const std::function<void(std::uint32_t)>& progress) {
     const auto require = [](bool fine) { if (!fine) throw std::runtime_error("The download was interrupted. Check your internet connection and try again."); };
     const Internet session(WinHttpOpen(L"CheekyCompanion", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0));
     WinHttpSetTimeouts(session.value, 10000, 10000, 30000, 30000);
-    const Internet connection(WinHttpConnect(session.value, nr_package::host, INTERNET_DEFAULT_HTTPS_PORT, 0));
-    const Internet request(WinHttpOpenRequest(connection.value, L"GET", nr_package::path, nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE));
+    const Internet connection(WinHttpConnect(session.value, file.host, INTERNET_DEFAULT_HTTPS_PORT, 0));
+    const Internet request(WinHttpOpenRequest(connection.value, L"GET", file.path, nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE));
     const auto range = L"Range: bytes=" + std::to_wstring(file.offset) + L"-" + std::to_wstring(file.offset + file.packed - 1);
     require(WinHttpSendRequest(request.value, range.c_str(), static_cast<DWORD>(-1), nullptr, 0, 0, 0) && WinHttpReceiveResponse(request.value, nullptr));
     DWORD status{}, bytes = sizeof(status);
@@ -62,9 +72,10 @@ inline std::vector<BYTE> fetch(const PackedFile& file, const std::atomic<bool>& 
     }
     return data;
 }
-inline std::vector<BYTE> unpack(const PackedFile& file, std::span<const BYTE> packed) {
+inline std::vector<BYTE> unpack(const RemoteFile& file, std::span<const BYTE> packed) {
     std::vector<BYTE> data(file.size);
-    Lzma2::unpack(packed, data);
+    if (file.packed != file.size) Lzma2::unpack(packed, data);
+    else if (packed.size() == data.size()) std::copy(packed.begin(), packed.end(), data.begin());
     if (sha256(data) != file.sha256) throw std::runtime_error("The download is not the expected file, so it was not kept.");
     return data;
 }
@@ -90,17 +101,17 @@ inline void save_shared(const std::filesystem::path& target, std::span<const BYT
     }
     DeleteFileW(old.c_str());
 }
-inline std::filesystem::path get_nr_license() {
-    const auto target = shared_nr_directory() / nr_license_file;
+inline std::filesystem::path get_license(const NvidiaFile& file) {
+    const auto target = shared_directory() / file.license_name;
     std::error_code error;
-    if (!std::filesystem::exists(target, error)) save_shared(target, unpack(nr_package::license, fetch(nr_package::license, {}, {})));
+    if (!std::filesystem::exists(target, error)) save_shared(target, unpack(file.license, fetch(file.license, {}, {})));
     return target;
 }
-inline void download_nr(const std::atomic<bool>& cancel, const std::function<void(std::uint32_t)>& progress) {
-    if (shared_nr_directory().empty()) throw std::runtime_error("Windows did not say where programs keep their data.");
-    get_nr_license();
-    const auto library = unpack(nr_package::library, fetch(nr_package::library, cancel, progress));
+inline void download(const NvidiaFile& file, const std::atomic<bool>& cancel, const std::function<void(std::uint32_t)>& progress) {
+    if (shared_directory().empty()) throw std::runtime_error("Windows did not say where programs keep their data.");
+    get_license(file);
+    const auto library = unpack(file.library, fetch(file.library, cancel, progress));
     if (cancel) throw DownloadCancelled{};
-    save_shared(shared_nr_directory() / nr_file, library);
+    save_shared(shared_directory() / file.name, library);
 }
 }

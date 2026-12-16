@@ -1,6 +1,6 @@
 #pragma once
 // Reads the few parts of the runtime's status JSON that the companion shows.
-#include "client.hpp"
+#include "games.hpp"
 #include "pages.hpp"
 #include "stats.hpp"
 #include "../shared/performance_numbers.hpp"
@@ -21,10 +21,13 @@ inline Values settings_values(const Settings& settings) {
 enum class Seen : DWORD { unknown, no, yes };
 // One of the views of a game that draws a wide and a center view per eye.
 struct QuadView { int number{}, role{}; std::string name, id, generation; };
+struct LoadedDlss { int kind{}; FileVersion version{}; std::filesystem::path path; }; // Kinds as in DlssFiles.
 struct Status {
     bool running{}, reachable{}, ready{}, detached{}; // detached: turned off in UEVR's menu.
     double game_fps{}, headset_fps{};
     std::string message, frame_gen, dlss5, game_dlss;
+    std::vector<LoadedDlss> dlss_files; // In the running game.
+    bool lists_dlss{}; // An older Cheeky does not.
     Values settings;
     Seen ray_reconstruction{}, dx11{}, hdr{};
     bool quad{}, quad_fg{}, full_crop{}; // As in pages.hpp, namespace fact.
@@ -73,6 +76,15 @@ inline Status read_status(std::string_view snapshot, bool details = false) {
     status.message = json_text(json_member(snapshot, "message"));
     status.dlss5 = json_text(json_member(snapshot, "nr"));
     status.game_dlss = json_text(json_member(json_member(snapshot, "game_dlss"), "state"));
+    const auto files = json_member(json_member(snapshot, "game_dlss"), "files");
+    status.lists_dlss = !files.empty();
+    for (const auto file : json_objects(files)) {
+        const auto kind = json_text(json_member(file, "kind")), version = json_text(json_member(file, "version")), path = json_text(json_member(file, "path"));
+        LoadedDlss loaded{kind == "sr" ? 0 : kind == "rr" ? 1 : 2, {}, std::u8string(path.begin(), path.end())};
+        auto& v = loaded.version;
+        if (sscanf_s(version.c_str(), "%u.%u.%u.%u", &v[0], &v[1], &v[2], &v[3]) != 4) v = {};
+        status.dlss_files.push_back(std::move(loaded));
+    }
     const auto fg = json_member(snapshot, "fg"), cadence = json_member(fg, "cadence");
     status.frame_gen = json_text(json_member(fg, "state"));
     if (json_member(cadence, "valid") == "true") {

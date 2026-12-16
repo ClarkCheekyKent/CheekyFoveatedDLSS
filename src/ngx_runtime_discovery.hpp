@@ -34,7 +34,7 @@ inline bool is_nvidia_ngx_core_alias_identity(std::wstring_view path,
 // NVIDIA OTA snippets keep the NGX exports but use generated filenames. Match
 // the SR model directory specifically; NR, RR, FG and Streamline are different
 // runtimes and must never share SR's private callbacks.
-inline bool is_dlss_sr_runtime_path(std::wstring_view path) {
+inline bool is_ngx_model_path(std::wstring_view path, std::wstring_view file, std::wstring_view model) {
     std::wstring normalized;
     normalized.reserve(path.size());
     for (auto c : path) {
@@ -44,21 +44,13 @@ inline bool is_dlss_sr_runtime_path(std::wstring_view path) {
         normalized.push_back(c);
     }
     const auto name = std::wstring_view(normalized).substr(normalized.find_last_of(L'\\') + 1);
-    if (name == L"nvngx_dlss.dll") return true;
+    if (name == file) return true;
     return (name.ends_with(L".bin") || name.ends_with(L".dll")) &&
-        normalized.find(L"\\ngx\\models\\dlss\\versions\\") != std::wstring::npos;
+        normalized.find(L"\\ngx\\models\\" + std::wstring(model) + L"\\versions\\") != std::wstring::npos;
 }
+inline bool is_dlss_sr_runtime_path(std::wstring_view path) { return is_ngx_model_path(path, L"nvngx_dlss.dll", L"dlss"); }
 // RR owns a separate callback set even when both model DLLs are loaded.
-inline bool is_dlss_rr_runtime_path(std::wstring_view path) {
-    std::wstring normalized(path);
-    for (auto& c : normalized) {
-        if (c == L'/') c = L'\\';
-        else if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
-    }
-    const auto name = std::wstring_view(normalized).substr(normalized.find_last_of(L'\\') + 1);
-    return name == L"nvngx_dlssd.dll" ||
-        ((name.ends_with(L".bin") || name.ends_with(L".dll")) &&
-         normalized.find(L"\\ngx\\models\\dlssd\\versions\\") != std::wstring::npos);
-}
+inline bool is_dlss_rr_runtime_path(std::wstring_view path) { return is_ngx_model_path(path, L"nvngx_dlssd.dll", L"dlssd"); }
+inline bool is_dlss_fg_runtime_path(std::wstring_view path) { return is_ngx_model_path(path, L"nvngx_dlssg.dll", L"dlssg"); }
 
 }

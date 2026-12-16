@@ -4,8 +4,8 @@
 #include "resources.h"
 #include "ui/canvas.hpp"
 #include "ui/view.hpp"
-#include "inspect.hpp"
-#include "nr_download.hpp"
+#include "dlss_versions.hpp"
+#include "nvidia_files.hpp"
 #include "worker.hpp"
 #include "launch.hpp"
 #include "support.hpp"
@@ -56,13 +56,13 @@ struct App : View {
     std::vector<Game> games;
     std::wstring selected;
     bool loaded{};
-    std::shared_ptr<Download> download; // While the DLSS 5 file is on its way.
-    std::wstring download_error;
+    std::array<std::shared_ptr<Download>, nvidia_file_count> downloads; // While a file is on its way.
+    std::array<std::wstring, nvidia_file_count> download_errors;
+    std::array<bool, nvidia_file_count> just_downloaded{}; // Until the page or the game is left.
     bool layer_off{}, layer_busy{}; // By the user's own switch; being changed in Windows.
     LayerState windows_layer{LayerState::on};
     bool layer_on() const { return !layer_off && windows_layer == LayerState::on; }
-    std::filesystem::path nr_path; // The DLSS 5 file the selected game loads; empty: none.
-    FileVersion nr_version{};
+    std::array<FoundFile, nvidia_file_count> files; // NVIDIA's, for the selected game.
     std::uint64_t last_edit{};
     std::uint64_t launched{}; // Tick count.
     std::wstring launching;   // A game being started.
@@ -77,7 +77,7 @@ struct App : View {
     void set_value(const char* key, double value) override;
     void send(const std::string& command, const std::string& payload = {}) override;
     void go(Page, const wchar_t* heading = L"") override;
-    bool nr_found() const override { return !nr_path.empty(); }
+    bool nr_found() const override { return !files[dlss5_file].path.empty(); }
     void set_details(bool on) override;
 } app;
 
@@ -89,6 +89,7 @@ const Game* current_game() {
 void fail(const char* message) { app.message = message; app.failed = true; app.redraw(); }
 void check_setup();
 void App::go(Page page, const wchar_t* heading) {
+    if (page != app.open_page) app.just_downloaded = {};
     app.open_page = page; app.scroll = 0; app.popup = {}; app.jump = heading;
     app.worker->watch(app.wants_numbers());
     check_setup();
@@ -138,9 +139,11 @@ void inspect_games() {
 }
 void receive_finding(std::unique_ptr<Finding> finding) {
     auto& details = app.details[finding->executable];
-    if (finding->dlss) { details.dlss = *finding->dlss; details.searching = false; }
-    else details.icon = std::move(finding->icon);
-    app.popup = {}; // Its choices may have changed.
+    if (finding->dlss) {
+        if (finding->dlss->state != details.dlss.state) app.popup = {}; // Its choices may have changed.
+        details.dlss = std::move(*finding->dlss);
+        details.searching = false;
+    } else details.icon = std::move(finding->icon);
     app.redraw();
 }
 void set_show_all(const std::wstring& executable, bool on) {
@@ -151,6 +154,7 @@ void set_show_all(const std::wstring& executable, bool on) {
 void select_game(const std::wstring& executable) {
     if (app.selected == executable) return;
     app.selected = executable;
+    app.just_downloaded = {};
     app.loaded = app.failed = false;
     app.values.clear(); app.rates.clear(); app.status = {}; app.popup = {}; app.scroll = 0;
     app.checked.reset(); app.report_error.clear();
@@ -297,77 +301,95 @@ void open_folder(const std::filesystem::path& folder) {
     std::filesystem::create_directories(folder, ignored);
     ShellExecuteW(app.window, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
-// ---- The DLSS 5 file ----
-void download_dlss5() {
-    if (app.download) return;
-    app.download = std::make_shared<Download>();
-    app.download_error.clear();
+// ---- NVIDIA's files ----
+void start_download(NvidiaFileId id) {
+    if (app.downloads[id]) return;
+    app.downloads[id] = std::make_shared<Download>();
+    app.download_errors[id].clear();
     app.redraw();
-    std::thread([download = app.download, window = app.window] {
+    std::thread([id, state = app.downloads[id], window = app.window] {
         std::string error;
         try {
-            download_nr(download->cancel, [&, shown = 0U](std::uint32_t done) mutable {
-                download->done = done;
-                if (const auto percent = static_cast<unsigned>(std::uint64_t{done} * 100 / nr_package::library.packed); percent != shown) { shown = percent; PostMessageW(window, progress_message, 0, 0); }
+            download(nvidia_files[id], state->cancel, [&, shown = 0U](std::uint32_t done) mutable {
+                state->done = done;
+                if (const auto percent = static_cast<unsigned>(std::uint64_t{done} * 100 / nvidia_files[id].library.packed); percent != shown) { shown = percent; PostMessageW(window, progress_message, 0, 0); }
             });
         } catch (const DownloadCancelled&) { error = "cancelled"; }
         catch (const std::exception& problem) { error = problem.what(); }
         auto result = std::make_unique<std::string>(std::move(error));
-        if (PostMessageW(window, download_message, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
+        if (PostMessageW(window, download_message, id, reinterpret_cast<LPARAM>(result.get()))) result.release();
     }).detach();
 }
-void downloaded(std::unique_ptr<std::string> error) {
-    const bool cancelled = app.download && app.download->cancel;
-    app.download.reset();
-    if (!error->empty() && !cancelled) app.download_error = wide(*error);
-    // A game that looked for the file earlier looks again.
-    if (error->empty()) for (const auto& game : app.games) if (game.pid) app.worker->command(game.executable, "retry_nr");
+void downloaded(NvidiaFileId id, std::unique_ptr<std::string> error) {
+    const bool cancelled = app.downloads[id] && app.downloads[id]->cancel;
+    app.downloads[id].reset();
+    if (!error->empty() && !cancelled) app.download_errors[id] = wide(*error);
+    app.just_downloaded[id] = error->empty();
+    // A game that looked for the DLSS 5 file earlier looks again.
+    if (error->empty() && id == dlss5_file) for (const auto& game : app.games) if (game.pid) app.worker->command(game.executable, "retry_nr");
     app.worker->refresh();
     app.redraw();
 }
-void show_nr_license() {
-    std::thread([window = app.window] {
+void show_license(NvidiaFileId id) {
+    std::thread([id, window = app.window] {
         auto error = std::make_unique<std::string>();
-        try { ShellExecuteW(window, L"open", get_nr_license().c_str(), nullptr, nullptr, SW_SHOWNORMAL); return; }
+        try { ShellExecuteW(window, L"open", get_license(nvidia_files[id]).c_str(), nullptr, nullptr, SW_SHOWNORMAL); return; }
         catch (const std::exception& problem) { *error = problem.what(); }
-        if (PostMessageW(window, license_message, 0, reinterpret_cast<LPARAM>(error.get()))) error.release();
+        if (PostMessageW(window, license_message, id, reinterpret_cast<LPARAM>(error.get()))) error.release();
     }).detach();
 }
 
-
 // ---- Pages ----
-float draw_nr_card(float x, float y, float width) {
+// The file that the open page needs: DLSS 5, or DLSS-G for frame generation. A
+// card while there is something to do, then one quiet line.
+float draw_file_card(float x, float y, float width) {
     const auto* game = current_game();
-    const bool found = !app.nr_path.empty(), shared = found && app.nr_path.parent_path() == shared_nr_directory(), busy = app.download != nullptr;
-    const bool old = found && app.nr_version < nr_package::version, offer = !shared || old;
-    const auto newest = version_name(nr_package::version);
+    const auto id = app.open_page == Page::dlss5 ? dlss5_file : frame_gen_file;
+    const bool dlss5 = id == dlss5_file;
+    const auto& wanted = nvidia_files[id];
+    const auto& file = app.files[id];
+    const auto& download = app.downloads[id];
+    const auto& error = app.download_errors[id];
+    const std::wstring what = dlss5 ? L"DLSS 5" : L"DLSS-G";
+    const bool missing = file.path.empty(), shared = !missing && file.path.parent_path() == shared_directory(), busy = download != nullptr;
+    // DLSS-G needs a game with DLSS, and one that has the file itself needs no other.
+    const auto* details = game ? &app.details[game->executable] : nullptr;
+    const bool dlss_game = details && (details->dlss.state == GameDlss::found || details->seen_running || app.status.game_dlss == "active");
+    const bool wants = dlss5 || (dlss_game && (!missing || details->dlss.files[2].empty()));
+    const bool old = !missing && file.version < wanted.version, offer = wants && (missing || old);
+    const bool failed = !busy && !error.empty();
+    if (!wants) return y;
+    if (!busy && !failed && !offer && !app.just_downloaded[id]) {
+        const std::wstring from = shared ? L"for all your games" : game && file.path.parent_path() == game->path.parent_path() ? L"from this game's folder" : L"from Cheeky's folder";
+        app.canvas.text(what + L" file " + version_name(file.version) + L", " + from, t::detail, {x + 4, y, width - 8, 18}, t::muted);
+        return y + 26;
+    }
+    const auto newest = version_name(wanted.version);
     const auto megabytes = [](std::uint32_t bytes) { return std::to_wstring((bytes + 500000) / 1000000); };
-    const auto size = megabytes(nr_package::library.packed) + L" MB";
-    const std::wstring title = busy ? L"Downloading DLSS 5" : !found ? L"DLSS 5 needs a file from NVIDIA" : shared && old ? L"A newer DLSS 5 file is available" : L"DLSS 5 file ready";
-    const std::wstring where = shared ? L"for all your games" : game && app.nr_path.parent_path() == game->path.parent_path() ? L"from this game's folder" : L"from Cheeky's folder";
-    const bool unpacking = busy && app.download->done >= nr_package::library.packed;
-    const std::wstring help = unpacking ? L"Unpacking and checking it..." : busy ? megabytes(app.download->done) + L" of " + size
-        : !found ? L"Download it once and all your games can use it. Version " + newest + L", " + size + L". By downloading it you accept NVIDIA's license."
-        : L"Version " + version_name(app.nr_version) + L", " + where + (!offer ? L"." : shared ? L". The newest is " + newest + L"."
-            : L". You can download " + (old ? L"the newer " + newest : std::wstring(L"one copy")) + L" for all games instead, and this game then uses that.");
-    struct Choice { const char* id; std::wstring label; bool primary; void (*click)(); };
+    const auto size = megabytes(wanted.library.packed) + L" MB";
+    const std::wstring title = busy ? L"Downloading " + what : missing ? (dlss5 ? L"DLSS 5 needs a file from NVIDIA" : L"This game has no DLSS-G file") : old ? L"A newer " + what + L" file is available" : what + L" file ready";
+    const bool unpacking = busy && download->done >= wanted.library.packed;
+    const std::wstring help = unpacking ? L"Unpacking and checking it..." : busy ? megabytes(download->done) + L" of " + size
+        : missing ? std::wstring(dlss5 ? L"" : L"The DLSS-G type of frame generation uses it. The other types work without it. ") + L"Download it once and all your games can use it. Version " + newest + L", " + size + L". By downloading it you accept NVIDIA's license."
+        : old ? L"You have " + version_name(file.version) + L". The newest is " + newest + L", for all your games. By downloading it you accept NVIDIA's license."
+        : L"Version " + version_name(file.version) + L", for all your games." + (!dlss5 && game && game->pid ? L" A running game uses it after a restart." : L"");
+    struct Choice { const char* id; std::wstring label; bool primary; std::function<void()> click; };
     std::vector<Choice> choices;
-    if (busy) { if (!unpacking) choices.push_back({"nr-cancel", L"Cancel", false, [] { if (app.download) app.download->cancel = true; }}); }
-    else if (offer) choices = {{"nr-download", (shared ? L"Update (" : L"Download (") + size + L")", !found || old, download_dlss5}, {"nr-license", L"NVIDIA's license", false, show_nr_license}};
-    const bool failed = !busy && !app.download_error.empty();
-    const float room = width - 40, help_h = app.canvas.measure_height(help, t::detail, room), error_h = failed ? app.canvas.measure_height(app.download_error, t::detail, room) + 6 : 0;
+    if (busy) { if (!unpacking) choices.push_back({"nr-cancel", L"Cancel", false, [state = download] { state->cancel = true; }}); }
+    else if (offer) choices = {{"nr-download", (shared ? L"Update (" : L"Download (") + size + L")", true, [id] { start_download(id); }}, {"nr-license", L"NVIDIA's license", false, [id] { show_license(id); }}};
+    const float room = width - 40, help_h = app.canvas.measure_height(help, t::detail, room), error_h = failed ? app.canvas.measure_height(error, t::detail, room) + 6 : 0;
     const float height = 44 + help_h + error_h + (busy ? 20 : 0) + (choices.empty() ? 0 : t::control_height + 12) + 14;
-    const bool good = found && !old && !busy;
-    app.panel({x, y, width, height}, good ? t::live_surface : found || busy ? t::surface : t::warning_surface);
-    app.canvas.text(title, t::strong, {x + 20, y + 14, room, 22}, good ? t::live : busy ? t::text : t::warning);
+    const bool good = !missing && !old && !busy;
+    app.panel({x, y, width, height}, good ? t::live_surface : !missing || busy || !dlss5 ? t::surface : t::warning_surface);
+    app.canvas.text(title, t::strong, {x + 20, y + 14, room, 22}, good ? t::live : busy || !dlss5 ? t::text : t::warning);
     float at = y + 40;
     app.canvas.text(help, t::detail, {x + 20, at, room, help_h + 4}, t::text, Align::leading, true);
     at += help_h + 6;
-    if (failed) { app.canvas.text(app.download_error, t::detail, {x + 20, at, room, error_h}, t::danger, Align::leading, true); at += error_h; }
+    if (failed) { app.canvas.text(error, t::detail, {x + 20, at, room, error_h}, t::danger, Align::leading, true); at += error_h; }
     if (busy) {
         const Rect bar{x + 20, at + 4, room, 6};
         app.canvas.fill(bar, t::switch_off, 3);
-        app.canvas.fill({bar.x, bar.y, std::max(6.F, bar.w * app.download->done / nr_package::library.packed), bar.h}, t::accent, 3);
+        app.canvas.fill({bar.x, bar.y, std::max(6.F, bar.w * download->done / wanted.library.packed), bar.h}, t::accent, 3);
         at += 20;
     }
     float bx = x + 20;
@@ -427,10 +449,17 @@ float draw_game(const Game& game, float x, float y, float width) {
     const float name_h = canvas.measure_height(game.name, title, room), hero = 118 + name_h;
     const std::wstring help = app.status.detached ? L"Running now, but off in UEVR's menu." : game.pid ? (game.enabled ? L"Running now with Cheeky." : L"Running now. Cheeky stays off from the next start.")
         : game.enabled && held_off(game) ? L"On, but the OpenXR layer is off." : game.enabled ? (game.uevr.empty() ? L"Cheeky starts with this game." : L"Cheeky starts when you inject UEVR.") : L"Turn on to use Cheeky in this game.";
-    const std::wstring dlss = dlss_summary(game, details), rescan = L"Rescan";
+    auto versions = dlss_lines(app.status, details.dlss);
+    for (auto& line : versions) if (line.old) line.text += L" (old)";
+    const bool old = std::any_of(versions.begin(), versions.end(), [](const DlssLine& line) { return line.old; });
+    const std::wstring dlss = versions.empty() ? dlss_summary(game, details) : std::wstring{}, rescan = L"Rescan", swapper = L"Get DLSS Swapper";
+    const std::wstring advice = L"The newest is " + version_name(newest_dlss) + L". DLSS Swapper, a free tool, can put it in this game. Close the game first.";
     const float rescan_w = game.path.empty() ? 0 : app.button_width(rescan), dlss_room = room - (rescan_w > 0 ? rescan_w + 12 : 0);
     const float help_h = canvas.measure_height(help, t::detail, room - 60), switch_h = 52 + help_h,
-        dlss_h = 52 + std::max(17.F, canvas.measure_height(dlss, t::detail, dlss_room));
+        advice_h = old ? canvas.measure_height(advice, t::detail, room) : 0;
+    float dlss_h = versions.empty() ? 52 + std::max(17.F, canvas.measure_height(dlss, t::detail, dlss_room)) : 56 + (old ? advice_h + t::control_height + 18 : 0);
+    constexpr float name_w = 128;
+    for (const auto& line : versions) dlss_h += canvas.measure_height(line.text, t::detail, room - name_w) + 5;
     const float rates_h = app.frame_rate_height(room);
     const Rect card{x, y, width, hero + switch_h + dlss_h + rates_h + 20};
     app.panel(card);
@@ -455,7 +484,19 @@ float draw_game(const Game& game, float x, float y, float width) {
     at += switch_h;
     canvas.line(x + pad, at, x + width - pad, at, t::line, 1);
     canvas.text(L"Game's DLSS", t::strong, {x + pad, at + 10, dlss_room, 22}, t::text);
-    canvas.text(dlss, t::detail, {x + pad, at + 33, dlss_room, dlss_h}, t::muted, Align::leading, true);
+    if (versions.empty()) canvas.text(dlss, t::detail, {x + pad, at + 33, dlss_room, dlss_h}, t::muted, Align::leading, true);
+    float line_y = at + 50;
+    for (const auto& line : versions) {
+        const float h = canvas.measure_height(line.text, t::detail, room - name_w);
+        canvas.text(line.name, t::detail, {x + pad, line_y, name_w, 18}, t::muted);
+        canvas.text(line.text, t::detail, {x + pad + name_w, line_y, room - name_w, h + 2}, line.old ? t::warning : t::text, Align::leading, true);
+        line_y += h + 5;
+    }
+    if (old) {
+        canvas.text(advice, t::detail, {x + pad, line_y + 4, room, advice_h + 2}, t::muted, Align::leading, true);
+        app.button("swapper", {x + pad, line_y + advice_h + 12, app.button_width(swapper), t::control_height}, swapper, false,
+            [] { ShellExecuteW(app.window, L"open", dlss_swapper, nullptr, nullptr, SW_SHOWNORMAL); }, true);
+    }
     if (rescan_w > 0) app.button("rescan", {x + width - pad - rescan_w, at + 12, rescan_w, t::control_height}, rescan, false, [] { search_dlss(true); }, true);
     at += dlss_h + 8;
     app.rule(x + pad, at, room, t::cream);
@@ -464,7 +505,7 @@ float draw_game(const Game& game, float x, float y, float width) {
 }
 
 // ---- Diagnostics ----
-SetupCheck setup_of(const Game& game) { return {game.executable, game.path, app.nr_path, game.enabled, game.pid != 0, is_on(app.values, "NrEnabled"), game.uevr, app.layer_off}; }
+SetupCheck setup_of(const Game& game) { return {game.executable, game.path, app.files[dlss5_file].path, game.enabled, game.pid != 0, is_on(app.values, "NrEnabled"), game.uevr, app.layer_off}; }
 // Looks again when something about the game changes, and every few seconds while the page is open.
 void check_setup() {
     const auto* game = current_game();
@@ -517,7 +558,7 @@ void repair(const Problem& problem) {
     case Fix::turn_on: if (!game->enabled) toggle_game(*game); break;
     case Fix::layer_on: set_layer(true); return;
     case Fix::layer_off: set_layer(false); return;
-    case Fix::download_nr: app.go(Page::dlss5); download_dlss5(); return;
+    case Fix::download_nr: app.go(Page::dlss5); start_download(dlss5_file); return;
     case Fix::use_uevr:
         remember_uevr(game->executable, problem.files.front());
         if (!set_opted_in(game->executable, false)) fail("Could not change this game");
@@ -785,7 +826,7 @@ void draw() {
     else if (!app.loaded) {} // The first read takes a moment; a failure is shown below.
     else if (app.open_page == Page::overview) bottom = draw_overview(*selected, x, top, column);
     else if (app.open_page == Page::diagnostics) bottom = draw_diagnostics(*selected, x, top, column);
-    else bottom = app.draw_settings(x, top, column, app.open_page == Page::dlss5 ? draw_nr_card : nullptr);
+    else bottom = app.draw_settings(x, top, column, app.open_page == Page::dlss5 || app.open_page == Page::frame_gen ? draw_file_card : nullptr);
     app.finish_page(bottom);
     app.draw_failure(x, view.bottom() - 16, app.settings_width(column));
     app.draw_scrollbar();
@@ -807,8 +848,7 @@ void receive_update() {
     for (const auto& [launcher, program] : update.replaced) if (app.selected == launcher) { select_game(program); return; }
     if (app.selected.empty() && !app.games.empty()) { select_game(app.games.front().executable); return; }
     if (update.executable != app.selected) return;
-    app.nr_path = std::move(update.nr_path);
-    app.nr_version = update.nr_version;
+    app.files = std::move(update.files);
     app.status = std::move(update.status);
     // The game itself knows better than its files.
     if (auto& details = app.details[app.selected]; app.status.game_dlss == "active" && details.no_dlss()) {
@@ -879,12 +919,15 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
     case WM_KEYDOWN:
         if (wparam == VK_DELETE) if (const auto name = listed_game(app.focused_hit()); !name.empty()) { ask_to_remove(name); return 0; }
         if (app.key_down(wparam, GetKeyState(VK_SHIFT) < 0)) return 0; break;
+    case WM_ACTIVATE: // Another tool may have changed the game's files meanwhile.
+        if (LOWORD(wparam) != WA_INACTIVE && app.inspector) search_dlss(false);
+        break;
     case WM_KILLFOCUS: app.popup = {}; app.redraw(); return 0;
     case worker_message: if (app.worker) receive_update(); return 0;
     case layer_message: layer_result(static_cast<DWORD>(wparam)); return 0;
-    case download_message: downloaded(std::unique_ptr<std::string>(reinterpret_cast<std::string*>(lparam))); return 0;
+    case download_message: downloaded(static_cast<NvidiaFileId>(wparam), std::unique_ptr<std::string>(reinterpret_cast<std::string*>(lparam))); return 0;
     case progress_message: app.redraw(); return 0;
-    case license_message: app.download_error = wide(*std::unique_ptr<std::string>(reinterpret_cast<std::string*>(lparam))); app.redraw(); return 0;
+    case license_message: app.download_errors[wparam] = wide(*std::unique_ptr<std::string>(reinterpret_cast<std::string*>(lparam))); app.redraw(); return 0;
     case launch_message: launch_result(std::unique_ptr<std::wstring>(reinterpret_cast<std::wstring*>(lparam))); return 0;
     case finding_message: receive_finding(std::unique_ptr<Finding>(reinterpret_cast<Finding*>(lparam))); return 0;
     case check_message: receive_check(std::unique_ptr<Checked>(reinterpret_cast<Checked*>(lparam))); return 0;

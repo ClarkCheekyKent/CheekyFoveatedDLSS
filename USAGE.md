@@ -101,6 +101,10 @@ with Cheeky's UEVR plugin. They can be changed while the game runs or before it 
   times of upscaling, Frame Gen or DLSS 5.
 - Eye calibration appears on the **Headset** page only in games that use DLSS, and
   not while the game draws four views.
+- The overview shows which versions of DLSS Super Resolution, Ray Reconstruction and
+  Frame Gen a running game has loaded, or what is in its folder before it starts. For an
+  older one, **Get DLSS Swapper** opens the page of that separate free tool. Cheeky
+  itself never changes a game's DLSS files.
 - **Reset this page** puts one page back to its defaults. It asks for a second press.
 - **Diagnostics** shows the performance overlay's numbers on the desktop while the
   game runs, with the overlay itself on or off. **Show detailed stats** adds every
@@ -484,7 +488,8 @@ Update the runtime, menu script and OpenXR layer together.
 profiles and Reset FG defaults. The choice applies to every region using
 DLSS-G; shader methods are unaffected. Changing it safely rebuilds the FG
 presenter. Preset C requests Lite candidate blending and requires DLSS-G
-310.9.16 or newer. Preset B requests UI recomposition, which needs separate
+310.9.16 or newer. For a DLSS game that has no `nvngx_dlssg.dll`, the **Frame Gen**
+page of Cheeky Companion offers to download that version once for all games. Preset B requests UI recomposition, which needs separate
 HUD-less scene and UI inputs; without those inputs it behaves like A.
 
 For D3D11 OpenXR stereo and D3D11 quad views, choosing shader methods for both

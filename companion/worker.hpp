@@ -2,6 +2,7 @@
 // Talks to games away from the window's thread, so a busy game never freezes
 // the app. Edits are merged by key and sent before the next status read.
 #include "launch.hpp"
+#include "nvidia_files.hpp"
 #include "snapshot.hpp"
 #include <atomic>
 #include <condition_variable>
@@ -10,6 +11,7 @@
 #include <thread>
 
 namespace cheeky::companion {
+struct FoundFile { std::filesystem::path path; FileVersion version{}; }; // Empty: none.
 struct Update {
     std::vector<Game> games;
     std::wstring executable; // The game that status, values and message describe.
@@ -17,8 +19,7 @@ struct Update {
     Values values;
     std::string message; // Why something failed.
     bool failed{};
-    std::filesystem::path nr_path; // The DLSS 5 file that game loads.
-    FileVersion nr_version{};
+    std::array<FoundFile, nvidia_file_count> files; // NVIDIA's, for that game. For frame generation only the shared one.
     std::uint64_t edits{}; // Edits included in values.
     std::vector<std::pair<std::wstring, std::wstring>> replaced; // Launchers, and the games that took their place.
 };
@@ -105,7 +106,12 @@ private:
                 kept.clear();
                 for (const auto& game : next.games) kept.push_back(game.executable);
                 const auto selected = std::find_if(next.games.begin(), next.games.end(), [&](const Game& game) { return game.executable == next.executable; });
-                if (selected != next.games.end() && !(next.nr_path = find_nr(shared_nr_directory(), layer_directory(), selected->path, uevr_runtime_directory(selected->uevr))).empty()) next.nr_version = file_version(next.nr_path);
+                if (selected != next.games.end()) {
+                    next.files[dlss5_file].path = find_nr(shared_directory(), layer_directory(), selected->path, uevr_runtime_directory(selected->uevr));
+                    std::error_code missing;
+                    if (const auto file = shared_directory() / fg_file; std::filesystem::is_regular_file(file, missing)) next.files[frame_gen_file].path = file;
+                    for (auto& file : next.files) if (!file.path.empty()) file.version = file_version(file.path);
+                }
                 load(next, watching_);
                 if (const auto found = refused.find(next.executable); found != refused.end() && !next.failed) { next.failed = true; next.message = found->second; }
             } catch (const std::exception& error) { next.failed = true; next.message = error.what(); }

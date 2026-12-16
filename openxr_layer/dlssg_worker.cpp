@@ -1,4 +1,5 @@
 #include "dlssg_worker.hpp"
+#include "../src/runtime_search.hpp"
 #include "fg_ngx_capture.hpp"
 #include "fg_color_format.hpp"
 #include "../shared/fg_dlssg_preset.hpp"
@@ -22,8 +23,8 @@ NgxEvalBurst ngx_burst;
 // NGX can retain the initialization info. Keep it and its strings alive for
 // the lifetime of this resident addon; never shut down the game's NGX context.
 struct RuntimeInfo {
-    std::wstring directory,cache;
-    const wchar_t* paths[1]{};
+    std::wstring directory,shared,cache;
+    const wchar_t* paths[2]{};
     NVSDK_NGX_FeatureCommonInfo info{};
 };
 std::deque<RuntimeInfo> runtime_infos;
@@ -150,8 +151,13 @@ bool Worker::probe(ID3D12Device* dev,const wchar_t* model_directory) noexcept {
     context.directory=model_directory?model_directory:executable;
     context.cache=std::wstring(local_app)+L"\\CheekyFoveatedDLSS";
     CreateDirectoryW(context.cache.c_str(),nullptr);
-    context.paths[0]=context.directory.c_str();
-    context.info.PathListInfo.Path=context.paths;context.info.PathListInfo.Length=1;
+    // First the copy that Cheeky Companion downloads for every game.
+    if(!model_directory)context.shared=foveated_dlss::shared_runtime_directory().data();
+    auto& count=context.info.PathListInfo.Length;
+    if(!context.shared.empty()&&GetFileAttributesW((context.shared+L"\\nvngx_dlssg.dll").c_str())!=INVALID_FILE_ATTRIBUTES)
+        context.paths[count++]=context.shared.c_str();
+    context.paths[count++]=context.directory.c_str();
+    context.info.PathListInfo.Path=context.paths;
     auto result=init("eec05a21-0120-42fa-a51a-eafae09e4cdc",NVSDK_NGX_ENGINE_TYPE_CUSTOM,
         "CheekyFoveatedDLSS",context.cache.c_str(),dev,&context.info,NVSDK_NGX_Version_API);
     report("NGX SDK initialization",result);

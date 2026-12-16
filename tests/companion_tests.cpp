@@ -3,7 +3,8 @@
 // layer-dx11 and layer-dx12 modes.
 #include "registry_scratch.hpp"
 #include "../companion/launch.hpp"
-#include "../companion/nr_download.hpp"
+#include "../companion/dlss_versions.hpp"
+#include "../companion/nvidia_files.hpp"
 #include "../companion/snapshot.hpp"
 #include "../companion/support.hpp"
 #include <cmath>
@@ -232,12 +233,15 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         require(refused(packed, expected.size() - 1) && refused(packed, expected.size() + 1) && refused({2, 0, 0, 65, 0}, 1), "So is data of another size");
         for (std::size_t i = 0; i < packed.size(); ++i) { auto damaged = packed; damaged[i] ^= 0x55; refused(damaged, expected.size()); } // Never writes outside.
         const std::vector<BYTE> stored{1, 0, 2, 'a', 'b', 'c', 0};
-        PackedFile file{0, 7, 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"};
+        RemoteFile file{L"", L"", 0, 7, 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"};
         require(unpack(file, stored) == std::vector<BYTE>{'a', 'b', 'c'}, "The expected file is accepted");
-        file.sha256 = nr_package::library.sha256;
+        file.sha256 = nvidia_files[dlss5_file].library.sha256;
         bool kept = true;
         try { unpack(file, stored); } catch (const std::runtime_error&) { kept = false; }
         require(!kept, "Any other file is refused");
+        file = {L"", L"", 0, 3, 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"};
+        const auto plain = [&](const std::vector<BYTE>& data) { try { return unpack(file, data).size() == 3; } catch (const std::runtime_error&) { return false; } };
+        require(plain({'a', 'b', 'c'}) && !plain({'a', 'b', 'd'}) && !plain({'a', 'b'}), "A file that is not packed is checked too");
 
         const auto target = root / "shared" / "NGX" / nr_file;
         const std::vector<BYTE> first{'1'}, second{'2'}, third{'3'};
@@ -260,7 +264,7 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         FreeLibrary(loaded);
         save_shared(target, first);
         require(only(), "Its old file goes the next time");
-        require(version_name({310, 9, 16, 0}) == L"310.9.16" && version_name({1, 2, 3, 4}) == L"1.2.3.4" && FileVersion{310, 8, 0, 0} < nr_package::version &&
+        require(version_name({310, 9, 16, 0}) == L"310.9.16" && version_name({1, 2, 3, 4}) == L"1.2.3.4" && FileVersion{310, 8, 0, 0} < nvidia_files[dlss5_file].version &&
             file_version(root / "gone.dll") == FileVersion{} && file_version(L"C:\\Windows\\System32\\kernel32.dll")[0] >= 6, "File versions are read and compared");
     }
 
@@ -275,7 +279,6 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         require(find_nr(nr_shared, layer, nr_game / "a.exe") == directory / nr_file, "The DLSS 5 file the game loads is shown");
     }
     require(find_nr({}, {}, nr_game / "a.exe") == nr_game / nr_file && find_nr({}, layer, {}) == layer / "Host" / nr_file, "Either folder can be unknown");
-
     const auto steam_library = root / "steam_library" / "SteamApps", game = steam_library / "common" / "Some Rally" / "Game" / "Binaries";
     fs::create_directories(game);
     write(game / "Rally.exe", "");
@@ -314,6 +317,25 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
     write(plugin / "sl.dlss_g.dll", "");
     const auto dlss = find_dlss(unreal, go);
     require(dlss.state == GameDlss::found && dlss.parts == (dlss_upscaling | dlss_frame_generation | dlss_ray_reconstruction), "DLSS is found in the engine's folder");
+    require(dlss.files[0] == plugin / "NVNGX_DLSS.dll" && dlss.files[1] == plugin / "nvngx_dlssd.dll" && dlss.files[2].empty(), "And where each file is");
+    write(program.parent_path() / "nvngx_dlss.dll", "");
+    require(find_dlss(unreal, go, program.parent_path()).files[0] == program.parent_path() / "nvngx_dlss.dll", "The copy beside the program counts");
+    {
+        const auto json_path = [](const fs::path& path) { std::string out; for (const char c : path.string()) out += c == '\\' ? std::string("\\\\") : std::string(1, c); return out; };
+        const auto loaded = [&](const char* kind, const char* version, const fs::path& path) {
+            return std::string("{\"kind\":\"") + kind + "\",\"version\":\"" + version + "\",\"path\":\"" + json_path(path) + "\"}";
+        };
+        const auto running = [&](const std::string& files) { return read_status("{\"protocol\":1,\"ready\":true,\"settings\":{},\"game_dlss\":{\"state\":\"active\"" + files + "}}"); };
+        const auto status = running(",\"files\":[" + loaded("sr", "310.6.0.0", plugin / "nvngx_dlss.dll") + "," + loaded("sr", "310.9.16.0", "C:/ProgramData/NVIDIA/NGX/models//dlss/versions/1/files/160.bin") + "," +
+            loaded("fg", "310.8.0.0", shared_directory() / fg_file) + "]");
+        const auto lines = dlss_lines(status, dlss);
+        require(lines.size() == 3 && lines[0].text == L"310.6.0, the game's copy\n310.9.16, NVIDIA's shared copy" && !lines[0].old, "A running game shows what it loaded, and the newest counts");
+        require(lines[1].text == L"Unknown version, not loaded" && !lines[1].old && lines[2].text == L"310.8.0, Cheeky's copy" && !lines[2].old, "Only the game's own copy is called old");
+        const auto old = dlss_lines(running(",\"files\":[" + loaded("sr", "310.6.0.0", plugin / "nvngx_dlss.dll") + "]"), {});
+        require(old.size() == 1 && old[0].old, "An old version is marked");
+        require(dlss_lines(running(",\"files\":[]"), {}).empty() && !running("").lists_dlss && dlss_lines(running(""), dlss).size() == 2 && dlss_lines({}, dlss)[0].text == L"Unknown version",
+            "Without a list from the game, its folder is shown");
+    }
 
     const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     require(icon_size(bin / "CheekyCompanion.exe") == 256 && icon_size(bin / "cheeky-ctl.exe") == 0 && icon_size(root / "gone.exe") == 0, "A program's icon is measured");

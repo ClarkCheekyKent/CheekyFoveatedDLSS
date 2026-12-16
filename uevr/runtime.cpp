@@ -1,6 +1,7 @@
 #include "vulkan_backend.hpp"
 #include "runtime_api.hpp"
 #include "settings_io.hpp"
+#include "dlss_files.hpp"
 #include "companion_server.hpp"
 #include "../src/nr_runtime_module.hpp"
 #include "frame_cadence.hpp"
@@ -229,7 +230,7 @@ std::string game_dlss_json(State& s) {
         << ",\"effective\":{\"fg_center_method\":" << effective.fg.center_method << ",\"fg_peripheral_method\":" << effective.fg.peripheral_method
         << ",\"nr_processing_order\":" << static_cast<unsigned>(effective.nr_processing_order) << "},\"notes\":[";
     for (std::size_t i = 0; i < s.game_input_notes.size(); ++i) out << (i ? "," : "") << "{\"text\":\"" << json_escape(s.game_input_notes[i]) << "\"}";
-    out << "]}";
+    out << "],\"files\":" << dlss_files_json() << '}';
     return out.str();
 }
 

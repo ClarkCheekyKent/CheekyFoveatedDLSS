@@ -10,8 +10,8 @@ struct RuntimeLibrarySearch {
     DWORD error{ERROR_MOD_NOT_FOUND};
     std::array<wchar_t, 32768> path{};
 };
-// Where Cheeky Companion keeps NVIDIA's DLSS 5 file, one copy for every game of
-// this user. Empty when unknown.
+// Where Cheeky Companion keeps NVIDIA's files for DLSS 5 and Cheeky's frame
+// generation, one copy for every game of this user. Empty when unknown.
 inline std::array<wchar_t, 32768> shared_runtime_directory() noexcept {
     constexpr wchar_t folder[] = L"\\CheekyFoveatedDLSS\\NGX";
     std::array<wchar_t, 32768> path{};
