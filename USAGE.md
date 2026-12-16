@@ -100,13 +100,16 @@ with Cheeky's UEVR plugin. They can be changed while the game runs or before it 
 - **Reset this page** puts one page back to its defaults. It asks for a second press.
 - **Diagnostics** shows the performance overlay's numbers on the desktop while the
   game runs, with the overlay itself on or off. **Problems found** checks the
-  selected game: an older Cheeky in its folder, a missing DLSS 5 file, the OpenXR
-  layer, and a launcher in place of the game. **Move to backup** only moves files to
-  a new folder beside the game.
+  selected game: an older Cheeky in its folder, a missing DLSS 5 file and the OpenXR
+  layer. **Move to backup** only moves files to a new folder beside the game.
 - **Create support ZIP** also works while the game is closed. It collects Cheeky's
   logs, the game's settings, recent crashes and graphics driver resets from Windows,
   and the DLSS versions in the game's folder. Your user folder's name is removed from
   the text files. Look through the ZIP before you share it.
+
+Some games are started by a small launcher, such as the Xbox app's `gamelaunchhelper.exe`
+or the program in the main folder of an Unreal Engine game. If one is added, the app lists
+the game itself instead, with the same settings. **Launch** still uses the launcher.
 
 ### Games with UEVR
 

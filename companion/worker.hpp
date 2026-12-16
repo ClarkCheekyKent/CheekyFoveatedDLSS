@@ -1,11 +1,12 @@
 #pragma once
 // Talks to games away from the window's thread, so a busy game never freezes
 // the app. Edits are merged by key and sent before the next status read.
-#include "games.hpp"
+#include "launch.hpp"
 #include "snapshot.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <set>
 #include <thread>
 
 namespace cheeky::companion {
@@ -18,6 +19,7 @@ struct Update {
     bool failed{};
     std::filesystem::path nr_path; // The DLSS 5 file that game loads.
     std::uint64_t edits{}; // Edits included in values.
+    std::vector<std::pair<std::wstring, std::wstring>> replaced; // Launchers, and the games that took their place.
 };
 
 class Worker {
@@ -57,6 +59,8 @@ private:
     struct Command { std::wstring executable; std::string name, payload; };
     void run() {
         std::vector<std::wstring> kept;
+        std::set<std::filesystem::path> seen;                                // Checked for being a launcher.
+        std::vector<std::pair<std::wstring, std::wstring>> replaced;         // By this run of the app.
         std::map<std::wstring, std::string> refused; // Shown until the next edit of that game works.
         for (;;) {
             std::map<std::wstring, std::map<std::string, std::string>> pending;
@@ -85,6 +89,18 @@ private:
                     else refused[executable] = message;
                 }
                 next.games = list_games(kept);
+                // Cheeky runs in the game, not in its launcher. After the edits, so none is lost.
+                for (const auto& game : next.games) {
+                    if (!seen.insert(game.path).second) continue;
+                    const auto program = replacement(game);
+                    if (program.empty()) continue;
+                    const auto name = lower(program.filename().wstring());
+                    if (const auto problem = replace_launcher(game.path, program); !problem.empty()) { refused[game.executable] = problem; continue; }
+                    std::erase(kept, game.executable);
+                    kept.push_back(name);
+                    replaced.emplace_back(game.executable, name);
+                }
+                if (const auto count = next.replaced.size(); count != replaced.size()) { next.replaced = replaced; next.games = list_games(kept); }
                 kept.clear();
                 for (const auto& game : next.games) kept.push_back(game.executable);
                 const auto selected = std::find_if(next.games.begin(), next.games.end(), [&](const Game& game) { return game.executable == next.executable; });

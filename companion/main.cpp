@@ -163,7 +163,10 @@ std::filesystem::path choose_file(const wchar_t* title, const wchar_t* filter, c
     return GetOpenFileNameW(&dialog) ? std::filesystem::path(path.data()) : std::filesystem::path{};
 }
 // Adds a program to the list, or finds it there, and turns it on.
-void include_game(const std::filesystem::path& path) {
+void include_game(const std::filesystem::path& chosen) {
+    const auto real = real_program(chosen); // Cheeky runs in the game, not in its launcher.
+    const auto& path = real.empty() ? chosen : real;
+    if (!real.empty()) remember_folder(launchers_key, real, chosen);
     const auto name = lower(path.filename().wstring());
     // Cheeky's UEVR plugin is already on for it.
     if (const auto folder = uevr_folder(name); !opted_in(name) && uevr_enabled(folder) && !uevr_runtime_directory(folder).empty()) remember_uevr(name, folder);
@@ -181,7 +184,7 @@ void add_game() {
     const auto path = choose_file(L"Choose the game's program", L"Programs (*.exe)\0*.exe\0");
     if (path.empty()) return;
     include_game(path);
-    if (!other_cheeky(path).empty()) app.go(Page::diagnostics); // It offers to move that installation away.
+    if (const auto* game = current_game(); game && !other_cheeky(game->path).empty()) app.go(Page::diagnostics); // It offers to move that installation away.
 }
 // Windows or Steam can take a moment to answer, so this never waits for them.
 bool starting(const std::wstring& executable) { return app.launching == executable && GetTickCount64() - app.launched < 45000; }
@@ -431,7 +434,6 @@ void repair(const Problem& problem) {
         if (!set_opted_in(game->executable, false)) fail("Could not change this game");
         app.worker->refresh();
         break;
-    case Fix::use_program: include_game(problem.files.front()); return;
     case Fix::move_files: {
         if (game->pid) { MessageBoxW(app.window, L"Close the game first.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
         std::wstring list;
@@ -465,7 +467,8 @@ float draw_problems(float x, float y, float width) {
     }
     for (std::size_t i = 0; i < all.size(); ++i) {
         const auto& problem = all[i];
-        const wchar_t* label = problem.fix == Fix::turn_on ? L"Turn on" : problem.fix == Fix::use_program ? L"Use that program" : problem.fix == Fix::move_files ? L"Move to backup..." : problem.fix == Fix::use_uevr ? L"Let UEVR do it"
+        if (problem.harmless && (!i || !all[i - 1].harmless)) y = app.draw_title(L"Good to know", x, y + 8, width);
+        const wchar_t* label = problem.fix == Fix::turn_on ? L"Turn on" : problem.fix == Fix::move_files ? L"Move to backup..." : problem.fix == Fix::use_uevr ? L"Let UEVR do it"
             : problem.fix == Fix::locate_nr ? L"Locate nvngx_dlssnr.dll..." : nullptr;
         const float title_h = canvas.measure_height(problem.title, t::strong, room), text_h = canvas.measure_height(problem.text, t::detail, room),
             height = 12 + title_h + 4 + text_h + (label ? t::control_height + 12 : 0) + 16;
@@ -662,6 +665,7 @@ void receive_update() {
     for (const auto& game : app.games) if (game.pid && game.executable == app.launching) app.launching.clear();
     app.redraw();
     inspect_games();
+    for (const auto& [launcher, program] : update.replaced) if (app.selected == launcher) { select_game(program); return; }
     if (app.selected.empty() && !app.games.empty()) { select_game(app.games.front().executable); return; }
     if (update.executable != app.selected) return;
     app.nr_path = std::move(update.nr_path);

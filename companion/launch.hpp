@@ -45,6 +45,76 @@ inline std::optional<std::uint32_t> steam_app(const std::filesystem::path& execu
     }
     return {};
 }
+// ---- Launchers ----
+// The program that becomes the game, when the listed one only starts it: the
+// small program Unreal Engine puts in the game's folder, or the Xbox app's helper.
+inline std::filesystem::path real_program(const std::filesystem::path& executable) {
+    std::error_code error;
+    const auto folder = executable.parent_path();
+    const auto name = lower(executable.filename().wstring());
+    if (name == L"gamelaunchhelper.exe") {
+        const auto program = folder / xbox_config(folder, "Executable", "Name");
+        return lower(program.filename().wstring()) != name && std::filesystem::is_regular_file(program, error) ? program : std::filesystem::path{};
+    }
+    if (name.ends_with(L"-shipping.exe")) return {};
+    std::filesystem::path found;
+    for (std::filesystem::directory_iterator entry(folder, error), end; !error && entry != end; entry.increment(error))
+        for (const auto* platform : {L"Win64", L"WinGDK"}) {
+            std::error_code ignored;
+            for (std::filesystem::directory_iterator file(entry->path() / L"Binaries" / platform, ignored), last; !ignored && file != last; file.increment(ignored)) {
+                if (!lower(file->path().filename().wstring()).ends_with(L"-shipping.exe")) continue;
+                if (!found.empty() && found != file->path()) return {}; // More than one: do not guess.
+                found = file->path();
+            }
+        }
+    return found;
+}
+// The launcher of each program that took its launcher's place in the game list.
+inline constexpr wchar_t launchers_key[] = L"Software\\CheekyFoveatedDLSS\\Companion\\Launchers";
+// What starts this program: the launcher it replaced, or the Xbox app's helper beside it. Empty when it starts by itself.
+inline std::filesystem::path launcher_of(const std::filesystem::path& program) {
+    for (const auto& launcher : {std::filesystem::path(registry_text(HKEY_CURRENT_USER, launchers_key, lower(program.filename().wstring()).c_str())), program.parent_path() / L"gamelaunchhelper.exe"}) {
+        std::error_code error;
+        if (!launcher.empty() && std::filesystem::is_regular_file(launcher, error) && lower(real_program(launcher).wstring()) == lower(program.wstring())) return launcher;
+    }
+    return {};
+}
+inline bool has_settings(const std::filesystem::path& program) {
+    std::error_code error;
+    return std::filesystem::exists(settings_file(program.filename().wstring()), error);
+}
+// Gives the launcher's settings and its place in the game list to the program it
+// starts. Settings that program already has stay, and the launcher's are then
+// kept as a .bak file. Returns what went wrong.
+inline std::string replace_launcher(const std::filesystem::path& launcher, const std::filesystem::path& program) {
+    const auto from = launcher.filename().wstring(), to = program.filename().wstring();
+    std::error_code error;
+    if (has_settings(launcher)) {
+        const auto source = settings_file(from);
+        const auto target = has_settings(program) ? std::filesystem::path(source.wstring() + L".bak") : settings_file(to);
+        std::filesystem::create_directories(target.parent_path(), error);
+        if (!MoveFileExW(source.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) return "Could not move the settings (error " + std::to_string(GetLastError()) + ")";
+    }
+    const auto profile = uevr_profile(to);
+    if (opted_in(from) && !(profile.empty() ? set_opted_in(to, true) : set_uevr_enabled(profile, true))) return "Could not turn Cheeky on for this program";
+    remember_path(program);
+    remember_folder(launchers_key, program, launcher);
+    if (dlss_flag(from, L"ShowAll")) set_dlss_flag(to, L"ShowAll", true);
+    if (!set_opted_in(from, false)) return "Could not turn Cheeky off for the launcher";
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, paths_key, lower(from).c_str());
+    RegDeleteTreeW(HKEY_CURRENT_USER, dlss_subkey(from).c_str());
+    DeleteFileW((config_directory(launcher) / L"icon.png").c_str()); // game_icon's copy.
+    RemoveDirectoryW(config_directory(launcher).c_str()); // Only when nothing else is in it.
+    return {};
+}
+// The program that should have this game's place, or nothing when it is right as it is.
+inline std::filesystem::path replacement(const Game& game) {
+    std::error_code error;
+    if (game.path.empty() || game.pid || !game.uevr.empty() || !std::filesystem::is_regular_file(game.path, error)) return {};
+    if (std::filesystem::exists(config_directory(game.path) / L"CheekyFoveatedDLSS-OpenXR.log", error)) return {}; // Cheeky ran in it, so it is the game.
+    return real_program(game.path);
+}
+
 struct LaunchCommand { std::wstring target, directory, problem; };
 inline LaunchCommand launch_command(const std::filesystem::path& executable) {
     std::error_code error;
@@ -52,7 +122,9 @@ inline LaunchCommand launch_command(const std::filesystem::path& executable) {
     if (!std::filesystem::is_regular_file(executable, error)) return {{}, {}, L"The game was moved or uninstalled: " + executable.wstring()};
     if (const auto app = steam_app(executable)) return {L"steam://rungameid/" + std::to_wstring(*app), {}, {}};
     if (lower(executable.wstring()).find(L"\\windowsapps\\") != std::wstring::npos) return {{}, {}, L"Start this Microsoft Store game from the Start menu"};
-    return {executable.wstring(), executable.parent_path().wstring(), {}};
+    const auto launcher = launcher_of(executable);
+    const auto& start = launcher.empty() ? executable : launcher;
+    return {start.wstring(), start.parent_path().wstring(), {}};
 }
 // Returns what went wrong, or nothing once Windows has accepted the request.
 inline std::wstring launch(const std::wstring& name) {

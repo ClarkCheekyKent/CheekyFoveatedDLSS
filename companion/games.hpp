@@ -76,8 +76,24 @@ inline std::filesystem::path steam_folder(const std::filesystem::path& executabl
     while (folder.has_relative_path() && lower(folder.parent_path().filename().wstring()) != L"common") folder = folder.parent_path();
     return lower(folder.parent_path().parent_path().filename().wstring()) == L"steamapps" ? folder : std::filesystem::path{};
 }
+// An attribute in the MicrosoftGame.Config that comes with each Xbox app game. Empty when there is none.
+inline std::wstring xbox_config(const std::filesystem::path& folder, std::string_view element, std::string_view attribute) {
+    std::ifstream file(folder / L"MicrosoftGame.Config", std::ios::binary);
+    const std::string text{std::istreambuf_iterator<char>(file), {}};
+    const auto start = text.find("<" + std::string(element) + " ");
+    if (start == text.npos) return {};
+    const auto tag = text.substr(start, text.find('>', start) - start), name = " " + std::string(attribute) + "=\"";
+    const auto at = tag.find(name);
+    const auto end = at == tag.npos ? at : tag.find('"', at + name.size());
+    if (end == tag.npos) return {};
+    const auto value = tag.substr(at + name.size(), end - at - name.size());
+    return std::filesystem::path(std::u8string(value.begin(), value.end())).wstring();
+}
 inline std::wstring display_name(const std::wstring& executable) {
     const auto path = known_path(executable);
+    // Windows does not let other programs read these, so their own name is not available.
+    if (!path.empty())
+        if (const auto name = xbox_config(path.parent_path(), "ShellVisuals", "DefaultDisplayName"); !name.empty() && !lower(name).starts_with(L"ms-resource:") && name.find(L'&') == name.npos) return name;
     if (!path.empty())
         for (const auto* field : {L"ProductName", L"FileDescription"})
             // Engines often leave a placeholder here.

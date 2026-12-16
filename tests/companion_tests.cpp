@@ -301,8 +301,61 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         write(folder / "Content" / "MicrosoftGame.Config", "<Game><ExecutableList><Executable Name=\"Real.exe\" Id=\"Game\"/></ExecutableList></Game>");
         require(real_program(folder / "Game.exe") == shipping && real_program(shipping).empty(), "Unreal Engine's launcher names the game");
         require(real_program(folder / "Content" / "gamelaunchhelper.exe") == folder / "Content" / "Real.exe" && real_program(folder / "Content" / "Real.exe").empty(), "So does the Xbox app's");
-        const auto problems = find_problems({L"game.exe", folder / "Game.exe", {}, false, false, false}, {{bin / "xr_apilayer_cheeky_foveated_dlss.json", L"", true, true}});
-        require(problems.size() == 1 && problems[0].fix == Fix::use_program && problems[0].files.front() == shipping, "A launcher is explained");
+        fs::create_directories(folder / "Named");
+        write(folder / "Named" / "MicrosoftGame.Config", "<Game>\n<ShellVisuals StoreLogo=\"a.png\" DefaultDisplayName=\"A Game 2024\"/></Game>");
+        require(xbox_config(folder / "Named", "ShellVisuals", "DefaultDisplayName") == L"A Game 2024" && xbox_config(folder / "Named", "ShellVisuals", "Logo").empty() &&
+            xbox_config(folder / "Named", "Executable", "Name").empty() && xbox_config(folder, "ShellVisuals", "StoreLogo").empty(), "What an Xbox game says about itself");
+
+        // Done by the app itself: the game takes the launcher's settings and its place in the list.
+        const auto before = environment(L"LOCALAPPDATA");
+        SetEnvironmentVariableW(L"LOCALAPPDATA", (root / "launcher_data").c_str());
+        const struct Restore {
+            const std::wstring& before;
+            ~Restore() {
+                SetEnvironmentVariableW(L"LOCALAPPDATA", before.c_str());
+                for (const auto* name : {L"cheekytestlauncher.exe", L"cheekytest-win64-shipping.exe"}) {
+                    for (const auto* key : {games_key, paths_key, launchers_key}) RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name);
+                    RegDeleteTreeW(HKEY_CURRENT_USER, dlss_subkey(name).c_str());
+                }
+            }
+        } restore{before};
+        const auto own = folder / "own", starter = own / "CheekyTestLauncher.exe", real = own / "Game" / "Binaries" / "Win64" / "CheekyTest-Win64-Shipping.exe";
+        const std::wstring from = L"cheekytestlauncher.exe", to = L"cheekytest-win64-shipping.exe";
+        fs::create_directories(real.parent_path());
+        write(starter, ""); write(real, "");
+        const auto set_up = [&] {
+            fs::create_directories(config_directory(starter));
+            write(settings_file(from), "[CheekyFoveatedDLSS]\r\nWidth=0.7\r\n");
+            remember_path(starter);
+            require(set_opted_in(from, true), "The launcher is on");
+            set_dlss_flag(from, L"ShowAll", true);
+        };
+        const auto names = [] { std::set<std::wstring> all; for (const auto& entry : list_games({})) all.insert(entry.executable); return all; };
+        set_up();
+        const auto find = [&](const std::wstring& name) { for (const auto& entry : list_games({})) if (entry.executable == name) return entry; return Game{}; };
+        auto entry = find(from);
+        require(replacement(entry) == real, "The app finds the launcher");
+        entry.pid = 1;
+        require(replacement(entry).empty() && replacement(Game{}).empty(), "Not one that runs Cheeky now, or has no path");
+        entry.pid = 0;
+        write(config_directory(starter) / "CheekyFoveatedDLSS-OpenXR.log", "");
+        require(replacement(entry).empty(), "Nor one that Cheeky ran in");
+        fs::remove(config_directory(starter) / "CheekyFoveatedDLSS-OpenXR.log");
+        write(config_directory(starter) / "icon.png", "");
+        require(names().contains(from) && launcher_of(real).empty() && launch_command(real).target == real.wstring(), "Before: only the launcher is listed");
+        require(replace_launcher(starter, real).empty(), "The launcher is replaced");
+        require(!names().contains(from) && names().contains(to) && opted_in(to) && !opted_in(from), "One entry, which is on");
+        require(read(settings_file(to)).find("Width=0.7") != std::string::npos && !fs::exists(config_directory(starter)), "The settings moved");
+        require(replacement(find(to)).empty(), "The game itself stays");
+        require(dlss_flag(to, L"ShowAll") && !dlss_flag(from, L"ShowAll") && known_path(to) == real && known_path(from).empty(), "So did the rest");
+        require(launcher_of(real) == starter && launch_command(real).target == starter.wstring() && launch_command(real).directory == own.wstring(), "Launch still uses the launcher");
+        set_up();
+        write(settings_file(from), "other");
+        require(set_opted_in(from, false) && set_opted_in(to, false) && replace_launcher(starter, real).empty() && !opted_in(to), "A launcher that is off turns nothing on");
+        require(read(settings_file(to)).find("Width=0.7") != std::string::npos && read(fs::path(settings_file(from).wstring() + L".bak")) == "other" && !names().contains(from), "The program's own settings stay, the launcher's are kept aside");
+        fs::remove(starter);
+        require(launcher_of(real).empty() && launch_command(real).target == real.wstring(), "Without its launcher, the program starts directly");
+        require(launch_command(folder / "Content" / "Real.exe").target == (folder / "Content" / "gamelaunchhelper.exe").wstring(), "An Xbox game always starts through its helper");
     }
     {
         const auto before = environment(L"LOCALAPPDATA"), profile = environment(L"USERPROFILE");

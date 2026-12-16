@@ -140,6 +140,26 @@ inline std::shared_ptr<const Picture> picture_from(IWICImagingFactory* factory, 
     if (FAILED(converted->CopyPixels(nullptr, width * 4, width * width * 4, reinterpret_cast<BYTE*>(picture->pixels.data())))) return {};
     return picture;
 }
+// A logo drawn for a colored tile: on that color, without its empty border.
+inline std::shared_ptr<const Picture> on_tile(const Picture& logo, std::uint32_t color) {
+    const int size = static_cast<int>(logo.size);
+    const auto at = [&](int x, int y) { return x >= 0 && y >= 0 && x < size && y < size ? logo.pixels[static_cast<std::size_t>(y) * size + x] : 0U; };
+    int left = size, top = size, right = -1, bottom = -1;
+    for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x)
+        if (at(x, y) >> 24 > 32) { left = std::min(left, x); right = std::max(right, x); top = std::min(top, y); bottom = std::max(bottom, y); }
+    if (right < 0) return {};
+    const int used = std::max(right - left, bottom - top) + 1, side = used + used / 8, from_x = (left + right + 1 - side) / 2, from_y = (top + bottom + 1 - side) / 2;
+    auto tile = std::make_shared<Picture>();
+    tile->size = static_cast<decltype(tile->size)>(side);
+    tile->pixels.resize(static_cast<std::size_t>(side) * side);
+    for (int y = 0; y < side; ++y) for (int x = 0; x < side; ++x) {
+        const std::uint32_t pixel = at(from_x + x, from_y + y), rest = 255 - (pixel >> 24); // Premultiplied.
+        std::uint32_t out = 0xff000000U;
+        for (const int shift : {0, 8, 16}) out |= std::min(255U, (pixel >> shift & 255U) + (color >> shift & 255U) * rest / 255U) << shift;
+        tile->pixels[static_cast<std::size_t>(y) * side + x] = out;
+    }
+    return tile;
+}
 // Kept as icon.png in the game's settings folder, so it stays when the game's drive is away.
 inline std::shared_ptr<const Picture> game_icon(const std::filesystem::path& executable) {
     namespace fs = std::filesystem;
@@ -157,6 +177,17 @@ inline std::shared_ptr<const Picture> game_icon(const std::filesystem::path& exe
     }
     const int size = missing ? 0 : icon_size(executable);
     HICON icon{};
+    if (!size) // Xbox app games cannot be read, but have their logo beside them.
+        for (const auto* name : {"Square150x150Logo", "Square44x44Logo"}) {
+            ComPtr<IWICBitmapDecoder> decoder;
+            ComPtr<IWICBitmapFrameDecode> frame;
+            const auto logo = xbox_config(executable.parent_path(), "ShellVisuals", name);
+            if (!logo.empty() && SUCCEEDED(factory->CreateDecoderFromFilename((executable.parent_path() / logo).c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) && SUCCEEDED(decoder->GetFrame(0, &frame)))
+                if (const auto picture = picture_from(factory.Get(), frame.Get())) {
+                    const auto color = xbox_config(executable.parent_path(), "ShellVisuals", "BackgroundColor");
+                    return on_tile(*picture, color.size() == 7 && color[0] == L'#' ? std::wcstoul(color.c_str() + 1, nullptr, 16) : 0);
+                }
+        }
     if (!size || PrivateExtractIconsW(executable.c_str(), 0, size, size, &icon, nullptr, 1, 0) != 1 || !icon) return {};
     ComPtr<IWICBitmap> bitmap;
     factory->CreateBitmapFromHICON(icon, &bitmap);

@@ -1,7 +1,7 @@
 #pragma once
 // The companion's Diagnostics page without its window: what is wrong with a game's
 // setup, and the support ZIP, which also works while the game is closed.
-#include "inspect.hpp"
+#include "launch.hpp"
 #include "snapshot.hpp"
 #include "../shared/version.h"
 #include "../src/support_zip.hpp"
@@ -101,36 +101,6 @@ inline std::wstring move_to_backup(const std::vector<std::filesystem::path>& fil
     return {};
 }
 
-// ---- Launchers ----
-// The program that becomes the game, when the listed one only starts it: the
-// small program Unreal Engine puts in the game's folder, or the Xbox app's helper.
-inline std::filesystem::path real_program(const std::filesystem::path& executable) {
-    std::error_code error;
-    const auto folder = executable.parent_path();
-    const auto name = lower(executable.filename().wstring());
-    if (name == L"gamelaunchhelper.exe") {
-        const auto text = file_tail(folder / L"MicrosoftGame.Config", 1U << 20);
-        auto at = text.find("<Executable ");
-        if (at != text.npos) at = text.find("Name=\"", at);
-        const auto end = at == text.npos ? at : text.find('"', at + 6);
-        if (end == text.npos) return {};
-        const auto program = folder / std::filesystem::path(reinterpret_cast<const char8_t*>(text.substr(at + 6, end - at - 6).c_str()));
-        return lower(program.filename().wstring()) != name && std::filesystem::is_regular_file(program, error) ? program : std::filesystem::path{};
-    }
-    if (name.ends_with(L"-shipping.exe")) return {};
-    std::filesystem::path found;
-    for (std::filesystem::directory_iterator entry(folder, error), end; !error && entry != end; entry.increment(error))
-        for (const auto* platform : {L"Win64", L"WinGDK"}) {
-            std::error_code ignored;
-            for (std::filesystem::directory_iterator file(entry->path() / L"Binaries" / platform, ignored), last; !ignored && file != last; file.increment(ignored)) {
-                if (!lower(file->path().filename().wstring()).ends_with(L"-shipping.exe")) continue;
-                if (!found.empty() && found != file->path()) return {}; // More than one: do not guess.
-                found = file->path();
-            }
-        }
-    return found;
-}
-
 // ---- OpenXR layers ----
 struct Layer {
     std::filesystem::path manifest;
@@ -172,11 +142,11 @@ inline std::filesystem::path uevr_folder(const std::wstring& executable) {
 }
 
 // ---- Problems ----
-enum class Fix { none, turn_on, use_program, move_files, locate_nr, use_uevr };
+enum class Fix { none, turn_on, move_files, locate_nr, use_uevr };
 struct Problem {
     std::wstring title, text;
     Fix fix{};
-    std::vector<std::filesystem::path> files; // For use_program, move_files and use_uevr.
+    std::vector<std::filesystem::path> files; // For move_files and use_uevr.
     bool harmless{};                          // Good to know, nothing to repair.
 };
 struct SetupCheck {
@@ -208,10 +178,8 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
         problem.text = L"Cheeky works without it in UEVR. Eye tracking, eye alignment and the performance overlay in OpenXR need it. To add it, run CheekyOpenXRSetup.exe.";
     }
     const bool missing = !game.path.empty() && !std::filesystem::is_regular_file(game.path, error);
-    const auto real = game.path.empty() || missing ? std::filesystem::path{} : real_program(game.path);
     if (missing) problems.push_back({L"The game's program is gone", L"It was moved or uninstalled: " + game.path.wstring()});
-    else if (!real.empty()) problems.push_back({L"This is only the game's launcher", L"Cheeky has to be on for " + real.filename().wstring() + L", which the launcher starts.", Fix::use_program, {real}});
-    if (!game.enabled && real.empty()) problems.push_back({L"Cheeky is off for this game", L"Turn it on, then start the game again.", Fix::turn_on});
+    if (!game.enabled) problems.push_back({L"Cheeky is off for this game", L"Turn it on, then start the game again.", Fix::turn_on});
     // Only one can have the game, and the layer is there first.
     if (const auto profile = uevr ? game.uevr : uevr_folder(game.executable); opted_in(game.executable) && uevr_enabled(profile))
         problems.push_back({L"Cheeky is on in two ways", L"Both this app and UEVR's menu would start Cheeky in this game, and only one of them can. If you play it with UEVR, let UEVR do it.", Fix::use_uevr, {profile}});
