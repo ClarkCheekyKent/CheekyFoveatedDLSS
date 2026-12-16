@@ -4,6 +4,7 @@
 #include "resources.h"
 #include "ui/canvas.hpp"
 #include "worker.hpp"
+#include "launch.hpp"
 #include "../shared/version.h"
 #include <cmath>
 #include <commdlg.h>
@@ -132,6 +133,11 @@ void add_game() {
     const auto path = choose_file(L"Choose the game's program", L"Programs (*.exe)\0*.exe\0");
     if (path.empty()) return;
     const auto name = lower(path.filename().wstring());
+    if (const auto other = other_cheeky(path); !other.empty()) {
+        MessageBoxW(app.window, (L"This game already loads Cheeky another way:\n" + other.wstring() +
+            L"\n\nRemove that installation first, or keep using its F8 menu instead of this app.").c_str(), L"Cheeky Companion", MB_ICONINFORMATION);
+        return;
+    }
     if (!set_opted_in(name, true)) { fail("Could not add this program"); return; }
     remember_path(path);
     const auto listed = std::find_if(app.games.begin(), app.games.end(), [&](const Game& game) { return game.executable == name; });

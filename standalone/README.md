@@ -94,6 +94,7 @@ user. `cheeky-ctl.exe`, built to `bin\Release`, is the command-line example:
 ```powershell
 cheeky-ctl list
 cheeky-ctl enable Game.exe
+cheeky-ctl launch "C:\Games\Game.exe"
 cheeky-ctl set Game.exe Width=0.5 FgEnabled=true
 cheeky-ctl snapshot Game.exe
 ```

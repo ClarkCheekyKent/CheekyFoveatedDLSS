@@ -1,7 +1,10 @@
 // Command-line access to games started by the OpenXR layer. Also the test
 // harness for the companion app, which uses the same code.
-#include "../../companion/client.hpp"
+#include "../../companion/launch.hpp"
 #include <cstdio>
+#include <objbase.h>
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "shell32.lib")
 
 using namespace cheeky::companion;
 namespace {
@@ -14,6 +17,7 @@ std::string utf8(const std::wstring& text) {
 int usage() {
     std::fputs("cheeky-ctl list                          running and enabled games\n"
         "cheeky-ctl enable|disable <Game.exe>     start Cheeky in this OpenXR game (next launch)\n"
+        "cheeky-ctl launch <Game.exe|path>        start a game, through Steam if it installed it\n"
         "cheeky-ctl get <Game.exe>                show its settings\n"
         "cheeky-ctl set <Game.exe> Name=value...  live while it runs, otherwise for the next launch\n"
         "cheeky-ctl snapshot <Game.exe|pid>       status JSON of a running game\n"
@@ -49,6 +53,14 @@ int wmain(int argc, wchar_t** argv) {
             return finish(ok, ok ? "Takes effect when the game next starts" : "Could not change it; give the executable name, such as Game.exe");
         }
         std::string message;
+        if (verb == L"launch" && argc == 3) {
+            const std::filesystem::path path(target);
+            if (path.has_parent_path()) remember_path(std::filesystem::absolute(path));
+            const auto com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE); // For steam: links.
+            const auto problem = launch(path.filename().wstring());
+            if (SUCCEEDED(com)) CoUninitialize();
+            return finish(problem.empty(), problem.empty() ? "Starting" : utf8(problem));
+        }
         if ((verb == L"get" || verb == L"set") && !valid_executable_name(target)) return usage(); // Settings belong to a name, not a pid.
         if (verb == L"get" && argc == 3) {
             Settings settings;

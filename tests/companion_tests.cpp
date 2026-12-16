@@ -1,7 +1,7 @@
 // The companion app without its window: its setting tables, the status it
 // reads, and the DLSS 5 file copy. The live connection is covered by the
 // layer-dx11 and layer-dx12 modes.
-#include "../companion/games.hpp"
+#include "../companion/launch.hpp"
 #include "../companion/snapshot.hpp"
 #include <cmath>
 #include <cstdio>
@@ -78,5 +78,19 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         require(in_use && install_nr(library, target) != ERROR_SUCCESS && !fs::exists(target / "nvngx_dlssnr.dll.new"), "A file in use is left alone");
     }
     require(read(installed) == read(library), "A failed copy keeps the installed file");
-    std::puts("PASS: companion setting tables, status, DLSS 5 file copy");
+
+    const auto steam_library = root / "steam_library" / "SteamApps", game = steam_library / "common" / "Some Rally" / "Game" / "Binaries";
+    fs::create_directories(game);
+    write(game / "Rally.exe", "");
+    write(steam_library / "appmanifest_1.acf", "\"AppState\"\n{\n\"appid\" \"1\"\n\"name\" \"installdir\"\n\"installdir\" \"Other\"\n}");
+    require(!steam_app(game / "Rally.exe") && launch_command(game / "Rally.exe").target == (game / "Rally.exe").wstring() &&
+        launch_command(game / "Rally.exe").directory == game.wstring(), "A game Steam did not install starts directly in its folder");
+    write(steam_library / "appmanifest_4242.acf", "\"AppState\"\n{\n\"appid\"\t\t\"4242\"\n\"UserConfig\" { \"language\" \"x\" }\n\"installdir\"\t\"some rally\"\n}");
+    require(steam_app(game / "Rally.exe") == 4242U && launch_command(game / "Rally.exe").target == L"steam://rungameid/4242", "A Steam game starts through Steam");
+    require(!steam_app(steam_library / "common" / "Rally.exe") && !steam_app(L"C:\\Rally.exe") && !steam_app(L"Rally.exe"), "Other folders are not Steam games");
+    require(!launch_command({}).problem.empty() && !launch_command(game / "Gone.exe").problem.empty(), "A missing game is explained");
+    require(other_cheeky(game / "Rally.exe").empty(), "No other Cheeky beside the game");
+    write(game / "CheekyFoveatedDLSS.asi", "");
+    require(other_cheeky(game / "Rally.exe") == game / "CheekyFoveatedDLSS.asi", "Another Cheeky beside the game is found");
+    std::puts("PASS: companion setting tables, status, DLSS 5 file copy, game launch");
 }

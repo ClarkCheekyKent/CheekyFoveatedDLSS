@@ -283,7 +283,7 @@ add_executable(CheekyCtl tools/cheeky-ctl/main.cpp uevr/settings_io.cpp src/sett
 target_compile_features(CheekyCtl PRIVATE cxx_std_20)
 target_compile_definitions(CheekyCtl PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_include_directories(CheekyCtl PRIVATE src shared uevr)
-target_link_libraries(CheekyCtl PRIVATE advapi32)
+target_link_libraries(CheekyCtl PRIVATE advapi32 crypt32 ole32 shell32 version wintrust)
 set_target_properties(CheekyCtl PROPERTIES OUTPUT_NAME cheeky-ctl CXX_EXTENSIONS OFF
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
