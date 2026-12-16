@@ -70,6 +70,7 @@ struct App : View {
     void go(Page, const wchar_t* heading = L"") override;
     bool nr_found() const override { return !nr_path.empty(); }
     void locate_nr() override;
+    void set_details(bool on) override;
 } app;
 
 // ---- Actions ----
@@ -81,9 +82,20 @@ void fail(const char* message) { app.message = message; app.failed = true; app.r
 void check_setup();
 void App::go(Page page, const wchar_t* heading) {
     app.open_page = page; app.scroll = 0; app.popup = {}; app.jump = heading;
-    app.worker->watch(page == Page::diagnostics); // The numbers cost the game a little, so only while they show.
+    app.worker->watch(app.wants_numbers());
     check_setup();
     app.redraw();
+}
+constexpr wchar_t app_key[] = L"Software\\CheekyFoveatedDLSS\\Companion";
+void App::set_details(bool on) {
+    const DWORD value = on;
+    RegSetKeyValueW(HKEY_CURRENT_USER, app_key, L"DetailedStats", REG_DWORD, &value, sizeof(value));
+    show_details = on;
+    redraw();
+}
+void load_details() {
+    DWORD value{}, bytes = sizeof(value);
+    app.show_details = RegGetValueW(HKEY_CURRENT_USER, app_key, L"DetailedStats", RRF_RT_REG_DWORD, nullptr, &value, &bytes) == ERROR_SUCCESS && value;
 }
 void refresh_shown() {
     const auto found = app.details.find(app.selected);
@@ -517,11 +529,13 @@ float draw_diagnostics(const Game& game, float x, float y, float width) {
     app.tint = page.color;
     left = app.draw_rows(page.rows(), nullptr, page.color, x, left, left_w);
     app.jump.clear();
+    if (!side_by_side) left = app.draw_details(x, app.draw_details_switch(x, left, width), width);
     const float right_x = side_by_side ? x + left_w + 24 : x;
     float right = draw_problems(right_x, side_by_side ? y : left + 8, right_w);
     right = draw_help(game, right_x, right, right_w);
     right = app.draw_restore(right_x, right, right_w);
-    return std::max(left, right) - 18;
+    if (!side_by_side) return right - 18;
+    return app.draw_details(x, std::max(left, app.draw_details_switch(right_x, right, right_w)), width) - 18;
 }
 float draw_overview(const Game& game, float x, float y, float width) {
     const bool side_by_side = width >= 720;
@@ -784,6 +798,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     const COLORREF caption = RGB(t::rail >> 16, (t::rail >> 8) & 255, t::rail & 255);
     DwmSetWindowAttribute(app.window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
     DwmSetWindowAttribute(app.window, DWMWA_CAPTION_COLOR, &caption, sizeof(caption)); // Windows 11; ignored before.
+    load_details();
     app.inspector = std::make_unique<Inspector>(app.window, finding_message);
     app.worker = std::make_unique<Worker>(app.window, worker_message);
     ShowWindow(app.window, show);

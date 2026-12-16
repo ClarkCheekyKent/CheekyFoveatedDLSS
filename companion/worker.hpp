@@ -120,7 +120,7 @@ private:
             if (game.executable != next.executable) continue;
             std::string text;
             if (game.pid && send_request(game.pid, watching ? "watch" : "snapshot", text)) {
-                next.status = read_status(text);
+                next.status = read_status(text, watching);
                 next.values = next.status.settings;
                 return;
             }

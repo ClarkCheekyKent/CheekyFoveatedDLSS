@@ -24,7 +24,6 @@ namespace fact {
 inline constexpr char live[] = "@live", // The game answers.
     sr[] = "@sr", rr[] = "@rr", // The presets that apply; both if the game has not shown which it uses.
     dx11[] = "@dx11", hdr[] = "@hdr", // Seen now or the last time. Absent: no, or not known.
-    no_dlss[] = "@no_dlss",
     quad[] = "@quad", // The running game draws separate center views.
     quad_fg[] = "@quad_fg", // As above, and Frame Gen works on each of them.
     full_crop[] = "@full_crop"; // Automatic eye calibration has arrived at the full search.
@@ -193,10 +192,9 @@ inline bool fixed_aligned(V v) { return fixed(v) && is_on(v, "AutoStereoAlignmen
 inline bool fixed_manual(V v) { return fixed(v) && !is_on(v, "AutoStereoAlignment"); }
 inline bool quad_by_hand(V v) { return quad(v) && is_on(v, "ManualQuadViewAssignment"); }
 inline bool quad_automatic(V v) { return quad(v) && !is_on(v, "ManualQuadViewAssignment"); }
-inline bool eyes_by_hand(V v) { return is_on(v, "ManualStereoMapping"); }
-inline bool eyes_measured(V v) { return !eyes_by_hand(v); }
+inline bool eyes_by_hand(V v) { return !quad(v) && is_on(v, "ManualStereoMapping"); }
+inline bool eyes_measured(V v) { return !quad(v) && !is_on(v, "ManualStereoMapping"); }
 inline bool calibration_state(V v) { return is_on(v, fact::live) && eyes_measured(v); }
-inline bool calibration_unused(V v) { return is_on(v, fact::no_dlss) && !quad(v); }
 inline bool full_crop(V v) {
     return eyes_measured(v) && (value_of(v, "EyeCalibrationMethod") == 3 || (value_of(v, "EyeCalibrationMethod") == 0 && is_on(v, fact::full_crop)));
 }
@@ -394,16 +392,16 @@ inline const std::vector<Row>& headset() {
         toggle("PreviewGazeFallback", L"Show the place without a signal", L"Until the game closes.", shown::gaze),
         slider("GazeQuantizationPixels", L"Steps the area moves in", 1, 64, 1, Unit::pixels, L"", shown::gaze),
         toggle("IndependentOpenXRGaze", L"Separate eye-tracking input", L"Only for games without OpenXR input. Restart the game after changing it."),
+        // Tells which eye the game's DLSS is working on. Quad views have their own section.
         heading(L"Eye calibration"),
-        when(shown::calibration_unused, note(L"No effect in this game. Cheeky uses this to tell which eye the game's DLSS is working on, and this game has no DLSS.")),
-        when(shown::quad, note(L"No effect while the game draws four views. Use Quad views above.")),
-        part(choice("EyeCalibrationMethod", L"Find each eye's image", choices::calibration, L"Change it only if the focus area sits wrong in one eye."), read_calibration, write_calibration),
-        toggle("ManualStereoRightFirst", L"The right eye comes first", L"Assumes one whole image per eye. Check both with the red border.", shown::eyes_by_hand),
-        toggle("EyeCalibrationContinuous", L"Keep checking", L"Off: checks again only when the game's images change.", shown::full_crop),
-        info("EyeCalibrationLearnedMethod", L"Learned for this game", choices::learned, shown::eyes_measured),
-        info("@calibration", L"Now", {}, shown::calibration_state),
-        button("calibration_recalibrate", L"Calibrate again", L"Recalibrate now", L"", shown::eyes_measured),
-        button("calibration_forget", L"Start over", L"Reset learned", L"Forgets what worked the last time.", shown::eyes_measured),
+        needs_game(part(choice("EyeCalibrationMethod", L"Find each eye's image", choices::calibration, L"Change it only if the focus area sits wrong in one eye.", shown::not_quad),
+            read_calibration, write_calibration)),
+        needs_game(toggle("ManualStereoRightFirst", L"The right eye comes first", L"Assumes one whole image per eye. Check both with the red border.", shown::eyes_by_hand)),
+        needs_game(toggle("EyeCalibrationContinuous", L"Keep checking", L"Off: checks again only when the game's images change.", shown::full_crop)),
+        needs_game(info("EyeCalibrationLearnedMethod", L"Learned for this game", choices::learned, shown::eyes_measured)),
+        needs_game(info("@calibration", L"Now", {}, shown::calibration_state)),
+        needs_game(button("calibration_recalibrate", L"Calibrate again", L"Recalibrate now", L"", shown::eyes_measured)),
+        needs_game(button("calibration_forget", L"Start over", L"Reset learned", L"Forgets what worked the last time.", shown::eyes_measured)),
     };
     return rows;
 }
@@ -411,9 +409,9 @@ inline const std::vector<Row>& diagnostics() {
     using namespace parts;
     static const std::vector<Row> rows{
         heading(L"Performance overlay"),
-        choice("PerformanceOverlay", L"Show in the headset", choices::overlay, L"For OpenXR games in DX11 or DX12."),
+        choice("PerformanceOverlay", L"Show in the headset", choices::overlay, L"Moves with your head. For OpenXR games in DX11 or DX12."),
         slider("PerformanceOverlaySize", L"Size", performance_overlay_min_size, performance_overlay_max_size, 1, Unit::degrees, L"", shown::overlay),
-        slider("PerformanceOverlayHeight", L"Height", -performance_overlay_max_height, performance_overlay_max_height, 1, Unit::degrees, L"Negative is lower. 0 is straight ahead.", shown::overlay),
+        slider("PerformanceOverlayHeight", L"Height", -performance_overlay_max_height, performance_overlay_max_height, 1, Unit::degrees, L"Negative is lower. 0 is the middle of your view.", shown::overlay),
         slider("PerformanceOverlaySide", L"Side", -performance_overlay_max_side, performance_overlay_max_side, 1, Unit::degrees, L"Negative is left.", shown::overlay),
     };
     return rows;

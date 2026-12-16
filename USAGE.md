@@ -87,7 +87,7 @@ A frame counts as late when it takes 1.3 times the time the headset gives it.
 The dashed line in the graph is that time.
 
 Turn it on under **Diagnostics** in the Companion app or the F8 menu. It is off by default, and works in OpenXR games in DX11 and DX12.
-Straight ahead is where the headset was last recentered.
+The card moves with your head. **Size**, **Height** and **Side** set how large it is and where in your view it sits.
 
 ## Companion app
 
@@ -97,9 +97,14 @@ with Cheeky's UEVR plugin. They can be changed while the game runs or before it 
 - A page shows only what has an effect in the game. Upscaling presets follow what
   the game last used: DLSS Super Resolution or Ray Reconstruction. Quad-view
   settings appear once the running game draws four views.
+- While the game runs, the card beside the settings shows the resolutions and GPU
+  times of upscaling, Frame Gen or DLSS 5.
+- Eye calibration appears on the **Headset** page only in games that use DLSS, and
+  not while the game draws four views.
 - **Reset this page** puts one page back to its defaults. It asks for a second press.
 - **Diagnostics** shows the performance overlay's numbers on the desktop while the
-  game runs, with the overlay itself on or off. **Problems found** checks the
+  game runs, with the overlay itself on or off. **Show detailed stats** adds every
+  resolution, GPU time and counter Cheeky has. **Problems found** checks the
   selected game: an older Cheeky in its folder, a missing DLSS 5 file and the OpenXR
   layer. **Move to backup** only moves files to a new folder beside the game.
 - **Create support ZIP** also works while the game is closed. It collects Cheeky's
@@ -129,8 +134,9 @@ same pages and settings as the Companion app, so either can be used.
 
 - Drag the empty part of its top bar to move it, and a lower corner or an edge to resize it.
 - **Overview > This menu** changes the menu key, turns VR controllers and hands on
-  or off as pointers, and sets the size of the text and controls.
-- **Diagnostics** shows the live numbers, resets all settings and creates a support ZIP.
+  or off as pointers, and sets the size of the menu from 50% to 200%.
+- **Diagnostics** shows the live numbers and, with **Show detailed stats**, all the others.
+  It also resets all settings. **Create support ZIP** opens the ZIP's folder when it is ready.
 
 In UEVR games this menu is off by default. Turn on **F8 menu on the desktop and in
 the headset (new)** in UEVR's menu under **LuaLoader > Cheeky Foveated DLSS**. The

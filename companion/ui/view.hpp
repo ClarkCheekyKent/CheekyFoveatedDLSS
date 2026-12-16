@@ -85,6 +85,7 @@ struct View {
     Status status;
     Values values, shown; // As saved, and as Cheeky applies them in this game.
     bool game_dlss{true}; // Offer what needs the game's own DLSS.
+    bool show_details{};  // All measurements on Diagnostics.
     std::string message;
     bool failed{};
     std::deque<std::pair<float, float>> rates; // Game and headset FPS, one a second.
@@ -111,6 +112,7 @@ struct View {
     virtual void go(Page, const wchar_t* heading = L"") = 0;
     virtual bool nr_found() const { return true; }
     virtual void locate_nr() {}
+    virtual void set_details(bool on) = 0; // Keeps the choice for the next time.
 
     void update_shown(const GameFacts& facts) {
         game_dlss = !facts.no_dlss || facts.show_all;
@@ -121,7 +123,6 @@ struct View {
         shown[fact::rr] = rr == Seen::yes || (rr == Seen::unknown && facts.ray_reconstruction_file);
         shown[fact::dx11] = facts.dx11 == Seen::yes;
         shown[fact::hdr] = facts.hdr == Seen::yes;
-        shown[fact::no_dlss] = facts.no_dlss;
         shown[fact::quad] = status.quad;
         shown[fact::quad_fg] = status.quad_fg;
         shown[fact::full_crop] = status.full_crop;
@@ -261,27 +262,48 @@ struct View {
         for (const auto& row : page.rows()) if (row.with_view && is_shown(row, this->shown, this->game_dlss)) return &row;
         return nullptr;
     }
+    // Pages whose numbers come from the running game. They cost it a little, so only while they show.
+    bool wants_numbers() const { return this->open_page != Page::overview && this->open_page != Page::headset; }
+    const std::vector<Stat>& page_stats(Page page) const {
+        static const std::vector<Stat> none;
+        return !this->status.reachable ? none : page == Page::upscaling ? this->status.upscaling_stats : page == Page::frame_gen ? this->status.frame_gen_stats
+            : page == Page::dlss5 ? this->status.dlss5_stats : none;
+    }
     // Returns whether `toggle` fits into `room` under the picture; if not, it is
-    // left out and stays with the other rows.
+    // left out and stays with the other rows. The picture makes way first.
     bool draw_preview(Page page, float x, float y, float width, float room, const Row* toggle) {
         const auto f = focus_area(page);
         const auto color = info(page).color;
         const bool whole = f.w >= .995F && f.h >= .995F;
         const std::wstring note = is_on(this->shown, page == Page::frame_gen ? fact::quad_fg : fact::quad) ? L"This game draws its focus area as a view of its own, and Cheeky works on all of it." : whole ? L"The whole image is treated the same." : f.follows ? L"Moves with your eyes. Shown looking straight ahead." : L"Stays in this place in both eyes.";
-        const float eye = width - 40, eye_h = eye * .96F, note_h = canvas.measure_height(note, t::detail, eye), help_w = eye - t::switch_width - 16;
-        const float toggle_h = toggle ? canvas.measure_height(toggle->help, t::detail, help_w) + 46 : 0;
-        float height = 144 + eye_h + note_h;
-        if (height + toggle_h > room) toggle = nullptr;
-        if (toggle) height += toggle_h;
+        constexpr float line = 21, smallest = 130;
+        const auto& stats = page_stats(page);
+        const float eye = width - 40, note_h = canvas.measure_height(note, t::detail, eye), help_w = eye - t::switch_width - 16, around = 144 + note_h;
+        float toggle_h = toggle ? canvas.measure_height(toggle->help, t::detail, help_w) + 46 : 0, stats_h = stats.empty() ? 0 : 46 + line * stats.size();
+        if (around + smallest + stats_h + toggle_h > room) { toggle = nullptr; toggle_h = 0; }
+        if (around + smallest + stats_h > room) stats_h = 0;
+        const float eye_h = std::clamp(room - around - stats_h - toggle_h, smallest, eye * .96F), height = around + eye_h + stats_h + toggle_h;
         panel({x, y, width, height});
         mark(page, x + 27, y + 28, 11, color, t::surface);
         canvas.text(L"One eye's view", t::section, {x + 42, y + 18, eye, 20}, t::text);
-        draw_eye({x + 20, y + 52, eye, eye_h}, f, color);
+        draw_eye({x + 20 + (eye - eye_h / .96F) / 2, y + 52, eye_h / .96F, eye_h}, f, color);
         const float at = y + 52 + eye_h + 12;
         const auto share = percent(f.w * f.h);
         const float number = canvas.text(share, t::number, {x + 20, at, eye, 40}, color);
         canvas.text(L"of the image is in the focus area", t::detail, {x + 30 + number, at + 4, eye - number - 10, 36}, t::muted, Align::leading, true);
         canvas.text(note, t::detail, {x + 20, at + 50, eye, note_h + 4}, t::muted, Align::leading, true);
+        if (stats_h > 0) {
+            float top = at + 62 + note_h;
+            canvas.line(x + 20, top, x + width - 20, top, t::line, 1);
+            canvas.text(L"Right now", t::strong, {x + 20, top + 10, eye, 22}, t::text);
+            top += 34;
+            for (const auto& stat : stats) {
+                const bool part = stat.label.starts_with(' ');
+                canvas.text(wide(part ? std::string_view(stat.label).substr(2) : stat.label), t::detail, {x + (part ? 32 : 20), top, eye, line}, t::muted);
+                canvas.text(wide(stat.value), t::value, {x + 20, top, eye, line}, part ? t::text : color, Align::trailing);
+                top += line;
+            }
+        }
         if (!toggle) return false;
         const Rect row{x, y + height - toggle_h - 4, width, toggle_h};
         canvas.line(x + 20, row.y, row.right() - 20, row.y, t::line, 1);
@@ -771,6 +793,58 @@ struct View {
             if (const auto rest = pass.total - pass.focus - pass.periphery; rest >= .05) row(L"Flow, setup", format(L"%.1f", rest), t::text, true);
         }
         return y + height + 18;
+    }
+    float draw_details_switch(float x, float y, float width) {
+        const std::wstring text = L"Every resolution, GPU time and counter Cheeky has, further down this page.";
+        const float room = width - t::switch_width - 64, height = canvas.measure_height(text, t::detail, room) + 46;
+        panel({x, y, width, height});
+        canvas.text(L"Show detailed stats", t::strong, {x + 20, y + 10, room, 24}, t::text);
+        canvas.text(text, t::detail, {x + 20, y + 34, room, height - 34}, t::muted, Align::leading, true);
+        this->tint = info(Page::diagnostics).color;
+        switch_control("details", x + width - 20, y + height / 2, this->show_details, {x, y, width, height}, [this] { set_details(!this->show_details); });
+        return y + height + 18;
+    }
+    // Each group goes where there is more room.
+    float draw_details(float x, float y, float width) {
+        if (!this->show_details) return y;
+        if (this->status.details.empty()) {
+            panel({x, y, width, 50});
+            canvas.text(L"The stats show up here while the game runs.", t::detail, {x + 20, y + 14, width - 40, 22}, t::muted);
+            return y + 68;
+        }
+        const std::size_t columns = width >= 720 ? 2 : 1;
+        const float each = (width - 24 * (columns - 1)) / columns, room = each - 40;
+        float ends[]{y, y};
+        for (const auto& group : this->status.details) {
+            const std::size_t column = columns == 2 && ends[1] < ends[0] ? 1 : 0;
+            const float left = x + (each + 24) * column, label_w = room * .52F, value_w = room - label_w - 10;
+            float top = ends[column];
+            const auto note = wide(group.note);
+            const float note_h = note.empty() ? 0 : canvas.measure_height(note, t::detail, room) + 10;
+            struct Line { std::wstring label, value; float indent, height; };
+            std::vector<Line> lines;
+            float height = 22 + note_h;
+            for (const auto& stat : group.stats) {
+                const bool part = stat.label.starts_with(' ');
+                Line line{wide(part ? std::string_view(stat.label).substr(2) : stat.label), wide(stat.value), part ? 12.F : 0.F, 0};
+                line.height = std::max(canvas.measure_height(line.label, t::detail, label_w - line.indent), canvas.measure_height(line.value, t::detail, value_w)) + 5;
+                height += line.height;
+                lines.push_back(std::move(line));
+            }
+            ends[column] = top + 34 + height + 18;
+            if (ends[column] < viewport.y || top > viewport.bottom()) continue;
+            top = draw_title(wide(group.title).c_str(), left, top, each);
+            panel({left, top, each, height});
+            top += 12;
+            if (note_h > 0) canvas.text(note, t::detail, {left + 20, top, room, note_h}, t::muted, Align::leading, true);
+            top += note_h;
+            for (const auto& line : lines) {
+                canvas.text(line.label, t::detail, {left + 20 + line.indent, top, label_w - line.indent, line.height}, t::muted, Align::leading, true);
+                canvas.text(line.value, t::detail, {left + 20 + room - value_w, top, value_w, line.height}, t::text, Align::trailing, true);
+                top += line.height;
+            }
+        }
+        return std::max(ends[0], ends[1]);
     }
     // A page of settings, with the picture of one eye's view beside it where there is room.
     float preview_width(float column) const { return column >= 860 && this->open_page != Page::overview && this->open_page != Page::diagnostics ? 300.F : 0.F; }

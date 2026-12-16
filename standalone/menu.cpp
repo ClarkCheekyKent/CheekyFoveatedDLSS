@@ -53,7 +53,7 @@ std::wstring game_name(HWND window) {
     return cc::readable_name(std::filesystem::path(path).stem().wstring());
 }
 constexpr char window_name[] = "Cheeky menu###CheekyMenu";
-constexpr int text_scales[]{100, 125, 150, 200};
+constexpr int text_scales[]{50, 100, 125, 150, 200};
 }
 
 struct Menu::View : cc::ui::View {
@@ -79,6 +79,10 @@ struct Menu::View : cc::ui::View {
     void send(const std::string& command, const std::string& payload = {}) override { flush(); run(command, payload); }
     void go(Page page, const wchar_t* heading = L"") override { open_page = page; scroll = 0; popup = {}; jump = heading; next_snapshot = 0; }
     bool nr_found() const override { return true; } // The page itself says when it is missing.
+    void set_details(bool on) override {
+        WritePrivateProfileStringW(L"Overlay", L"DetailedStats", on ? L"1" : L"0", input->config_path.c_str());
+        show_details = on; next_snapshot = 0;
+    }
 
     void run(const std::string& action, const std::string& payload) {
         if (!runtime->command || !runtime->attachment) return;
@@ -107,11 +111,10 @@ struct Menu::View : cc::ui::View {
         if (attachment != runtime->attachment) { attachment = runtime->attachment; next_snapshot = 0; }
         if (now < next_snapshot || !edits.empty() || !dragging.empty()) return;
         next_snapshot = now + 250;
-        // The numbers cost the game a little, so only while they show.
-        const auto read = open_page == Page::diagnostics && runtime->watch ? runtime->watch : runtime->snapshot;
+        const auto read = wants_numbers() && runtime->watch ? runtime->watch : runtime->snapshot;
         snapshot.resize(128 * 1024);
         if (!read || !read(snapshot.data(), static_cast<std::uint32_t>(snapshot.size()))) { message = "Cheeky is not answering."; failed = true; return; }
-        status = cc::read_status(snapshot.data());
+        status = cc::read_status(snapshot.data(), show_details && open_page == Page::diagnostics);
         values = status.settings;
         message = status.message;
         loaded = true;
@@ -223,8 +226,8 @@ struct Menu::View : cc::ui::View {
             : L"The ZIP holds Cheeky's logs, this game's settings and pictures of both eyes. Look through it before you share it.";
         const float room = width - 40, text_h = canvas.measure_height(text, t::detail, room);
         struct Entry { const char* id; const wchar_t* label; bool primary, enabled; };
-        const Entry entries[]{{"report", status.report_busy ? L"Creating..." : L"Create support ZIP", true, !status.report_busy},
-            {"show_report", L"Show the ZIP", false, !status.report_zip.empty() && !status.report_busy}, {"report_issue", L"Report an issue...", false, !status.report_busy}};
+        const Entry entries[]{{"report_folder", status.report_busy ? L"Creating..." : L"Create support ZIP", true, !status.report_busy},
+            {"report_issue", L"Report an issue...", false, !status.report_busy}};
         float bx = x + 20, by = y + 28 + text_h;
         std::vector<Rect> places;
         for (const auto& entry : entries) {
@@ -266,13 +269,15 @@ struct Menu::View : cc::ui::View {
     float draw_diagnostics(float x, float y, float width) {
         const auto& page = info(Page::diagnostics);
         y = draw_header(page, x, y, width) + 4;
-        y = draw_dashboard(true, x, y, width);
+        const bool side_by_side = width >= 800;
+        const float right_w = side_by_side ? 300.F : width, left_w = side_by_side ? width - right_w - 24 : width;
+        float left = draw_dashboard(true, x, y, left_w);
         tint = page.color;
-        y = draw_rows(page.rows(), nullptr, page.color, x, y, width) + 8;
+        left = draw_rows(page.rows(), nullptr, page.color, x, left, left_w);
         jump.clear();
-        if (width < 720) return draw_restore(x, draw_help(x, y, width), width) - 18;
-        const float half = (width - 24) / 2;
-        return std::max(draw_help(x, y, half), draw_restore(x + half + 24, y, half)) - 18;
+        if (!side_by_side) return draw_restore(x, draw_help(x, draw_details(x, draw_details_switch(x, left, width), width), width), width) - 18;
+        const float right_x = x + left_w + 24, right = draw_details_switch(right_x, draw_restore(right_x, draw_help(right_x, y, right_w), right_w), right_w);
+        return draw_details(x, std::max(left, right), width) - 18;
     }
     void draw_topbar(float width) {
         const Rect bar{0, 0, width, t::topbar_height};
@@ -317,7 +322,7 @@ struct Menu::View : cc::ui::View {
     }
 
     // ---- Input ----
-    int text_scale() const { return std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Overlay", L"TextScalePercent", 100, input->config_path.c_str())), 100, 250); }
+    int text_scale() const { return std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Overlay", L"TextScalePercent", 100, input->config_path.c_str())), 50, 250); }
     void save_key(unsigned key) { key_error = save_menu_key(*input, key) ? L"" : L"This key cannot be used."; }
     void handle_input(ImVec2 origin, float scale) {
         const auto& io = ImGui::GetIO();
@@ -357,6 +362,7 @@ bool Menu::find(const char* id, float& x, float& y) const {
 
 void Menu::draw(const OverlayRuntime& runtime, InputState& input, const char* renderer, bool& open) {
     auto& v = *view_;
+    if (!v.input) v.show_details = GetPrivateProfileIntW(L"Overlay", L"DetailedStats", 0, input.config_path.c_str()) != 0;
     v.runtime = &runtime; v.input = &input; v.renderer = renderer; v.close = false;
     if (const auto key = consume_menu_key_rebind(input); key && key != VK_ESCAPE) v.save_key(key);
     const float scale = v.text_scale() / 100.F;

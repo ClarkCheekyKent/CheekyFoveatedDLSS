@@ -16,6 +16,10 @@ struct CheekyOpenXRMenuFrame {
     void* texture{};
 };
 
+// How large the desktop canvas is in the headset, 1.5 m away: the menu at 100%
+// then takes up about 48 degrees.
+inline constexpr float cheeky_menu_meters_per_pixel = 1.35F / 1010.F;
+
 using CheekyOpenXRMenuAcquire = bool(__cdecl*)(CheekyOpenXRMenuFrame*);
 // Additive non-blocking exports: 0 ready, 1 closed/no update, E_PENDING busy.
 using CheekyOpenXRMenuTryAcquire = std::int32_t(__cdecl*)(CheekyOpenXRMenuFrame*);

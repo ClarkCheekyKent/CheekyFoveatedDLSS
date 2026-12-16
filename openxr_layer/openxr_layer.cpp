@@ -642,6 +642,7 @@ struct SessionState {
     XrSpace gaze_space{XR_NULL_HANDLE};
     std::array<XrSpace, 2> menu_aim_spaces{};
     XrSpace calibration_local_space{XR_NULL_HANDLE};
+    XrSpace view_space{XR_NULL_HANDLE}; // Moves with the head.
     XrViewConfigurationType view_configuration{};
     XrSessionState state{XR_SESSION_STATE_UNKNOWN};
     std::uint64_t generation{};
@@ -1256,7 +1257,7 @@ bool anchor_menu(SessionState& session, const Dispatch& dispatch,
     menu.pose.position = {(views[0].pose.position.x + views[1].pose.position.x) * .5F + 1.5F * forward.x,
         (views[0].pose.position.y + views[1].pose.position.y) * .5F + 1.5F * forward.y,
         (views[0].pose.position.z + views[1].pose.position.z) * .5F + 1.5F * forward.z};
-    const float meters_per_pixel = (std::min)(1.2F / 620.F,
+    const float meters_per_pixel = (std::min)(cheeky_menu_meters_per_pixel,
         (cheeky::xr_menu::radius * cheeky::xr_menu::max_angle) / frame.display_width);
     menu.size = {frame.display_width * meters_per_pixel, frame.display_height * meters_per_pixel};
     menu.anchored = true;
@@ -2924,10 +2925,10 @@ std::shared_ptr<void> retain_frame_space(XrSession session,XrSpace source,XrSpac
     target=XR_NULL_HANDLE;std::shared_ptr<FrameSpaceRecord> record;
     { std::lock_guard lock(state_mutex);const auto found=frame_spaces.find(source);
       if(found==frame_spaces.end()) {
-          // This layer-owned menu space is destroyed only after its presenter
-          // joins. It already has the required session lifetime.
+          // The layer's own spaces are destroyed only after the presenter
+          // joins. They already have the required session lifetime.
           const auto owner=sessions.find(session);
-          if(owner!=sessions.end()&&source&&source==owner->second.calibration_local_space){
+          if(owner!=sessions.end()&&source&&(source==owner->second.calibration_local_space||source==owner->second.view_space)){
               static const auto session_owned=std::make_shared<int>(0);target=source;return session_owned;
           }
           return {};
@@ -3198,6 +3199,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
         local.poseInReferenceSpace.orientation.w = 1.F;
         static_cast<void>(instance_state->dispatch.create_reference_space(
             *session, &local, &session_state.calibration_local_space));
+        local.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+        static_cast<void>(instance_state->dispatch.create_reference_space(*session, &local, &session_state.view_space));
     }
     for (auto* binding = static_cast<const XrBaseInStructure*>(info->next); binding; binding = binding->next) {
         if (binding->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR) {
@@ -3258,7 +3261,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     std::shared_ptr<cheeky::fg::Presenter> retired_fg;
     Dispatch dispatch{};
     XrSpace gaze_space{XR_NULL_HANDLE};
-    XrSpace calibration_local_space{XR_NULL_HANDLE};
+    XrSpace calibration_local_space{XR_NULL_HANDLE}, view_space{XR_NULL_HANDLE};
     std::array<XrSpace, 2> menu_aim_spaces{};
     std::array<XrSpace, 2> host_menu_spaces{};
     std::shared_ptr<RuntimeQueueOrder> order;
@@ -3278,6 +3281,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
         destroy_menu(session_it->second.performance_card.shown, dispatch);
         gaze_space = session_it->second.gaze_space;
         calibration_local_space = session_it->second.calibration_local_space;
+        view_space = session_it->second.view_space;
         menu_aim_spaces = session_it->second.menu_aim_spaces;
         for (unsigned hand = 0; hand < 2; ++hand) host_menu_spaces[hand] = session_it->second.host_menu_hands[hand].space;
         session_it->second.calibration.destroy(cheeky::openxr_calibration::bridge());
@@ -3303,6 +3307,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     }
     if (calibration_local_space != XR_NULL_HANDLE && dispatch.destroy_space)
         static_cast<void>(dispatch.destroy_space(calibration_local_space));
+    if (view_space != XR_NULL_HANDLE && dispatch.destroy_space)
+        static_cast<void>(dispatch.destroy_space(view_space));
     if (dispatch.destroy_space) for (const auto space : menu_aim_spaces)
         if (space != XR_NULL_HANDLE) static_cast<void>(dispatch.destroy_space(space));
     if (dispatch.destroy_space) for (const auto space : host_menu_spaces)

@@ -20,6 +20,7 @@ namespace {
 void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 cheeky::foveated_dlss::Settings settings;
 std::string extra, last_command;
+bool measured{}; // Reports what a running game reports.
 unsigned commands{}, watches{};
 bool running_dlss{true};
 
@@ -38,11 +39,18 @@ bool command(std::uint64_t, const char* text) {
         return true;
     }
     if (name.starts_with("defaults_")) return cheeky::foveated_dlss::reset_settings_group(settings, std::string_view(name).substr(9));
-    return name == "report" || name == "retry_nr";
+    return name == "report_folder" || name == "report_issue" || name == "retry_nr";
+}
+std::string sample() {
+    std::string text =
+#include "sample_stats.inl"
+    ;
+    std::erase(text, '\n');
+    return ',' + text;
 }
 bool snapshot(char* out, std::uint32_t capacity) {
     std::string json = "{\"protocol\":1,\"ready\":true,\"renderer\":1,\"message\":\"Ready.\",\"nr\":\"Running\",\"game_dlss\":{\"state\":\"" + std::string(running_dlss ? "active" : "not_used") +
-        "\"},\"fg\":{\"state\":\"Running\",\"cadence\":{\"valid\":true,\"game_fps\":45.2,\"unique_fps\":89.9}}" + extra + ",\"settings\":{";
+        "\"}" + (measured ? sample() : ",\"fg\":{\"state\":\"Running\",\"cadence\":{\"valid\":true,\"game_fps\":45.2,\"unique_fps\":89.9}}") + extra + ",\"settings\":{";
     std::istringstream lines(cheeky::foveated_dlss::serialize_settings(settings));
     bool first = true;
     for (std::string line; std::getline(lines, line);) {
@@ -64,7 +72,7 @@ bool watch(char* out, std::uint32_t capacity) {
     n.load.cpu_total = 31; n.load.cpu_busiest_core = 78; n.load.gpu_busy = 92; n.load.gpu_3d = 88; n.load.gpu_compute = 41; n.load.gpu_flow = 22; n.load.gpu_copy = 3;
     n.load.vram_used = 9ull << 30; n.load.vram_total_used = 12ull << 30; n.load.vram_capacity = 16ull << 30;
     n.dlss5 = Dlss5RunState::running; n.frame_gen = cheeky::performance_card::RunState::running;
-    n.passes = {{L"GAME RENDER", 9.8}, {L"DLSS", 3.1, 2.0, 1.1, 0, true}, {L"FRAME GEN", 2.4, 1.2, .8, 0, true}, {L"DLSS 5", 4.0, 4.0, 0, 0, false, true}};
+    n.passes = {{L"GAME RENDER", 9.8}, {L"DLSS-SR", 3.1, 2.0, 1.1, 0, true}, {L"FRAME GEN", 2.4, 1.2, .8, 0, true}, {L"DLSS 5", 4.0, 4.0, 0, 0, false, true}};
     for (int i = 0; i < 160; ++i) n.frames.push_back(21.5F + (i % 37 == 0 ? 14.F : i % 5 * .4F));
     const auto before = extra;
     extra += ",\"performance_overlay\":" + cheeky::performance_card::to_json(n);
@@ -166,8 +174,11 @@ int run_menu_tests(const char* pictures) {
         s.click("section-FgEnabled");
         require(settings.fg.enabled, "The switch did not turn back on");
 
+        require(!watches, "The performance numbers were asked for too early");
+        measured = true;
         s.click("tab-1");
         s.settle();
+        require(watches > 0, "Upscaling did not ask for the performance numbers");
         s.picture("upscaling");
         // A slider is sent once, when it is let go.
         const auto width = settings.width;
@@ -186,15 +197,32 @@ int run_menu_tests(const char* pictures) {
         s.click("tab-2"); s.settle(); s.picture("frame-gen");
         s.click("tab-3"); s.settle(); s.picture("dlss5");
         s.click("tab-4"); s.settle(); s.picture("headset");
-        require(!watches, "The performance numbers were asked for too early");
+        s.bring("calibration_recalibrate");
+        s.picture("headset-calibration");
+        const auto asked = watches;
+        s.settle();
+        require(watches == asked, "The performance numbers were asked for on a page without them");
         s.click("tab-5"); s.settle();
-        require(watches > 0, "Diagnostics did not ask for the performance numbers");
+        require(watches > asked, "Diagnostics did not ask for the performance numbers");
         s.picture("diagnostics");
         s.spent = 0; s.drawn = 0;
         s.frame(120);
         std::cout << "Diagnostics page: " << s.spent / s.drawn << " ms of CPU time a frame\n";
-        s.click("report");
-        require(last_command == "report\n", "The support ZIP was not asked for");
+        s.click("report_folder");
+        require(last_command == "report_folder\n", "The support ZIP was not asked for");
+        s.click("details"); s.settle();
+        require(GetPrivateProfileIntW(L"Overlay", L"DetailedStats", 0, s.input.config_path.c_str()) == 1, "Showing the detailed stats was not kept");
+        s.picture("details");
+        s.spent = 0; s.drawn = 0;
+        s.frame(120);
+        std::cout << "Diagnostics page with detailed stats: " << s.spent / s.drawn << " ms of CPU time a frame\n";
+        for (const auto* name : {"details-2", "details-3", "details-4", "details-5"}) {
+            ImGui::GetIO().AddMousePosEvent(Stage::width / 2, Stage::height / 2);
+            for (int i = 0; i < 6; ++i) { ImGui::GetIO().AddMouseWheelEvent(0, -1); s.frame(2); }
+            s.picture(name);
+        }
+        for (int i = 0; i < 60; ++i) { ImGui::GetIO().AddMousePosEvent(Stage::width / 2, Stage::height / 2); ImGui::GetIO().AddMouseWheelEvent(0, 1); s.frame(2); }
+        s.click("details");
         s.click("tab-0"); s.settle();
 
         // The menu's own choices.
@@ -208,6 +236,9 @@ int run_menu_tests(const char* pictures) {
         s.click("menu-pointer");
         require(!s.input.headset_pointer, "VR controllers were not turned off");
         s.click("menu-pointer");
+        s.click("menu-size-50");
+        s.frame(2);
+        s.picture("size-50");
         s.click("menu-size-150");
         s.frame(2); s.open = true;
         s.picture("size-150");
@@ -216,6 +247,14 @@ int run_menu_tests(const char* pictures) {
         running_dlss = false;
         s.settle();
         s.picture("no-dlss");
+        const auto shows = [&](const char* id) { float x{}, y{}; return s.menu.find(id, x, y); };
+        s.click("tab-4"); s.settle();
+        require(!shows("calibration_recalibrate"), "Eye calibration is offered in a game without DLSS");
+        running_dlss = true; s.settle();
+        require(shows("calibration_recalibrate"), "Eye calibration is missing in a game with DLSS");
+        extra = ",\"quad_views\":{\"active\":true}"; s.settle();
+        require(!shows("calibration_recalibrate"), "Eye calibration is offered in quad views");
+        extra.clear();
         s.click("close");
         require(!s.open, "The close button did not close the menu");
         std::cout << "Menu PASS\n";

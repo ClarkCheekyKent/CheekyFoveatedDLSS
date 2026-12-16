@@ -2,71 +2,12 @@
 // Reads the few parts of the runtime's status JSON that the companion shows.
 #include "client.hpp"
 #include "pages.hpp"
+#include "stats.hpp"
 #include "../shared/performance_numbers.hpp"
-#include <charconv>
 #include <initializer_list>
 #include <optional>
 
 namespace cheeky::companion {
-// The raw text after "key": in this object, not in nested ones. Empty when absent.
-inline std::string_view json_member(std::string_view object, std::string_view key) {
-    std::size_t i = object.find('{');
-    const auto skip_string = [&] { for (++i; i < object.size() && object[i] != '"'; ++i) if (object[i] == '\\') ++i; };
-    if (i == object.npos) return {};
-    for (++i; i < object.size();) {
-        while (i < object.size() && (object[i] == ',' || object[i] == ' ')) ++i;
-        if (i >= object.size() || object[i] != '"') return {};
-        const auto name = i + 1;
-        skip_string();
-        if (i >= object.size()) return {};
-        const bool found = object.substr(name, i - name) == key;
-        if (++i >= object.size() || object[i] != ':') return {};
-        const auto begin = ++i;
-        for (int depth = 0; i < object.size(); ++i) {
-            const char c = object[i];
-            if (c == '"') skip_string();
-            else if (c == '{' || c == '[') ++depth;
-            else if ((c == '}' || c == ']') && depth-- == 0) break;
-            else if (c == ',' && depth == 0) break;
-        }
-        if (i > object.size()) return {};
-        if (found) return object.substr(begin, i - begin);
-        if (i < object.size() && object[i] != ',') return {};
-    }
-    return {};
-}
-// The objects of an array, in order.
-inline std::vector<std::string_view> json_objects(std::string_view array) {
-    std::vector<std::string_view> objects;
-    std::size_t start{};
-    int depth{};
-    bool quoted{};
-    for (std::size_t i = 0; i < array.size(); ++i) {
-        const char c = array[i];
-        if (quoted) { if (c == '\\') ++i; else quoted = c != '"'; }
-        else if (c == '"') quoted = true;
-        else if (c == '{') { if (!depth++) start = i; }
-        else if (c == '}' && depth > 0 && !--depth) objects.push_back(array.substr(start, i + 1 - start));
-    }
-    return objects;
-}
-inline std::string json_text(std::string_view raw) {
-    if (raw.size() < 2 || raw.front() != '"') return {};
-    std::string text;
-    for (std::size_t i = 1; i + 1 < raw.size(); ++i) {
-        if (raw[i] != '\\' || i + 2 >= raw.size()) { text += raw[i]; continue; }
-        const char c = raw[++i];
-        if (c == 'u') { text += ' '; i += 4; } // Only control characters are written this way.
-        else text += c == 'n' || c == 't' || c == 'r' ? ' ' : c;
-    }
-    return text;
-}
-inline double parse_number(std::string_view raw) {
-    if (raw == "true") return 1;
-    double value{};
-    std::from_chars(raw.data(), raw.data() + raw.size(), value);
-    return value;
-}
 inline Values settings_values(const Settings& settings) {
     Values values;
     std::istringstream lines(foveated_dlss::serialize_settings(settings));
@@ -92,6 +33,8 @@ struct Status {
     std::optional<cheeky::performance_card::Numbers> performance; // While Diagnostics is open.
     bool report_busy{};
     std::string report_zip;
+    std::vector<Stat> upscaling_stats, frame_gen_stats, dlss5_stats; // What each of them works on right now.
+    std::vector<StatGroup> details; // Only when asked for.
 };
 // The other side of performance_card::to_json.
 inline cheeky::performance_card::Numbers read_performance(std::string_view json) {
@@ -121,7 +64,7 @@ inline cheeky::performance_card::Numbers read_performance(std::string_view json)
     }
     return n;
 }
-inline Status read_status(std::string_view snapshot) {
+inline Status read_status(std::string_view snapshot, bool details = false) {
     Status status;
     status.running = true;
     status.detached = json_member(snapshot, "attached") == "false";
@@ -160,6 +103,10 @@ inline Status read_status(std::string_view snapshot) {
     status.report_busy = parse_number(json_member(support, "busy")) != 0;
     status.report_zip = json_text(json_member(support, "zip"));
     if (const auto numbers = json_member(snapshot, "performance_overlay"); !numbers.empty()) status.performance = read_performance(numbers);
+    status.upscaling_stats = upscaling_stats(snapshot);
+    status.frame_gen_stats = frame_gen_stats(snapshot);
+    status.dlss5_stats = dlss5_stats(snapshot);
+    if (details) status.details = detailed_stats(snapshot);
     // The same parser as the settings file, so unknown keys are dropped.
     const auto settings = json_member(snapshot, "settings");
     status.settings = settings_values(Settings{});

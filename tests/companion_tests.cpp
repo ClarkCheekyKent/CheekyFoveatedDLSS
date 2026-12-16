@@ -160,6 +160,40 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         quad.views[1].generation == "3" && quad.views[1].role == 4 && quad.report_zip == "C:\\a b\\x.zip" && !quad.report_busy, "What the game does is read");
     require(status.ray_reconstruction == Seen::unknown && status.hdr == Seen::unknown && !status.quad && status.views.empty(), "What is not reported stays unknown");
     for (std::size_t length = 0; length < quad_text.size(); ++length) read_status(std::string_view(quad_text).substr(0, length));
+    {
+        std::string sample =
+#include "sample_stats.inl"
+        ;
+        std::erase(sample, '\n');
+        const std::string base = "{\"protocol\":1,\"ready\":true,\"renderer\":1,\"nr\":\"Running\",\"game_dlss\":{\"state\":\"active\",\"d3d12\":true}," + sample +
+            ",\"performance_overlay\":{\"passes\":[{\"name\":\"DLSS-SR\",\"total\":3.1,\"focus\":2,\"periphery\":1.1,\"split\":1},{\"name\":\"DLSS 5\",\"total\":4,\"focus\":4,\"split\":0}]}";
+        const std::string all = base + ",\"settings\":{\"Enabled\":1,\"PeripheralDlaa\":1,\"FgEnabled\":1,\"NrEnabled\":1}}";
+        const auto find = [](const std::vector<Stat>& stats, std::string_view label) { for (const auto& stat : stats) if (stat.label == label) return stat.value; return std::string("missing"); };
+        const auto group = [&](const Status& from, std::string_view title, std::string_view label) {
+            for (const auto& one : from.details) if (one.title == title) return find(one.stats, label);
+            return std::string("no group");
+        };
+        const auto measured = read_status(all, true);
+        require(read_status(all).details.empty(), "The details are read only when asked for");
+        require(find(measured.upscaling_stats, "Game renders at") == "1848 x 2232" && find(measured.upscaling_stats, "Focus upscaled to") == "1384 x 1672" &&
+            find(measured.upscaling_stats, "GPU time, both eyes") == "3.10 ms" && find(measured.upscaling_stats, "  Periphery") == "1.10 ms", "Upscaling shows its sizes and times");
+        require(find(measured.frame_gen_stats, "Frame rate") == "45 to 90 fps" && find(measured.frame_gen_stats, "Focus made at") == "1384 x 1672", "Frame Gen shows its sizes");
+        require(find(measured.dlss5_stats, "Model works at") == "1112 x 1344" && find(measured.dlss5_stats, "GPU time, both eyes") == "4.00 ms" &&
+            find(measured.dlss5_stats, "  Periphery") == "missing", "DLSS 5 shows its sizes and times");
+        require(status.upscaling_stats.empty() && status.frame_gen_stats.empty() && status.dlss5_stats.empty(), "What does not run has no numbers");
+        require(group(measured, "State", "Game's DLSS") == "In use (DX12)" && group(measured, "Upscaling, DX12", "Periphery") == "0.55 ms" &&
+            group(measured, "Upscaling, DX12", "Saved by the focus area") == "1.62 ms (61%)" && group(measured, "Foveated DLSS, on and off", "Gain") == "+9.2 fps (+25.7%)" &&
+            group(measured, "Frame Gen, GPU time", "Sum of these steps") == "2.71 / 2.72 ms" && group(measured, "Eye tracking", "Left eye") == "Found, 412 matches" &&
+            group(measured, "Eye calibration", "Good / all samples") == "1804 / 1821" && group(measured, "DLSS 5", "Calls seen / done / failed") == "36400 / 36388 / 0", "The detailed stats are right");
+        require(group(read_status(base + ",\"quad_views\":{\"active\":true},\"settings\":{}}", true), "Eye calibration", "State") == "no group", "Quad views have no eye calibration stats");
+        for (std::size_t length = 0; length < all.size(); length += 7) read_status(std::string_view(all).substr(0, length), true);
+        require(!read_status(R"({"protocol":1})", true).details.empty(), "A game that reports little is fine");
+        Values v = measured.settings;
+        const auto calibrates = [&](bool game_dlss) { for (const auto& row : rows::headset()) if (row.key && std::string_view(row.key).starts_with("calibration_") && is_shown(row, v, game_dlss)) return true; return false; };
+        require(calibrates(true) && !calibrates(false), "Eye calibration shows only in games with DLSS");
+        v[fact::quad] = 1;
+        require(!calibrates(true), "Eye calibration is hidden in quad views");
+    }
     for (std::size_t length = 0; length < text.size(); ++length) read_status(std::string_view(text).substr(0, length)); // A cut reply is harmless.
 
     const auto target = root / "installed";

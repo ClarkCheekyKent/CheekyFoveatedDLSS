@@ -277,8 +277,7 @@ Upload upload(SessionState& state, const Dispatch& d, SessionState::Menu& chain,
     return XR_SUCCEEDED(release_menu_image(chain, d)) && copied ? Upload::done : Upload::failed;
 }
 
-// Straight ahead is where the headset was last recentered, so turning the card
-// on from the desktop with the headset on the desk still puts it in place.
+// The card keeps its place in the view: it moves with the head.
 XrCompositionLayerQuad place(const SessionState& state, const SessionState::Menu& chain, const CheekyPerformanceOverlayOptionsV1& options) {
     constexpr float distance = 1.5F, radians = 3.14159265F / 180;
     const auto limit = [](float v, float low, float high, float fallback) { return std::isfinite(v) ? std::clamp(v, low, high) : fallback; };
@@ -289,7 +288,7 @@ XrCompositionLayerQuad place(const SessionState& state, const SessionState::Menu
         pitch = limit(options.height, -performance_overlay_max_height, performance_overlay_max_height, 0) * radians;
     XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
     quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-    quad.space = state.calibration_local_space;
+    quad.space = state.view_space;
     quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
     quad.subImage = {chain.swapchain, {{0, 0}, {static_cast<std::int32_t>(chain.width), static_cast<std::int32_t>(chain.height)}}, 0};
     const float sy = std::sin(yaw / 2), cy = std::cos(yaw / 2), sp = std::sin(pitch / 2), cp = std::cos(pitch / 2);
@@ -334,7 +333,7 @@ bool update(SessionState& state, const Dispatch& d, XrCompositionLayerQuad& quad
     const double ms = card.last_frame ? (counter.QuadPart - card.last_frame) * 1000.0 / frequency.QuadPart : 0;
     card.last_frame = counter.QuadPart;
     const auto mode = static_cast<PerformanceOverlayMode>(card.options.mode);
-    const bool usable = mode != PerformanceOverlayMode::off && !card.failed && state.running && state.calibration_local_space &&
+    const bool usable = mode != PerformanceOverlayMode::off && !card.failed && state.running && state.view_space &&
         (state.graphics_api == 11 || state.graphics_api == 12);
     const bool watched = card.options.watched && state.running;
     s.mode = usable ? card.options.mode : 0;

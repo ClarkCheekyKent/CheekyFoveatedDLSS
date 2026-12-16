@@ -518,7 +518,7 @@ void publish_headset(Renderer& r) {
         r.vr_canvas_origin = head.mDeviceToAbsoluteTracking;
         // Preserve the usual menu size until an ultrawide canvas would exceed
         // the wrap limit, then scale the canvas down enough to avoid overlap.
-        r.vr_meters_per_pixel = (std::min)(1.2f / 620.0f,
+        r.vr_meters_per_pixel = (std::min)(cheeky_menu_meters_per_pixel,
             headset_circumference * headset_max_curvature / display.x);
         const float x = -display.x * 0.5f * r.vr_meters_per_pixel;
         const float y = display.y * 0.5f * r.vr_meters_per_pixel;
@@ -767,7 +767,7 @@ void overlay_present(IDXGISwapChain* swapchain, ID3D12CommandQueue* queue, const
         if (r.xr_pointer_active && r.xr_pointer_down)
             ImGui::GetIO().AddMousePosEvent(r.xr_pointer_x, r.xr_pointer_y);
         ImGui::GetIO().FontGlobalScale = float((std::clamp)(int(GetPrivateProfileIntW(
-            L"Overlay", L"TextScalePercent", 100, r.input->config_path.c_str())), 100, 250)) / 100.F;
+            L"Overlay", L"TextScalePercent", 100, r.input->config_path.c_str())), 50, 250)) / 100.F;
         ImGui::NewFrame();
         bool open=r.input->open.load();
         draw_overlay_ui(r,runtime,*r.input,r.dx12?"D3D12":"D3D11",status.load(),open);

@@ -81,8 +81,8 @@ struct State {
     ULONGLONG next_timing_log{},next_load_log{};
     std::string message{"Not initialized"};
     std::atomic<bool> save_requested{}, report_requested{}, donate_requested{};
-    std::atomic<bool> report_busy{}, report_browser{};
-    std::atomic<unsigned> report_open{};
+    std::atomic<bool> report_busy{};
+    std::atomic<unsigned> report_open{}, report_then{}; // 1: show the ZIP, 2: open an issue.
     std::filesystem::path report_zip;
     std::string report_summary;
 };
@@ -656,7 +656,7 @@ DWORD WINAPI persistence_worker(void*) {
                     s.report_zip = zip; s.report_summary = summary;
                     s.message = "Support ZIP ready. Review the files, describe the problem on GitHub and attach the ZIP.";
                 }
-                if (s.report_browser.exchange(false)) s.report_open.fetch_or(3U);
+                s.report_open.fetch_or(s.report_then.exchange(0U));
                 s.report_busy = false;
             }
             if (const auto action = s.report_open.exchange(0U)) {
@@ -676,9 +676,9 @@ DWORD WINAPI persistence_worker(void*) {
                 }
             }
         } catch (const std::exception& error) {
-            s.report_busy = false; s.report_browser = false;
+            s.report_busy = false; s.report_then = 0U;
             std::lock_guard lock(s.mutex); s.message = std::string("Save/report failed: ") + error.what(); log_error(s.message.c_str());
-        } catch (...) { s.report_busy = false; s.report_browser = false; log_error("Runtime persistence/report worker failed"); }
+        } catch (...) { s.report_busy = false; s.report_then = 0U; log_error("Runtime persistence/report worker failed"); }
     }
 }
 void request_save(State& s) { s.save_requested = true; SetEvent(s.save_event); }
@@ -1168,9 +1168,9 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Command(std::uint64_t attach
             ++s.revision; request_save(s); return true;
         }
         if (action == "calibration_recalibrate") { eye_calibration_recalibrate(); return true; }
-        if (action == "report" || action == "report_issue") {
+        if (action == "report" || action == "report_folder" || action == "report_issue") {
             if (s.report_busy.exchange(true)) return true;
-            s.report_browser = action == "report_issue"; s.report_requested = true;
+            s.report_then = action == "report_issue" ? 3U : action == "report_folder" ? 1U : 0U; s.report_requested = true;
             SetEvent(s.save_event); s.message = "Capturing stereo diagnostics and preparing support ZIP (up to 5 seconds)"; return true;
         }
         if (action == "show_report" || action == "open_issue") {
