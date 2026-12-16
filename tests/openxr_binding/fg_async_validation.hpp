@@ -1031,22 +1031,27 @@ void fg_buffered_validation(ID3D12Device* device,const wchar_t* models=nullptr,u
     readback->Unmap(0,nullptr);check(red_image,"Asynchronous native upload must preserve actual scene pixels");
     std::cout<<"PASS buffered "<<(models?"physical NGX":"WARP native")<<": independent frame owner, blocked-GPU handoff max "<<maximum_handoff
         <<" ms, native submissions="<<Runtime::scenes<<" generated="<<Runtime::generated<<" skipped="<<p.skipped<<"; owned helper/UI and native pixels\n";
-    // Occupy every inference lease. Native presentation must keep advancing
-    // through the independent mailbox instead of freezing behind FG startup.
+    // Occupy every capture slot. The game must wait for a free one instead of
+    // queueing or dropping work, then continue as soon as a lease is returned.
     Runtime::owner=0;std::array<std::shared_ptr<cheeky::fg::BufferedPresenter::Native>,3> busy;
     for(unsigned i=0;i<3;++i){busy[i]=std::make_shared<cheeky::fg::BufferedPresenter::Native>();p.slots[i]=busy[i];}
     const auto native_before=Runtime::scenes.load();
-    for(unsigned frame=0;frame<8;++frame) {
-        check(XR_SUCCEEDED(p.wait_frame(&wait,&state))&&XR_SUCCEEDED(p.begin_frame(&begin)),"Native mailbox frame loop");
-        end.displayTime=state.predictedDisplayTime;Runtime::capture_token+=2;snapshot_inputs();
-        check(p.capture(h<XrSwapchain>(200),0,color.Get(),width,width,1,DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)&&
-            p.capture(h<XrSwapchain>(201),0,color.Get(),width,width,1,DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)&&
-            XR_SUCCEEDED(p.end_frame(&end,{},&scene)),"Busy inference must permit native-only publication");
-    }
-    Sleep(25);p.stop();busy={};
-    check(p.skipped>0,"Explicitly occupied inference slots must skip FG publication without blocking native handoff");
-    check(Runtime::scenes>native_before&&Runtime::errors==0,"Native images must reach the headset while every inference lease is occupied");
-    std::cout<<"PASS independent native mailbox while every FG transport lease is busy\n";
+    XrResult resumed=XR_ERROR_RUNTIME_FAILURE;std::atomic<bool> returned{};
+    std::thread held([&]{resumed=p.wait_frame(&wait,&state);returned=true;});
+    Sleep(50);const bool held_back=!returned;
+    {std::lock_guard lock(p.mx);busy={};}p.changed.notify_all();
+    for(unsigned attempt=0;attempt<400&&!returned;++attempt)Sleep(5);
+    const bool released=returned;if(!released)p.stop();held.join();
+    check(held_back,"Occupied capture slots must hold the next game frame");
+    check(released&&XR_SUCCEEDED(resumed)&&XR_SUCCEEDED(p.begin_frame(&begin)),"A returned capture slot must resume the game");
+    end.displayTime=state.predictedDisplayTime;Runtime::capture_token+=2;snapshot_inputs();
+    check(p.capture(h<XrSwapchain>(200),0,color.Get(),width,width,1,DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)&&
+        p.capture(h<XrSwapchain>(201),0,color.Get(),width,width,1,DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)&&
+        XR_SUCCEEDED(p.end_frame(&end,{},&scene)),"Native publication after backpressure");
+    for(unsigned attempt=0;attempt<100&&Runtime::scenes==native_before;++attempt)Sleep(5);
+    p.stop();
+    check(Runtime::scenes>native_before&&Runtime::errors==0,"Native images must reach the headset after capture backpressure");
+    std::cout<<"PASS capture backpressure holds the game while every slot is leased and resumes on release\n";
     // Restart and forward an unknown extension while its stack data is alive.
     Runtime::owner=0;
     check(XR_SUCCEEDED(p.wait_frame(&wait,&state))&&XR_SUCCEEDED(p.begin_frame(&begin)),"Buffered restart");

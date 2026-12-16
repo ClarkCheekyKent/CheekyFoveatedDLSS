@@ -362,9 +362,13 @@ void verify_nr_reset_isolation(void (*command)(const char*), bool lower_hook) {
     evaluate(0);
     require(sr_inputs.size() == 2, "Expected peripheral then center SR evaluation");
     require(sr_inputs[0].reset == 0, "After input scope added a peripheral SR reset");
-    require(sr_inputs[1].reset == 1, "After input scope consumed the center SR gaze reset");
-    require(evaluation_order == "SSN" && nr_reset == 1, "After NR did not follow peripheral and center SR");
-    command("1\n94\nset\nEnabled=false\nNrEnabled=false\nNrProcessingOrder=1\nHeightOffset=-1");
+    require(sr_inputs[1].reset == 0, "A jumping focus area reset the center SR history");
+    require(evaluation_order == "SSN" && nr_reset == 0, "After NR did not follow peripheral and center SR with its history corrected");
+    command("1\n93\nset\nWidth=0.625");
+    evaluate(0);
+    require(sr_inputs.size() == 2 && sr_inputs[0].reset == 0 && sr_inputs[1].reset == 1 && nr_reset == 1,
+        "After input scope consumed the center SR resize reset");
+    command("1\n94\nset\nWidth=0.5\nEnabled=false\nNrEnabled=false\nNrProcessingOrder=1\nHeightOffset=-1");
     for (unsigned i = 0; i < 3; ++i) {
         evaluate(0);
         // Lower processing skipped the native history during private SR. Its

@@ -4160,6 +4160,9 @@ NgxResult evaluate_d3d11_impl(const D3D11RuntimeCallbacks& runtime,
         if (!adopt_d3d11_game_feature(handle, parameters,
                 runtime.create.load(std::memory_order_acquire),
                 runtime.release.load(std::memory_order_acquire))) {
+            // Passed through untouched, but still a DLSS call the game made.
+            diagnostic_note_evaluate(DiagnosticApi::d3d11, get_ui(parameters, "Width"), get_ui(parameters, "Height"),
+                get_ui(parameters, "OutWidth"), get_ui(parameters, "OutHeight"));
             diagnostic_note_state(DiagnosticApi::d3d11, DiagnosticState::late_attach_incomplete);
             return original(context, handle, parameters, callback);
         }
@@ -4313,6 +4316,9 @@ NgxResult evaluate_d3d11_c_impl(const D3D11RuntimeCallbacks& runtime,
         if (!adopt_d3d11_game_feature(handle, parameters,
                 runtime.create.load(std::memory_order_acquire),
                 runtime.release.load(std::memory_order_acquire))) {
+            // Passed through untouched, but still a DLSS call the game made.
+            diagnostic_note_evaluate(DiagnosticApi::d3d11, get_ui(parameters, "Width"), get_ui(parameters, "Height"),
+                get_ui(parameters, "OutWidth"), get_ui(parameters, "OutHeight"));
             diagnostic_note_state(DiagnosticApi::d3d11, DiagnosticState::late_attach_incomplete);
             return original(context, handle, parameters, callback);
         }

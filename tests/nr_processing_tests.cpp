@@ -240,7 +240,7 @@ int run_nr_processing_tests() {
         Settings settings;
         require(settings.nr_processing_order == NrProcessingOrder::after_upscaling,
             "Default order changed");
-        require(nr_processing_order(2U) == NrProcessingOrder::after_upscaling &&
+        require(nr_processing_order(2U) == NrProcessingOrder::universal && nr_processing_order(3U) == NrProcessingOrder::after_upscaling &&
             nr_processing_order(~0U) == NrProcessingOrder::after_upscaling, "Invalid order accepted");
         settings.nr_working_scale = 0.37F;
         settings.nr_processing_order = NrProcessingOrder::before_upscaling;

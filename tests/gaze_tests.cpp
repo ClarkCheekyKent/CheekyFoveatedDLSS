@@ -1760,8 +1760,9 @@ void test_openxr_layer_is_retained_while_snapshot_export_is_cached() {
         "add-on reference retains the layer after recreated instance teardown");
 
     reset_gaze_foveation();
-    expect(GetModuleHandleW(layer_name) == nullptr,
-        "gaze shutdown releases the retained OpenXR layer reference");
+    // quad_view_module() pins the layer for the process once it is found.
+    expect(GetModuleHandleW(layer_name) != nullptr,
+        "quad-view bridge keeps the discovered layer loaded after gaze shutdown");
 }
 
 }  // namespace
