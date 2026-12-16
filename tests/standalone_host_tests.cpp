@@ -359,6 +359,7 @@ int main(int argc,char** argv) {
         wchar_t executable[32768]{}; GetModuleFileNameW(nullptr,executable,32768);
         const auto bin=std::filesystem::path(executable).parent_path();
         const auto root=bin/"standalone-host-tests"/(mode+"-"+std::to_string(host)+"-"+std::to_string(GetCurrentProcessId()));
+        std::filesystem::remove_all(root); // Windows uses process numbers again.
         std::filesystem::create_directories(root);
         if (mode == "companion") { run_companion_test(bin,root); return 0; }
         if (mode.starts_with("layer-")) { run_layer_host_test(bin,root,dx11); return 0; }
