@@ -80,7 +80,7 @@ inline constexpr Option nr_preset[]{{0, L"Default"}, {1, L"A (Original)"}, {2, L
 inline constexpr Option nr_style[]{{0, L"Standard"}, {1, L"Natural"}, {2, L"Cinematic"}};
 inline constexpr Option passes[]{{1, L"1"}, {2, L"2"}, {3, L"3"}};
 inline constexpr Option center_mode[]{{0, L"Fixed"}, {1, L"Eye tracking"}, {2, L"Simulated"}};
-inline constexpr Option overlay[]{{0, L"Off"}, {1, L"Compact"}, {2, L"Full"}, {3, L"Detailed"}};
+inline constexpr Option overlay[]{{0, L"Off"}, {1, L"Compact"}, {2, L"Detailed"}, {3, L"Full"}};
 inline constexpr Option pattern[]{{0, L"Figure eight (8 s)"}, {1, L"Slow sweep (20 s)"}, {2, L"Jump every 2 s"}, {3, L"Jump every 8 s"}, {4, L"Tracking loss"}, {5, L"Hold center"}};
 }
 
@@ -215,7 +215,7 @@ inline const std::vector<Row>& headset() {
         slider("GazeFallbackFixedOffset", L"Height without a signal", -1, 1, .01F, Unit::offset, L"Negative is higher.", shown::gaze),
         toggle("IndependentOpenXRGaze", L"Separate eye-tracking input", L"Only for games without OpenXR input. Restart the game after changing it."),
         heading(L"Performance overlay"),
-        choice("PerformanceOverlay", L"Show in the headset", choices::overlay, L"A card with frame rate, GPU and CPU load. Full adds frame times and video memory, Detailed the GPU engines and the cost of DLSS, frame generation and DLSS 5. OpenXR games in DX11 or DX12."),
+        choice("PerformanceOverlay", L"Show in the headset", choices::overlay, L"For OpenXR games in DX11 or DX12."),
         slider("PerformanceOverlaySize", L"Size", performance_overlay_min_size, performance_overlay_max_size, 1, Unit::degrees, L"", shown::overlay),
         slider("PerformanceOverlayHeight", L"Height", -performance_overlay_max_height, performance_overlay_max_height, 1, Unit::degrees, L"Negative is lower. 0 is straight ahead.", shown::overlay),
         slider("PerformanceOverlaySide", L"Side", -performance_overlay_max_side, performance_overlay_max_side, 1, Unit::degrees, L"Negative is left.", shown::overlay),

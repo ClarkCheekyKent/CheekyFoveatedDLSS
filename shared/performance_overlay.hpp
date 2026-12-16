@@ -5,7 +5,7 @@
 // The runtime's side of the in-headset performance overlay. The OpenXR layer
 // times the game's frames, draws the card and submits it; the runtime supplies
 // the settings and the load of the PC.
-enum class PerformanceOverlayMode : std::uint32_t { off, compact, full, detailed };
+enum class PerformanceOverlayMode : std::uint32_t { off, compact, detailed, full };
 inline constexpr float performance_overlay_min_size = 12, performance_overlay_max_size = 45, // Degrees wide.
     performance_overlay_max_side = 35, performance_overlay_max_height = 30;                  // Degrees from straight ahead.
 
@@ -32,6 +32,7 @@ struct CheekyPerformanceOverlayLoadV1 {
     double sr_focus_ms{}, sr_periphery_ms{};            // Without foveation, focus is the whole view.
     double sr_periphery_view_ms{};                      // The game's own call for a quad view's wide picture.
     double nr_ms{};                                     // DLSS 5 in the same call; not for the layer's Universal DLSS 5.
+    double gpu_game_3d{}, gpu_game_graphics{};          // The game's own part of gpu_3d and gpu_graphics.
 };
 inline constexpr std::size_t performance_overlay_first_load_size = offsetof(CheekyPerformanceOverlayLoadV1, vram_total_used);
 using CheekyPerformanceOverlayLoadFn = bool(__cdecl*)(CheekyPerformanceOverlayLoadV1*);

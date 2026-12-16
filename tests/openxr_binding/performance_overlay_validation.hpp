@@ -142,10 +142,10 @@ void headset(unsigned api) {
     graphics.ready = false; const auto kept = state.performance_card.serial; Sleep(700);
     check(frame(false) == 1 && state.performance_card.serial == kept, "The last card stays while no image is free"); graphics.ready = true;
     state.max_layers = 0; check(frame(false) == 0, "No layer beyond the runtime's limit"); state.max_layers = 16;
-    check(show(PerformanceOverlayMode::full, true) == 0, "A presenter's game frame carries no card");
+    check(show(PerformanceOverlayMode::detailed, true) == 0, "A presenter's game frame carries no card");
     presenter_end_frame_with_menu(session, &end);
     check(presenter_menu_layers == 1, "The presenter's frames carry the card");
-    check(show(PerformanceOverlayMode::detailed, false) == 1 && state.performance_card.shown.width == 960, "Full and Detailed differ in height alone, and still trade places");
+    check(show(PerformanceOverlayMode::full, false) == 1 && state.performance_card.shown.width == 960, "Full and Detailed differ in height alone, and still trade places");
     XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
     options.height = -20; options.side = 10; check(performance_overlay::update(state, d, quad), "Placement");
     check(quad.pose.position.x > .1F && quad.pose.position.y < -.3F && quad.pose.position.z < -1 && quad.space == state.calibration_local_space, "Low and to the right, as set");
@@ -182,8 +182,8 @@ void pictures(const std::filesystem::path& folder, const wchar_t* layer) {
     n.load.vram_total_used = 9ULL * 1073741824 + 700000000; n.load.vram_capacity = 12522094592ULL; n.cpu_ms = 7.8;
     n.load.gpu_3d = 41; n.load.gpu_graphics = 58; n.load.gpu_compute = 16; n.load.gpu_flow = 8; n.load.gpu_copy = 1;
     n.frame_gen = RunState::running;
-    n.passes = {{L"DLSS-SR", 3.4, 2.3, 1.1, true}, {L"FRAME GEN", 2.6, 1.2, .8, true}, {L"DLSS 5", 8.7, 8.7, 0, false, true}};
-    auto none = summarize({}, 0);
+    n.passes = {{L"GAME RENDER", 10.2}, {L"DLSS-SR", 3.4, 2.3, 1.1, 0, true}, {L"FRAME GEN", 2.6, 1.2, .8, .4, true}, {L"DLSS 5", 8.7, 8.7, 0, 0, false, true}};
+    auto none = summarize({}, 0); none.passes = {{L"GAME RENDER"}};
     n.dlss5 = Dlss5RunState::running; none.dlss5 = Dlss5RunState::waiting; none.frame_gen = RunState::waiting;
     ComPtr<IWICImagingFactory> wic; check(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))), "WIC");
     const auto save = [&](const wchar_t* name, const Numbers& values, PerformanceOverlayMode mode) {
@@ -196,10 +196,10 @@ void pictures(const std::filesystem::path& folder, const wchar_t* layer) {
             SUCCEEDED(encoder->CreateNewFrame(&out, nullptr)) && SUCCEEDED(out->Initialize(nullptr)) && SUCCEEDED(out->WriteSource(straight.Get(), nullptr)) &&
             SUCCEEDED(out->Commit()) && SUCCEEDED(encoder->Commit()), "Overlay picture file");
     };
-    save(L"detailed.png", n, PerformanceOverlayMode::detailed); save(L"detailed-empty.png", none, PerformanceOverlayMode::detailed);
-    save(L"compact.png", n, PerformanceOverlayMode::compact); save(L"full.png", n, PerformanceOverlayMode::full); save(L"empty.png", none, PerformanceOverlayMode::full);
+    save(L"full.png", n, PerformanceOverlayMode::full); save(L"full-empty.png", none, PerformanceOverlayMode::full);
+    save(L"compact.png", n, PerformanceOverlayMode::compact); save(L"detailed.png", n, PerformanceOverlayMode::detailed); save(L"detailed-empty.png", none, PerformanceOverlayMode::detailed);
     n.headset_fps = 0; n.budget_ms = 11.1; n = [&] { auto m = summarize(frames, 11.1); m.load = n.load; return m; }(); n.load.gpu_busy = 99;
-    save(L"behind.png", n, PerformanceOverlayMode::full);
+    save(L"behind.png", n, PerformanceOverlayMode::detailed);
 }
 void costs() {
     CheekyPerformanceOverlayLoadV1 load; CheekyFgPerformance fg; CheekyFgBatchTimingsV2 batch;
@@ -211,12 +211,20 @@ void costs() {
     check(all.size() == 3 && near_to(all[0].total, 4) && near_to(all[0].focus, 3) && all[0].split, "DLSS-SR counts both eyes");
     check(near_to(all[1].total, 4.6) && near_to(all[1].focus, 2) && near_to(all[1].periphery, 1) && all[1].split, "Frame generation counts every generated frame and the flow once");
     check(near_to(all[2].total, 8) && all[2].focus_only && !all[2].split, "Universal DLSS 5 is measured for both eyes at once");
+    // 20 ms frames, rendering and DLSS 5 on engines of their own, then everything on one.
+    using performance_overlay::render_time;
+    check(near_to(all[1].flow, .6) && render_time(load, 20, all) == 0, "No render time without the game's GPU load");
+    load.gpu_valid = 1; load.gpu_game_3d = 40; load.gpu_game_graphics = 70;
+    check(near_to(render_time(load, 20, {}), 8), "Rendering takes no longer than the game's main engine");
+    check(near_to(render_time(load, 20, all), 22 - 4 - 4 - 8), "The measured parts are taken out, the flow is not");
+    load.gpu_game_3d = 90; load.gpu_game_graphics = 0;
+    check(near_to(render_time(load, 20, all), 2) && render_time(load, 10, all) == 0, "One engine for everything, and never below zero");
     load.sr_periphery_ms = 0; load.sr_periphery_view_ms = .7;
     const auto quad = performance_overlay::passes(load, 180, 45, true, false, fg, batch, false, 0, false);
     check(near_to(quad[0].focus, 3) && near_to(quad[0].periphery, 1.4), "Quad views: two calls for the focus, two for the wide picture");
     check(runtime_needs_context11("Pimax OpenXR") && !runtime_needs_context11("SteamVR/OpenXR") && !runtime_needs_context11("VirtualDesktopXR (Bundled)"), "Only Pimax gets the game's D3D11 context held");
     // The CPU time of a thread that works for a while and waits for a while.
-    performance_overlay::shared().mode = static_cast<std::uint32_t>(PerformanceOverlayMode::full);
+    performance_overlay::shared().mode = static_cast<std::uint32_t>(PerformanceOverlayMode::detailed);
     performance_overlay::shared().threads = {};
     LARGE_INTEGER a{}, b{}, f{}; QueryPerformanceCounter(&a); QueryPerformanceFrequency(&f); const auto tsc = __rdtsc();
     for (int i = 0; i < 11; ++i) {

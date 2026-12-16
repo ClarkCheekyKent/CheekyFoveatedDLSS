@@ -976,6 +976,7 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyPerformanceOverlay_GetLoadV1
         now.cpu_total = load.cpu_total; now.cpu_busiest_core = load.cpu_busiest_core; now.gpu_busy = load.gpu_busy;
         now.gpu_3d = load.gpu_3d; now.gpu_graphics = load.gpu_graphics; now.gpu_compute = load.gpu_compute;
         now.gpu_flow = load.gpu_flow; now.gpu_encode = load.gpu_encode; now.gpu_copy = load.gpu_copy;
+        now.gpu_game_3d = load.gpu_game_3d; now.gpu_game_graphics = load.gpu_game_graphics;
         now.vram_total_used = load.vram_used;
         std::lock_guard lock(s.mutex);
         if (s.memory.local.valid) { now.vram_used = s.memory.local.usage; now.vram_budget = s.memory.local.budget; }

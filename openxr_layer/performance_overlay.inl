@@ -26,7 +26,7 @@ Shared& shared() { static auto* const state = new Shared; return *state; }
 // that thread has worked since its last such call, without any waiting.
 void frame_call(std::size_t call) noexcept {
     auto& s = shared();
-    if (s.mode.load(std::memory_order_relaxed) < static_cast<std::uint32_t>(PerformanceOverlayMode::full)) return;
+    if (s.mode.load(std::memory_order_relaxed) < static_cast<std::uint32_t>(PerformanceOverlayMode::detailed)) return;
     ULONG64 now{};
     if (!QueryThreadCycleTime(GetCurrentThread(), &now)) return;
     std::lock_guard lock(s.mutex);
@@ -40,6 +40,17 @@ double cpu_time(const std::array<Shared::ThreadCost, 3>& threads, double cycles_
     double most{};
     for (const auto& t : threads) if (t.frames && cycles_per_ms > 0) most = std::max(most, t.cycles / double(t.frames) / cycles_per_ms);
     return most;
+}
+
+// What is left for the game's own rendering, in ms per game frame. An estimate:
+// the time its GPU engines worked, without the parts measured apart. Optical
+// flow has an engine of its own. Parts on a second queue come with copies that
+// nobody times, so the game's main engine alone is the upper limit.
+double render_time(const CheekyPerformanceOverlayLoadV1& load, double frame_ms, const std::vector<cheeky::performance_card::Pass>& parts) noexcept {
+    if (!load.gpu_valid || load.gpu_game_3d <= 0) return 0;
+    double all = (load.gpu_game_3d + load.gpu_game_graphics) * frame_ms / 100;
+    for (const auto& part : parts) all -= part.total - part.flow;
+    return std::clamp(all, 0., load.gpu_game_3d * frame_ms / 100);
 }
 
 // The parts in use and their GPU time per game frame. `calls` and `frames`:
@@ -64,6 +75,7 @@ std::vector<cheeky::performance_card::Pass> passes(const CheekyPerformanceOverla
         const double generated = std::max(1U, batch.generated_count);
         if (fg.gpu_valid) {
             pass.total = fg.total_ms * generated + (batch.valid ? batch.optical_ms : 0);
+            pass.flow = batch.valid ? batch.optical_ms : 0;
             pass.focus = fg.center_ms * generated; pass.periphery = fg.periphery_ms * generated;
             // The native D3D11 path draws both in one go.
             pass.split = fg.foveated_eyes && pass.focus > 0 && pass.periphery > 0;
@@ -120,14 +132,17 @@ DWORD WINAPI work(void* module) {
             numbers.cpu_ms = cpu_time(threads, passed > 0 ? (tsc - last_tsc) / passed : 0);
             last_tsc = tsc; last_time = time;
             using Universal = cheeky::fg::UniversalNr12;
-            Universal::measure = mode == PerformanceOverlayMode::detailed;
-            if (mode == PerformanceOverlayMode::detailed) {
+            Universal::measure = mode == PerformanceOverlayMode::full;
+            if (mode == PerformanceOverlayMode::full) {
                 CheekyFgPerformance fg; CheekyFgBatchTimingsV2 batch;
                 CheekyFG_GetPerformance(&fg); CheekyFG_GetBatchTimingsV2(&batch);
                 const bool fresh = GetTickCount64() - Universal::measured_at.load() < 2000;
                 numbers.passes = passes(numbers.load, last_calls && numbers.load.sr_calls > last_calls ? double(numbers.load.sr_calls - last_calls) : 0,
                     double(count - last_count), s.quad_views, numbers.frame_gen == cheeky::performance_card::RunState::running, fg, batch,
                     numbers.dlss5 == Dlss5RunState::running, fresh ? Universal::measured_ms.load() : 0, Universal::measured_foveated);
+                cheeky::performance_card::Pass render{L"GAME RENDER"};
+                render.total = render_time(numbers.load, numbers.frame_ms, numbers.passes);
+                numbers.passes.insert(numbers.passes.begin(), render);
             }
             last_calls = numbers.load.sr_calls; last_count = count;
             if (++pictures % 20 == 5) {
@@ -262,7 +277,7 @@ XrCompositionLayerQuad place(const SessionState& state, const SessionState::Menu
     const auto limit = [](float v, float low, float high, float fallback) { return std::isfinite(v) ? std::clamp(v, low, high) : fallback; };
     // The compact card keeps the full one's letter size.
     const float degrees = limit(options.degrees, performance_overlay_min_size, performance_overlay_max_size, 22) *
-        chain.width / cheeky::performance_card::card_size(PerformanceOverlayMode::full).cx;
+        chain.width / cheeky::performance_card::card_size(PerformanceOverlayMode::detailed).cx;
     const float yaw = -limit(options.side, -performance_overlay_max_side, performance_overlay_max_side, 0) * radians,
         pitch = limit(options.height, -performance_overlay_max_height, performance_overlay_max_height, 0) * radians;
     XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
@@ -303,7 +318,7 @@ bool update(SessionState& state, const Dispatch& d, XrCompositionLayerQuad& quad
         CheekyPerformanceOverlayOptionsV1 options;
         const auto runtime = GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll");
         const auto query = runtime ? reinterpret_cast<CheekyPerformanceOverlayOptionsFn>(GetProcAddress(runtime, "CheekyPerformanceOverlay_GetOptionsV1")) : nullptr;
-        if (!query || !query(&options) || options.mode > static_cast<std::uint32_t>(PerformanceOverlayMode::detailed)) options = {};
+        if (!query || !query(&options) || options.mode > static_cast<std::uint32_t>(PerformanceOverlayMode::full)) options = {};
         if (!options.mode) card.failed = false; // Turning it on again tries again.
         card.options = options;
     }

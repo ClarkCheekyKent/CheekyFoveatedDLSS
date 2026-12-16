@@ -445,7 +445,7 @@ float segment_width(std::span<const Option> options) {
     if (options.size() > 4) return 0;
     float width{};
     for (const auto& option : options) width = std::max(width, app.canvas.measure(option.label, t::value) + 24);
-    return width * options.size() <= 330 ? width : 0;
+    return width * options.size() <= 350 ? width : 0;
 }
 void draw_choice(const Row& row, float right, float middle) {
     const double value = value_of(app.shown, row.key);

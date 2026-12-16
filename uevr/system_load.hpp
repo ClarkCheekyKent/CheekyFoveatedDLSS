@@ -32,6 +32,7 @@ struct SystemLoadSample {
     // Percent by kind of engine, as Windows names them. There is no counter
     // for the tensor cores: their work shows up in the engine that runs it.
     double gpu_3d{},gpu_graphics{},gpu_compute{},gpu_flow{},gpu_copy{};
+    double gpu_game_3d{},gpu_game_graphics{};           // The game's part of the first two.
     std::uint64_t vram_used{};                          // Bytes of the adapter's own memory, by every program; 0: unknown.
     double gpu_encode{};                                // Video encode engine (Virtual Desktop streaming).
     char gpu_engine[16]{};                              // Engine type of the busiest render/compute engine.
@@ -173,8 +174,8 @@ private:
                         if(is(L"VideoEncode")){next.gpu_encode=(std::max)(next.gpu_encode,value.first);continue;}
                         if(is(L"Copy")){next.gpu_copy=(std::max)(next.gpu_copy,value.first);continue;}
                         if(is(L"OFA")){next.gpu_flow=(std::max)(next.gpu_flow,value.first);continue;}
-                        if(is(L"3D"))next.gpu_3d+=value.first;
-                        else if(is(L"Graphics"))next.gpu_graphics+=value.first;
+                        if(is(L"3D")){next.gpu_3d+=value.first;next.gpu_game_3d+=value.second;}
+                        else if(is(L"Graphics")){next.gpu_graphics+=value.first;next.gpu_game_graphics+=value.second;}
                         else if(is(L"Compute")||is(L"Cuda"))next.gpu_compute+=value.first;
                         else continue; // Video decode and other fixed-function units.
                         rendering.push_back(value.first);all+=value.first;game+=value.second;
