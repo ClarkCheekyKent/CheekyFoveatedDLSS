@@ -48,6 +48,7 @@ struct Popup {
     int hover{-1};
 };
 struct Focus { float w{1}, h{1}, x{.5F}, y{.5F}, round{}, soft{}; bool follows{}; }; // Shares of one eye's image.
+inline constexpr wchar_t no_rates[] = L"Play with Cheeky on and the frame rate shows up here.";
 struct Tile { const wchar_t* title; std::wstring text; const wchar_t* heading; bool warning{}; std::function<void()> click{}; };
 // What a game is known to do, now or the last time it ran.
 struct GameFacts {
@@ -493,6 +494,70 @@ struct View {
         }
         canvas.fill({r.x, r.bottom(), r.w, 2}, t::line);
     }
+    // Takes up frame_rate_height().
+    static constexpr float frame_rate_chart = 84;
+    float frame_rate_height(float width) {
+        return this->rates.empty() ? 62 + canvas.measure_height(no_rates, t::detail, width) : 104 + frame_rate_chart;
+    }
+    void draw_frame_rate(float x, float y, float width) {
+        canvas.text(L"Frame rate", t::section, {x, y + 16, width, 18}, t::text);
+        if (this->rates.empty()) { canvas.text(no_rates, t::detail, {x, y + 40, width, 60}, t::muted, Align::leading, true); return; }
+        const auto stat = [&](float at, const wchar_t* label, double fps, std::uint32_t color) {
+            const float w = canvas.text(format(L"%.0f", fps), t::number, {at, y + 38, width / 2, 36}, color);
+            canvas.text(label, t::detail, {at + w + 8, y + 46, width / 2 - w, 24}, t::muted);
+        };
+        stat(x, L"game", this->rates.back().first, t::accent);
+        if (this->rates.back().second > 0) stat(x + width / 2, L"headset", this->rates.back().second, t::frame_gen);
+        draw_rates({x, y + 84, width, frame_rate_chart - 8});
+    }
+    float draw_focus_card(float x, float y, float width) {
+        const auto f = this->focus_area(Page::upscaling);
+        const Rect card{x, y, width, 166};
+        const bool hot = this->over(card);
+        this->panel(card, hot ? t::raised : t::surface);
+        this->draw_eye({x + 18, y + 18, 136, 130}, f, !this->game_dlss || is_on(this->shown, "Enabled") ? t::upscaling : t::muted);
+        const float at = x + 172, room = width - 190;
+        const auto* title = canvas.measure(L"Focus area", t::section) <= room ? L"Focus area" : L"Focus";
+        canvas.text(title, t::section, {at, y + 20, room, 18}, t::text);
+        canvas.text(percent(f.w * f.h), t::number, {at, y + 46, room, 36}, t::accent);
+        canvas.text(f.follows ? L"of the image, following your eyes" : L"of the image, in a fixed place", t::detail, {at, y + 86, room, 52}, t::muted, Align::leading, true);
+        this->add_hit({card, "focus-card", [this] { go(Page::upscaling, L"Focus area"); }, {}, {}, true}, t::radius);
+        return card.bottom();
+    }
+    // Says what is left out in a game without DLSS, and brings it back on request.
+    float draw_no_dlss(bool show_all, std::function<void(bool)> choose, float x, float y, float width) {
+        const std::wstring text = show_all ? L"Options that need the game's own DLSS are shown anyway. They do nothing unless the game runs DLSS."
+            : L"Showing Universal DLSS 5 and optical-flow Frame Gen, which work without it.";
+        const float text_h = canvas.measure_height(text, t::detail, width - 40), at = y + 52 + text_h;
+        panel({x, y, width, 100 + text_h}, t::warning_surface);
+        canvas.text(L"No DLSS found in this game", t::strong, {x + 20, y + 12, width - 40, 22}, t::warning);
+        canvas.text(text, t::detail, {x + 20, y + 36, width - 40, text_h + 4}, t::text, Align::leading, true);
+        canvas.line(x + 20, at, x + width - 20, at, t::line, 1);
+        canvas.text(L"Show game-DLSS options anyway", t::strong, {x + 20, at + 12, width - 100, 24}, t::text);
+        this->tint = t::accent;
+        switch_control("show-all", x + width - 20, at + 24, show_all, {x, at, width, 48}, [choose = std::move(choose), show_all] { choose(!show_all); });
+        return y + 118 + text_h;
+    }
+    // Returns where the tabs end. In a narrow window they move together, then lose their marks.
+    float draw_tabs(float x, float room) {
+        float names{};
+        for (const auto& listed : pages) names += canvas.measure(info(listed.page).name, t::tab);
+        const float count = static_cast<float>(std::size(pages));
+        const bool marks = names + count * (19 + 14) <= room;
+        const float before = marks ? 19.F : 0.F, between = std::clamp((room - names) / count - before, 10.F, 24.F);
+        for (const auto& listed : pages) {
+            const auto& page = this->info(listed.page);
+            const float w = canvas.measure(page.name, t::tab) + before;
+            const Rect r{x - between / 3, 14, w + between * 2 / 3, 38};
+            const bool chosen = this->open_page == page.page;
+            if (marks) this->mark(page.page, x + 6, r.y + r.h / 2, 11, page.color, t::background);
+            canvas.text(page.name, t::tab, {x + before, r.y, w, r.h}, chosen || this->over(r) ? t::text : t::muted);
+            if (chosen) canvas.fill({x, t::topbar_height - 4, w, 4}, page.color);
+            this->add_hit({r, "tab-" + std::to_string(static_cast<int>(page.page)), [this, to = page.page] { go(to); }});
+            x += w + between;
+        }
+        return x;
+    }
     std::vector<Tile> tiles(Page page) {
         const auto& v = this->shown;
         const auto chosen = [&](const char* key, std::span<const Option> options) { return option_text(options, value_of(v, key)); };
@@ -523,7 +588,7 @@ struct View {
             {L"Focus follows", value_of(v, "CenterMode") != 0 ? chosen("CenterMode", choices::center_mode) + L"\nSmoothing " + format(L"%.0f ms", value_of(v, "GazeSmoothingMs"))
                 : std::wstring(L"Nothing, it stays in place"), L""},
             {L"Eye alignment", is_on(v, "AutoStereoAlignment") ? L"Automatic" : L"Set by hand", L""},
-            {L"Performance overlay", chosen("PerformanceOverlay", choices::overlay), L"", false, [this] { go(Page::diagnostics, L"Performance overlay"); }}};
+            {L"Overlay", chosen("PerformanceOverlay", choices::overlay), L"", false, [this] { go(Page::diagnostics, L"Performance overlay"); }}};
         }
     }
     float draw_section(Page page, float x, float y, float width) {
@@ -707,6 +772,32 @@ struct View {
         }
         return y + height + 18;
     }
+    // A page of settings, with the picture of one eye's view beside it where there is room.
+    float preview_width(float column) const { return column >= 860 && this->open_page != Page::overview && this->open_page != Page::diagnostics ? 300.F : 0.F; }
+    float settings_width(float column) const { const float preview = preview_width(column); return preview > 0 ? column - preview - 24 : std::min(column, 820.F); }
+    float draw_settings(float x, float y, float column, const std::function<float(float x, float y, float width)>& card = {}) {
+        const auto& page = info(this->open_page);
+        const float preview_w = preview_width(column), width = settings_width(column);
+        y = draw_header(page, x, y, width);
+        if (card) y = card(x, y, width);
+        const auto* beside = view_toggle(page);
+        // Stays while the rows scroll.
+        if (preview_w <= 0 || !draw_preview(page.page, x + width + 24, viewport.y + 24, preview_w, viewport.h - 40, beside)) beside = nullptr;
+        y = draw_rows(page.rows(), beside, page.color, x, y, width);
+        y = draw_reset(page, x, y, width);
+        this->jump.clear();
+        return y;
+    }
+    // After everything on the page, which ended at `bottom`.
+    void finish_page(float bottom) {
+        this->scroll_max = std::max(0.F, bottom + this->scroll + 24 - viewport.bottom());
+        if (this->scroll > this->scroll_max) { this->scroll = this->scroll_max; redraw(); }
+    }
+    void draw_scrollbar() {
+        if (this->scroll_max <= 0) return;
+        const float thumb = std::max(36.F, viewport.h * viewport.h / (viewport.h + this->scroll_max));
+        canvas.fill({viewport.right() - 8, viewport.y + (viewport.h - thumb) * this->scroll / this->scroll_max, 4, thumb}, t::switch_off, 2);
+    }
     void draw_failure(float x, float bottom, float width) {
         if (!this->failed || this->message.empty()) return;
         const auto text = wide(this->message);
@@ -796,12 +887,12 @@ struct View {
         default: return false;
         }
     }
-    bool key_down(WPARAM key) {
+    bool key_down(WPARAM key, bool shift = false) {
         if (this->popup.row) return popup_key(key);
         const auto* found = focused_hit();
         const Hit hit = found ? *found : Hit{};
         switch (key) {
-        case VK_TAB: move_focus(GetKeyState(VK_SHIFT) < 0 ? -1 : 1); return true;
+        case VK_TAB: move_focus(shift ? -1 : 1); return true;
         case VK_LEFT: case VK_RIGHT: this->keyboard = true; if (hit.adjust) hit.adjust(key == VK_LEFT ? -1 : 1); redraw(); return true;
         case VK_RETURN: case VK_SPACE: this->keyboard = true; if (hit.click) hit.click(); redraw(); return true;
         case VK_PRIOR: case VK_NEXT: case VK_HOME: case VK_END: {

@@ -38,7 +38,7 @@ bool openxr_ticking{}; // frame_mutex
 std::uint64_t attachment{};
 CheekyRuntimeTickFn runtime_tick{};
 CheekyRuntimeCommandFn runtime_command{};
-CheekyRuntimeSnapshotFn runtime_snapshot{};
+CheekyRuntimeSnapshotFn runtime_snapshot{}, runtime_watch{};
 CheekyRuntimeDetachFn runtime_detach{};
 thread_local bool internal{};
 struct InternalScope { bool prior{internal}; InternalScope() { internal = true; } ~InternalScope() { internal = prior; } };
@@ -148,7 +148,7 @@ void present_frame(IDXGISwapChain* chain, UINT flags) noexcept {
         if (SUCCEEDED(chain->GetPrivateData(color_key,&size,&color)))
             cheeky::standalone::overlay_set_color_space(chain,color);
         cheeky::standalone::OverlayRuntime ui{attachment, runtime_command, runtime_snapshot,
-            host_name()};
+            host_name(), runtime_watch};
         cheeky::standalone::overlay_present(chain, queue.Get(), ui);
         static const char* last_status{};
         const auto status=cheeky::standalone::overlay_status();
@@ -366,6 +366,7 @@ bool start_host(std::uint32_t host,bool vulkan,const wchar_t* config_directory=n
         if (!runtime || !load(runtime,"CheekyRuntime_Start",start) || !load(runtime,"CheekyRuntime_Tick",runtime_tick) ||
             !load(runtime,"CheekyRuntime_Command",runtime_command) || !load(runtime,"CheekyRuntime_Snapshot",runtime_snapshot) ||
             !load(runtime,"CheekyRuntime_Detach",runtime_detach)) { resolve.end("win32",GetLastError()); log_host("Runtime missing or API incompatible"); return false; }
+        load(runtime,"CheekyRuntime_Watch",runtime_watch);
         resolve.end();
         CheekyRuntimeStart input;
         const auto config=settings.wstring();
@@ -418,7 +419,7 @@ extern "C" __declspec(dllexport) VkResult CheekyHost_VulkanPresent(const CheekyV
     if(!present || present->size!=sizeof(*present) || !present->next || !present->present)return VK_ERROR_INITIALIZATION_FAILED;
     if (!first_present.test_and_set(std::memory_order_relaxed))
         log_host("STARTUP milestone=first_game_present api=Vulkan");
-    const cheeky::standalone::OverlayRuntime api{attachment,runtime_command,runtime_snapshot,host_name()};
+    const cheeky::standalone::OverlayRuntime api{attachment,runtime_command,runtime_snapshot,host_name(),runtime_watch};
     return cheeky::standalone::overlay_vulkan_present(*present,api);
 }
 extern "C" __declspec(dllexport) void CheekyHost_VulkanDestroy(VkDevice device,VkSwapchainKHR chain) {

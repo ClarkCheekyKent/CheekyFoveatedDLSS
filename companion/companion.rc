@@ -5,13 +5,6 @@
 // Both are cut from the artwork by tools/make_companion_logo.py.
 IDI_COMPANION ICON "res/companion.ico"
 IDR_LOGO RCDATA "res/logo.png"
-// SIL Open Font License 1.1; see THIRD-PARTY.txt.
-IDR_FONT_DMSANS_REGULAR RCDATA "fonts/dmsans/DMSans-Regular.ttf"
-IDR_FONT_DMSANS_MEDIUM RCDATA "fonts/dmsans/DMSans-Medium.ttf"
-IDR_FONT_DMSANS_SEMIBOLD RCDATA "fonts/dmsans/DMSans-SemiBold.ttf"
-IDR_FONT_JOST_BOLD RCDATA "fonts/jost/Jost-700-Bold.ttf"
-IDR_FONT_JOST_HEAVY RCDATA "fonts/jost/Jost-800-Heavy.ttf"
-IDR_FONT_ALFA_SLAB RCDATA "fonts/alfaslabone/AlfaSlabOne-Regular.ttf"
 
 VS_VERSION_INFO VERSIONINFO
 FILETYPE 1

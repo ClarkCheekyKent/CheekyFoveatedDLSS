@@ -11,6 +11,7 @@ struct OverlayRuntime {
     bool (*command)(std::uint64_t, const char*){};
     bool (*snapshot)(char*, std::uint32_t){};
     const char* host_name{"Standalone"};
+    bool (*watch)(char*, std::uint32_t){}; // A snapshot with the performance overlay's numbers. Optional.
 };
 
 // Call immediately before the real Present, with the queue used to create THIS

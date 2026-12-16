@@ -311,22 +311,9 @@ std::wstring dlss_summary(const Game& game, const Details& details) {
         if (details.dlss.parts & part) parts += (parts.empty() ? L"" : L", ") + std::wstring(name);
     return L"Found: " + (parts.empty() ? std::wstring(L"Streamline") : parts) + L".";
 }
-// Says what is left out in a game without DLSS, and brings it back on request.
 float draw_dlss_note(const Game& game, float x, float y, float width) {
     const auto& details = app.details[game.executable];
-    if (!details.no_dlss()) return y;
-    const std::wstring text = details.show_all ? L"Options that need the game's own DLSS are shown anyway. They do nothing unless the game runs DLSS."
-        : L"Showing Universal DLSS 5 and optical-flow Frame Gen, which work without it.";
-    const float text_h = app.canvas.measure_height(text, t::detail, width - 40), at = y + 52 + text_h;
-    app.panel({x, y, width, 100 + text_h}, t::warning_surface);
-    app.canvas.text(L"No DLSS found in this game", t::strong, {x + 20, y + 12, width - 40, 22}, t::warning);
-    app.canvas.text(text, t::detail, {x + 20, y + 36, width - 40, text_h + 4}, t::text, Align::leading, true);
-    app.canvas.line(x + 20, at, x + width - 20, at, t::line, 1);
-    app.canvas.text(L"Show game-DLSS options anyway", t::strong, {x + 20, at + 12, width - 100, 24}, t::text);
-    app.tint = t::accent;
-    app.switch_control("show-all", x + width - 20, at + 24, details.show_all, {x, at, width, 48},
-        [name = game.executable, on = !details.show_all] { set_show_all(name, on); });
-    return y + 118 + text_h;
+    return details.no_dlss() ? app.draw_no_dlss(details.show_all, [name = game.executable](bool on) { set_show_all(name, on); }, x, y, width) : y;
 }
 float draw_game(const Game& game, float x, float y, float width) {
     auto& canvas = app.canvas;
@@ -345,11 +332,9 @@ float draw_game(const Game& game, float x, float y, float width) {
         : game.enabled ? L"Cheeky starts with this game." : L"Turn on to use Cheeky in this game.";
     const std::wstring dlss = dlss_summary(game, details), rescan = L"Rescan";
     const float rescan_w = game.path.empty() ? 0 : app.button_width(rescan), dlss_room = room - (rescan_w > 0 ? rescan_w + 12 : 0);
-    const float help_h = canvas.measure_height(help, t::detail, room - 60), switch_h = 52 + help_h, chart_h = 84,
+    const float help_h = canvas.measure_height(help, t::detail, room - 60), switch_h = 52 + help_h,
         dlss_h = 52 + std::max(17.F, canvas.measure_height(dlss, t::detail, dlss_room));
-    const bool measured = !app.rates.empty();
-    const std::wstring empty = L"Play with Cheeky on and the frame rate shows up here.";
-    const float rates_h = measured ? 104 + chart_h : 62 + canvas.measure_height(empty, t::detail, room);
+    const float rates_h = app.frame_rate_height(room);
     const Rect card{x, y, width, hero + switch_h + dlss_h + rates_h + 20};
     app.panel(card);
     // The game's icon on a green band, its name on a maroon one below.
@@ -377,31 +362,7 @@ float draw_game(const Game& game, float x, float y, float width) {
     if (rescan_w > 0) app.button("rescan", {x + width - pad - rescan_w, at + 12, rescan_w, t::control_height}, rescan, false, [] { search_dlss(true); }, true);
     at += dlss_h + 8;
     app.rule(x + pad, at, room, t::cream);
-    canvas.text(L"Frame rate", t::section, {x + pad, at + 16, room, 18}, t::text);
-    if (measured) {
-        const auto stat = [&](float sx, const wchar_t* label, double fps, std::uint32_t color) {
-            const float w = canvas.text(format(L"%.0f", fps), t::number, {sx, at + 38, room / 2, 36}, color);
-            canvas.text(label, t::detail, {sx + w + 8, at + 46, room / 2 - w, 24}, t::muted);
-        };
-        stat(x + pad, L"game", app.rates.back().first, t::accent);
-        if (app.rates.back().second > 0) stat(x + pad + room / 2, L"headset", app.rates.back().second, t::frame_gen);
-        app.draw_rates({x + pad, at + 84, room, chart_h - 8});
-    } else canvas.text(empty, t::detail, {x + pad, at + 40, room, 60}, t::muted, Align::leading, true);
-    return card.bottom();
-}
-
-float draw_focus_card(float x, float y, float width) {
-    const auto f = app.focus_area(Page::upscaling);
-    const Rect card{x, y, width, 166};
-    const bool hot = app.over(card);
-    app.panel(card, hot ? t::raised : t::surface);
-    app.draw_eye({x + 18, y + 18, 136, 130}, f, !app.game_dlss || is_on(app.shown, "Enabled") ? t::upscaling : t::muted);
-    const float at = x + 172, room = width - 190;
-    const auto* title = app.canvas.measure(L"Focus area", t::section) <= room ? L"Focus area" : L"Focus";
-    app.canvas.text(title, t::section, {at, y + 20, room, 18}, t::text);
-    app.canvas.text(percent(f.w * f.h), t::number, {at, y + 46, room, 36}, t::accent);
-    app.canvas.text(f.follows ? L"of the image, following your eyes" : L"of the image, in a fixed place", t::detail, {at, y + 86, room, 52}, t::muted, Align::leading, true);
-    app.add_hit({card, "focus-card", [] { app.go(Page::upscaling, L"Focus area"); }, {}, {}, true}, t::radius);
+    app.draw_frame_rate(x + pad, at, room);
     return card.bottom();
 }
 
@@ -551,7 +512,7 @@ float draw_overview(const Game& game, float x, float y, float width) {
     const bool side_by_side = width >= 720;
     const float left = side_by_side ? std::min(330.F, width * .36F) : width;
     float bottom = draw_game(game, x, y, left);
-    if (side_by_side) bottom = draw_focus_card(x, bottom + 16, left);
+    if (side_by_side) bottom = app.draw_focus_card(x, bottom + 16, left);
     const float right_x = side_by_side ? x + left + 24 : x, right_w = side_by_side ? width - left - 24 : width;
     float at = draw_hint(game, right_x, side_by_side ? y : bottom + 20, right_w);
     at = draw_dlss_note(game, right_x, at, right_w);
@@ -632,24 +593,7 @@ void draw_topbar(float width) {
     if (!game) return;
     const bool busy = starting(game->executable);
     const std::wstring launch_label = game->pid ? L"" : busy ? L"Starting..." : L"Launch " + short_code(game->name);
-    // In a narrow window the tabs move together, then lose their marks.
-    float names{};
-    for (const auto& listed : pages) names += canvas.measure(app.info(listed.page).name, t::tab);
-    const float tabs_room = bar.w - 48 - (launch_label.empty() ? 0 : canvas.measure(launch_label, t::launch) + 72), count = static_cast<float>(std::size(pages));
-    const bool marks = names + count * (19 + 14) <= tabs_room;
-    const float before = marks ? 19.F : 0.F, between = std::clamp((tabs_room - names) / count - before, 10.F, 24.F);
-    float x = bar.x + 28;
-    for (const auto& listed : pages) {
-        const auto& page = app.info(listed.page);
-        const float w = canvas.measure(page.name, t::tab) + before;
-        const Rect r{x - between / 3, 14, w + between * 2 / 3, 38};
-        const bool chosen = app.open_page == page.page;
-        if (marks) app.mark(page.page, x + 6, r.y + r.h / 2, 11, page.color, t::background);
-        canvas.text(page.name, t::tab, {x + before, r.y, w, r.h}, chosen || app.over(r) ? t::text : t::muted);
-        if (chosen) canvas.fill({x, t::topbar_height - 4, w, 4}, page.color);
-        app.add_hit({r, "tab-" + std::to_string(static_cast<int>(page.page)), [to = page.page] { app.go(to); }});
-        x += w + between;
-    }
+    const float x = app.draw_tabs(bar.x + 28, bar.w - 48 - (launch_label.empty() ? 0 : canvas.measure(launch_label, t::launch) + 72));
     float right = bar.right() - 20;
     if (!game->pid) {
         const auto& label = launch_label;
@@ -680,8 +624,7 @@ void draw() {
     app.canvas.fill({0, 0, width, height}, t::background);
     app.canvas.wear({0, 0, width, height}, .09F, t::cream);
     const Rect view = app.viewport = {t::rail_width, t::topbar_height, width - t::rail_width, height - t::topbar_height};
-    const float column = std::min(view.w - 56, 1240.F), preview_w = column >= 860 && app.loaded && app.open_page != Page::overview && app.open_page != Page::diagnostics ? 300.F : 0.F,
-        page_width = preview_w > 0 ? column - preview_w - 24 : std::min(column, 820.F), x = view.x + 28, top = view.y + 24 - app.scroll;
+    const float column = std::min(view.w - 56, 1240.F), x = view.x + 28, top = view.y + 24 - app.scroll;
     app.canvas.push_clip(view);
     float bottom = top;
     const auto* selected = current_game();
@@ -689,24 +632,10 @@ void draw() {
     else if (!app.loaded) {} // The first read takes a moment; a failure is shown below.
     else if (app.open_page == Page::overview) bottom = draw_overview(*selected, x, top, column);
     else if (app.open_page == Page::diagnostics) bottom = draw_diagnostics(*selected, x, top, column);
-    else {
-        const auto& page = app.info(app.open_page);
-        bottom = app.draw_header(page, x, top, page_width);
-        if (app.open_page == Page::dlss5) bottom = draw_nr_card(x, bottom, page_width);
-        const auto* beside = app.view_toggle(page);
-        // Stays while the rows scroll.
-        if (preview_w <= 0 || !app.draw_preview(app.open_page, x + page_width + 24, view.y + 24, preview_w, view.h - 40, beside)) beside = nullptr;
-        bottom = app.draw_rows(page.rows(), beside, page.color, x, bottom, page_width);
-        bottom = app.draw_reset(page, x, bottom, page_width);
-        app.jump.clear();
-    }
-    app.scroll_max = std::max(0.F, bottom + app.scroll + 24 - view.bottom());
-    if (app.scroll > app.scroll_max) { app.scroll = app.scroll_max; app.redraw(); }
-    app.draw_failure(x, view.bottom() - 16, page_width);
-    if (app.scroll_max > 0) {
-        const float thumb = std::max(36.F, view.h * view.h / (view.h + app.scroll_max));
-        app.canvas.fill({view.right() - 8, view.y + (view.h - thumb) * app.scroll / app.scroll_max, 4, thumb}, t::switch_off, 2);
-    }
+    else bottom = app.draw_settings(x, top, column, app.open_page == Page::dlss5 ? draw_nr_card : nullptr);
+    app.finish_page(bottom);
+    app.draw_failure(x, view.bottom() - 16, app.settings_width(column));
+    app.draw_scrollbar();
     app.canvas.pop_clip();
     draw_topbar(width);
     draw_rail(height);
@@ -790,7 +719,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
         if (LOWORD(lparam) != HTCLIENT) break;
         SetCursor(LoadCursorW(nullptr, app.popup.row || app.hit_at(app.mouse_x, app.mouse_y) ? IDC_HAND : IDC_ARROW));
         return TRUE;
-    case WM_KEYDOWN: if (app.key_down(wparam)) return 0; break;
+    case WM_KEYDOWN: if (app.key_down(wparam, GetKeyState(VK_SHIFT) < 0)) return 0; break;
     case WM_KILLFOCUS: app.popup = {}; app.redraw(); return 0;
     case worker_message: if (app.worker) receive_update(); return 0;
     case install_message: installed_nr_result(static_cast<DWORD>(wparam)); return 0;

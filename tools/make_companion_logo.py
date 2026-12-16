@@ -1,5 +1,6 @@
 """Cuts the round badge out of the logo artwork: companion/res/logo.png for the
-app and companion/res/companion.ico. Usage: make_companion_logo.py ARTWORK.png"""
+app, companion/res/companion.ico, and standalone/menu_logo.rgba for the menu in
+the game, which has no PNG reader. Usage: make_companion_logo.py ARTWORK.png"""
 import sys
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter
@@ -26,8 +27,11 @@ def icon(art, size):
 
 def main():
     art = Image.open(sys.argv[1]).convert("RGB")
-    res = Path(__file__).resolve().parents[1] / "companion" / "res"
-    cut(art, CENTER, RADIUS).resize((512, 512), Image.LANCZOS).save(res / "logo.png", optimize=True)
+    root = Path(__file__).resolve().parents[1]
+    res = root / "companion" / "res"
+    logo = cut(art, CENTER, RADIUS).resize((512, 512), Image.LANCZOS)
+    logo.save(res / "logo.png", optimize=True)
+    (root / "standalone" / "menu_logo.rgba").write_bytes(logo.resize((160, 160), Image.LANCZOS).tobytes())
     icons = [icon(art, size) for size in (256, 64, 48, 32, 24, 20, 16)]
     icons[0].save(res / "companion.ico", sizes=[i.size for i in icons], append_images=icons[1:])
 

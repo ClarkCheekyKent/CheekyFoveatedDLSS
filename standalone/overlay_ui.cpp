@@ -1573,7 +1573,8 @@ void draw_donate_button(OverlayUiState& state) {
         state.message = "Could not open the donation page in your browser.";
 }
 
-void draw_overlay_ui(OverlayUiState& r,const OverlayRuntime& runtime,InputState& input,const char* renderer,const char* status,bool& open) {
+#ifdef CHEEKY_OLD_MENU
+void draw_old_menu(OverlayUiState& r,const OverlayRuntime& runtime,InputState& input,const char* renderer,const char* status,bool& open) {
     refresh(r, runtime);
     if (const auto rebound = consume_menu_key_rebind(input)) {
         if (rebound != VK_ESCAPE) {
@@ -1624,6 +1625,7 @@ void draw_overlay_ui(OverlayUiState& r,const OverlayRuntime& runtime,InputState&
                         r.menu_key_error = save_menu_key(input, VK_F8) ? "" : "Could not save the menu key.";
                 }
                 if (!r.menu_key_error.empty()) ImGui::TextWrapped("%s", r.menu_key_error.c_str());
+                if (ImGui::Button("Use the new menu")) choose_old_menu(input, false);
                 bool headset_pointer = input.headset_pointer.load();
                 if (ImGui::Checkbox("VR controllers and hands control the menu", &headset_pointer))
                     r.menu_key_error = save_headset_pointer(input, headset_pointer) ? "" : "Could not save the menu pointer setting.";
@@ -1741,10 +1743,16 @@ void draw_overlay_ui(OverlayUiState& r,const OverlayRuntime& runtime,InputState&
             commit(r, runtime, configured);
         }
     }
-    const auto position = ImGui::GetWindowPos();
-    const auto size = ImGui::GetWindowSize();
-    r.menu_x = position.x; r.menu_y = position.y;
-    r.menu_width = size.x; r.menu_height = size.y;
     ImGui::End();
+}
+#endif
+
+void draw_overlay_ui(OverlayUiState& r,const OverlayRuntime& runtime,InputState& input,const char* renderer,const char* status,bool& open) {
+#ifdef CHEEKY_OLD_MENU
+    if (old_menu_chosen(input)) { draw_old_menu(r, runtime, input, renderer, status, open); return; }
+#else
+    (void)status;
+#endif
+    r.menu.draw(runtime, input, renderer, open);
 }
 }

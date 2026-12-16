@@ -7,6 +7,10 @@
   <ItemGroup>
     <ClCompile Include="standalone\overlay.cpp" />
     <ClCompile Include="standalone\overlay_ui.cpp" />
+    <ClCompile Include="standalone\menu.cpp" />
+    <ClCompile Include="standalone\menu_canvas.cpp" />
+    <ResourceCompile Include="standalone\menu.rc" />
+    <ResourceCompile Include="companion\fonts.rc" />
     <ClCompile Include="standalone\overlay_input.cpp" />
     <ClCompile Include="uevr\settings_io.cpp" />
     <ClCompile Include="src\settings.cpp" />
@@ -19,6 +23,7 @@
     <ClCompile Include="third_party\reshade\deps\imgui\backends\imgui_impl_dx11.cpp" />
     <ClCompile Include="third_party\reshade\deps\imgui\backends\imgui_impl_dx12.cpp" />
     <ClCompile Include="tests\overlay_tests.cpp" />
+    <ClCompile Include="tests\menu_tests.cpp" />
     <ClCompile Include="tests\vulkan_overlay_tests.cpp" />
     <ClCompile Include="third_party\reshade\deps\minhook\src\buffer.c" />
     <ClCompile Include="third_party\reshade\deps\minhook\src\hook.c" />

@@ -1,0 +1,4 @@
+#include "../companion/resources.h"
+
+// 160 x 160 RGBA, made by tools/make_companion_logo.py.
+IDR_LOGO RCDATA "menu_logo.rgba"

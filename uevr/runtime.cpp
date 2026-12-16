@@ -1228,19 +1228,29 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Snapshot(char* output, std::
         memcpy(output, text.c_str(), text.size()+1); return true;
     } catch (...) { return false; }
 }
+static std::string watched_snapshot(State& s) { // With the performance overlay's numbers.
+    performance_watched_at = GetTickCount64();
+    std::string text, numbers;
+    { std::lock_guard lock(s.mutex); text = snapshot_locked(s); }
+    { std::lock_guard lock(performance_numbers.mutex); if (GetTickCount64() - performance_numbers.at < 3000) numbers = performance_numbers.json; }
+    if (const auto end = text.rfind('}'); end != text.npos && !numbers.empty()) text.insert(end, ",\"performance_overlay\":" + numbers);
+    return text;
+}
+extern "C" __declspec(dllexport) bool CheekyRuntime_Watch(char* output, std::uint32_t capacity) {
+    try {
+        if (!output || !capacity) return false;
+        const auto text = watched_snapshot(state());
+        if (text.size() >= capacity) { output[0] = 0; return false; }
+        memcpy(output, text.c_str(), text.size() + 1);
+        return true;
+    } catch (...) { return false; }
+}
 // The companion pipe offers what the in-process hosts already have, nothing more.
 static std::string companion_request(const std::string& request) {
     auto& s = state();
     try {
         if (request == "snapshot") { std::lock_guard lock(s.mutex); return "ok\n" + snapshot_locked(s); }
-        if (request == "watch") { // The same, with the performance overlay's numbers.
-            performance_watched_at = GetTickCount64();
-            std::string text, numbers;
-            { std::lock_guard lock(s.mutex); text = snapshot_locked(s); }
-            { std::lock_guard lock(performance_numbers.mutex); if (GetTickCount64() - performance_numbers.at < 3000) numbers = performance_numbers.json; }
-            if (const auto end = text.rfind('}'); end != text.npos && !numbers.empty()) text.insert(end, ",\"performance_overlay\":" + numbers);
-            return "ok\n" + text;
-        }
+        if (request == "watch") return "ok\n" + watched_snapshot(s);
         const bool ok = CheekyRuntime_Command(active_attachment.load(), request.c_str());
         std::string shown = request.substr(0, 200);
         std::replace_if(shown.begin(), shown.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');

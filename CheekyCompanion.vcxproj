@@ -11,6 +11,7 @@
     <ClCompile Include="src\settings.cpp" />
     <ClCompile Include="src\foveation.cpp" />
     <ResourceCompile Include="companion\companion.rc" />
+    <ResourceCompile Include="companion\fonts.rc" />
     <Manifest Include="companion\companion.manifest" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

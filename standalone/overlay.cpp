@@ -506,7 +506,7 @@ void publish_headset(Renderer& r) {
     if (r.xr_menu_owner) return;
     if (!r.vr_overlay || !r.vr_system || r.vr_handle == vr::k_ulOverlayHandleInvalid) return;
     const auto display = ImGui::GetIO().DisplaySize;
-    if (display.x <= 0 || display.y <= 0 || r.menu_width <= 0 || r.menu_height <= 0) return;
+    if (display.x <= 0 || display.y <= 0) return;
     if (!r.vr_canvas_anchored) {
         vr::TrackedDevicePose_t head{};
         r.vr_system->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0, &head, 1);
