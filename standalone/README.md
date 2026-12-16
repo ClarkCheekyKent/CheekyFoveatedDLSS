@@ -77,18 +77,19 @@ The desktop app lists games that are on, running, or have saved settings. Use
 **Add a game** to choose another game's program file.
 
 - **Settings** change a running game at once. Otherwise they are saved for its
-  next launch. Frame release, GPU queue, quad-view and calibration options stay
-  in the F8 menu.
+  next launch. The F8 menu in the game has the same pages.
 - **Locate nvngx_dlssnr.dll** copies your own DLSS 5 file into the OpenXR support
   folder, where every game turned on here finds it. Windows asks for permission.
   The app warns if the file has no valid NVIDIA signature. A different file
   already there is kept as `nvngx_dlssnr.dll.bak`.
-- Games that start Cheeky another way (`dxgi.dll`, ASI, ReShade or UEVR) are not
+- Games that Cheeky's UEVR plugin runs in appear after their first start. See
+  [Games with UEVR](../USAGE.md#games-with-uevr).
+- Games that start Cheeky another way (`dxgi.dll`, ASI or ReShade) are not
   controlled by the app.
 
 #### Control from another program
 
-A game started this way can be controlled by other programs of the same Windows
+A game started this way, or by the UEVR plugin, can be controlled by other programs of the same Windows
 user. `cheeky-ctl.exe`, built to `bin\Release`, is the command-line example:
 
 ```powershell
@@ -176,11 +177,11 @@ swap-chain creation.
 
 ## Settings and diagnostics
 
-Press **F8** by default to open or close Cheeky's desktop overlay. The **General** tab
-lets you change the menu key and shows compatibility controls and runtime status.
-Its other tabs provide DLSS-SR, gaze/stereo, DLSS-FG, DLSS-NR and diagnostics controls.
-Changes are saved automatically. The menu key is saved in `CheekyOverlay.ini`
-beside the host DLL; use **Reset to F8** in General to restore the default.
+Press **F8** by default to open or close Cheeky's menu. Its pages are those of the
+Companion app: Overview, Upscaling, Frame Gen, DLSS 5, Headset and Diagnostics.
+Changes are saved automatically. **This menu**, on the Overview page, changes the menu
+key and the size of the menu. The key is saved in `CheekyOverlay.ini` beside the host
+DLL; **Use F8** restores the default.
 Pause the game when changing settings if it continues to react to keys while
 the menu is open; some games poll input outside Windows message handling.
 An open menu stays visible when the game loses desktop focus, as long as the
@@ -241,7 +242,7 @@ as a floating panel in the headset, including the mouse cursor. Point a VR
 controller at it to use SteamVR's laser pointer, click/drag and scroll controls.
 The stage has a gentle curve and stays anchored in the room. Wide canvases use
 up to 120 degrees of curvature; larger canvases scale down to fit.
-Drag the title bar or empty window space
+Drag the empty part of the top bar
 with either input to move the same window in both views; resize from its border
 or corner. The desktop canvas is placed in front of you on first opening, with
 the same left/right window placement as the desktop. Closing and reopening

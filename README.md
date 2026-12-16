@@ -31,8 +31,8 @@ Use the **Standalone** ZIP for native DLSS games: extract `dxgi.dll` and the
 `CheekyFoveatedDLSS` folder beside the game executable. If `dxgi.dll` already
 exists, do not overwrite it.
 
-Press **F8** by default for Cheeky's in-game controls. The standalone menu key
-can be changed in its General tab. [Installation, layout and limitations](standalone/README.md)
+Press **F8** by default for Cheeky's in-game controls. The menu key
+can be changed on its Overview page. [Installation, layout and limitations](standalone/README.md)
 
 Complete the OpenXR setup below when using OpenXR. The overlay controls appear on
 the desktop; an in-headset settings menu is not included.

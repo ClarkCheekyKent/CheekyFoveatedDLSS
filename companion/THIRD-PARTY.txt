@@ -18,15 +18,15 @@ Sim-QVFR by Williem3
 
 Alfa Slab One (https://fonts.google.com/specimen/Alfa+Slab+One)
   Copyright 2016 The Alfa Slab One Project Authors. SIL Open Font License 1.1.
-  Embedded in CheekyCompanion.exe and CheekyOpenXRLayer.dll.
+  Embedded in CheekyCompanion.exe, CheekyFoveatedDLSSHost.dll and CheekyOpenXRLayer.dll.
   License: companion/fonts/alfaslabone/OFL.txt
 
 DM Sans (https://github.com/googlefonts/dm-fonts)
   Copyright 2014 The DM Sans Project Authors. SIL Open Font License 1.1.
-  Embedded in CheekyCompanion.exe as three fixed weights made from the
+  Embedded in CheekyCompanion.exe and CheekyFoveatedDLSSHost.dll as three fixed weights made from the
   variable font. License: companion/fonts/dmsans/OFL.txt
 
 Jost (https://github.com/indestructible-type/Jost)
   Copyright 2020 The Jost Project Authors. SIL Open Font License 1.1.
-  Embedded in CheekyCompanion.exe and CheekyOpenXRLayer.dll.
+  Embedded in CheekyCompanion.exe, CheekyFoveatedDLSSHost.dll and CheekyOpenXRLayer.dll.
   License: companion/fonts/jost/OFL.txt

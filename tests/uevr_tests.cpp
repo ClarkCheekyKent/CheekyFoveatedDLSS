@@ -8,6 +8,7 @@
 #include "gpu_memory.hpp"
 #include "support_bundle.hpp"
 #include "../shared/cheeky_fg_bridge.hpp"
+#include "../shared/companion.hpp"
 #include "../shared/cheeky_nr_universal.hpp"
 #include "../shared/cheeky_fg_shader11.hpp"
 #include "../shared/cheeky_xr_borders.hpp"
@@ -371,6 +372,13 @@ int main(int argc, char** argv) {
         wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
         const auto bin = std::filesystem::path(exe).parent_path();
         if (argc > 1 && std::string(argv[1]) == "--menu") return run_uevr_menu_tests(bin);
+        // The runtime lists this program as a game that UEVR starts.
+        const struct Unlist {
+            std::wstring name;
+            ~Unlist() {
+                for (const auto* key : {cheeky::companion::uevr_key, cheeky::companion::paths_key}) RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name.c_str());
+            }
+        } unlist{cheeky::companion::lower(std::filesystem::path(exe).filename().wstring())};
         // Windows reuses PIDs. Keep fixtures from earlier runs from masquerading
         // as the files and reports produced by this invocation.
         const auto run = std::to_wstring(GetCurrentProcessId()) + L"-" +

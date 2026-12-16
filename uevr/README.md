@@ -14,7 +14,7 @@ Setup 6.3 or newer, then run this from the repository root:
 ```
 
 This builds the Release solution, runs the tests, rebuilds the OpenXR layer
-installer, and packages the plugin DLL, processing runtime, Lua script, licenses,
+installer, and packages the plugin DLL, processing runtime, F8 menu, Lua script, licenses,
 and `OpenXR/CheekyOpenXRSetup.exe` into
 `bin/Release/CheekyFoveatedDLSS-<version>-UEVR-release.zip`. The packager verifies
 every ZIP payload against its staged SHA-256 hash and prints the archive hash.
@@ -36,6 +36,7 @@ plugins/
   CheekyFoveatedDLSS.dll
   CheekyFoveatedDLSS/
     CheekyFoveatedDLSSRuntime.dll
+    CheekyFoveatedDLSSHost.dll
 scripts/
   cheeky_foveated_dlss.lua
 ```
@@ -56,6 +57,18 @@ restart and preserves processing settings. Replace the Lua script and DLLs
 together when updating.
 
 The OpenXR installation is shared across games. Install all plugin files and the layer from the same release when updating.
+
+## Companion app and F8 menu
+
+Cheeky Companion, which `OpenXR/CheekyOpenXRSetup.exe` installs, also controls games
+that run this plugin. The game appears in it after its first start. See
+[Games with UEVR](../USAGE.md#games-with-uevr).
+
+**F8 menu on the desktop and in the headset (new)**, in the Cheeky panel, adds the menu
+of Cheeky's other versions. It is off by default and the choice is kept per game, in
+`cheeky_menu.txt` beside `cheeky.txt`. `CheekyFoveatedDLSSHost.dll` is loaded only when
+it is on. With SteamVR, or with the OpenXR layer installed, the menu also appears in the
+headset. This still needs testing in real games.
 
 ## First-use check
 

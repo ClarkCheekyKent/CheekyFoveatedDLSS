@@ -86,14 +86,13 @@ card adds frame times, the slowest 1% of frames, late frames and video memory.
 A frame counts as late when it takes 1.3 times the time the headset gives it.
 The dashed line in the graph is that time.
 
-Turn it on in the Companion app under **Diagnostics**, or in the F8 menu under
-**General**. It is off by default, and works in OpenXR games in DX11 and DX12.
+Turn it on under **Diagnostics** in the Companion app or the F8 menu. It is off by default, and works in OpenXR games in DX11 and DX12.
 Straight ahead is where the headset was last recentered.
 
 ## Companion app
 
-The Companion app holds the settings of each OpenXR game. They can be changed
-while the game runs or before it starts.
+The Companion app holds the settings of each OpenXR game, and of each game played
+with Cheeky's UEVR plugin. They can be changed while the game runs or before it starts.
 
 - A page shows only what has an effect in the game. Upscaling presets follow what
   the game last used: DLSS Super Resolution or Ray Reconstruction. Quad-view
@@ -108,6 +107,31 @@ while the game runs or before it starts.
   logs, the game's settings, recent crashes and graphics driver resets from Windows,
   and the DLSS versions in the game's folder. Your user folder's name is removed from
   the text files. Look through the ZIP before you share it.
+
+### Games with UEVR
+
+A game appears in the app the first time Cheeky starts in it through UEVR, and is
+marked **with UEVR**. **Launch** starts the game; inject UEVR as usual, and the app
+connects by itself. The on/off switch is the same one as **Enable Cheeky for this
+game** in UEVR's menu and takes effect the next time UEVR starts with the game.
+Settings stay in UEVR's folder for the game, so both menus show the same values.
+
+Only one part of Cheeky can run a game. If a game is on in the app and in UEVR's
+menu, **Diagnostics** says so and offers to leave it to UEVR.
+
+## F8 menu
+
+F8 opens Cheeky's menu over the game, on the desktop and in the headset. It has the
+same pages and settings as the Companion app, so either can be used.
+
+- Drag the empty part of its top bar to move it, and a lower corner or an edge to resize it.
+- **Overview > This menu** changes the menu key, turns VR controllers and hands on
+  or off as pointers, and sets the size of the text and controls.
+- **Diagnostics** shows the live numbers, resets all settings and creates a support ZIP.
+
+In UEVR games this menu is off by default. Turn on **F8 menu on the desktop and in
+the headset (new)** in UEVR's menu under **LuaLoader > Cheeky Foveated DLSS**. The
+controls in UEVR's own menu stay as they are.
 
 ## Experimental DLSS-NR support
 
@@ -316,10 +340,10 @@ game's own PVR session. It never loads or initializes a VR runtime and never
 creates a second session. The combined gaze of both eyes is projected into each
 submitted eye view, as Pimax's OpenXR eye gaze interaction reports it.
 
-Enable and calibrate eye tracking in Pimax Play first. Then check **Diagnostics >
-Eye tracking details > LibOVR runtime** in the F8 menu: **Game PVR session found**
-and **Eye tracker supplying gaze** should both read Yes, even with **Fixed**
-placement selected. Eye calibration reports the **LibOVR** backend.
+Enable and calibrate eye tracking in Pimax Play first. To check it, create a support
+ZIP while the game runs: in `diagnostics.json`, under `libovr` and `pvr`,
+`session_captured` and `gaze_valid` should both be true, even with **Fixed** placement
+selected. Eye calibration reports the **LibOVR** backend.
 
 Limits: eye calibration supports D3D11 LibOVR swap chains, including D3D12
 rendering transferred into those D3D11 textures. Native D3D12 LibOVR swap-chain
