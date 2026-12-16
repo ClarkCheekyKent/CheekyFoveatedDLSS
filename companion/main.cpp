@@ -34,15 +34,15 @@ struct PageInfo {
     Page page;
     const wchar_t* name;
     const wchar_t* summary;
-    std::uint32_t color;
+    std::uint32_t color, block; // Light ink, and the printed block behind its title.
     const std::vector<Row>& (*rows)();
     const char* key; // Turns the whole section on; null when nothing does.
 };
-const PageInfo pages[]{{Page::overview, L"Overview", L"", t::accent, nullptr, nullptr},
-    {Page::upscaling, L"Upscaling", L"Full quality where you look, less work around it", t::upscaling, rows::upscaling, "Enabled"},
-    {Page::frame_gen, L"Frame Gen", L"Extra frames between the game's own", t::frame_gen, rows::frame_gen, "FgEnabled"},
-    {Page::dlss5, L"DLSS 5", L"Neural rendering for the headset image", t::dlss5, rows::dlss5, "NrEnabled"},
-    {Page::headset, L"Headset", L"Where the focus area sits in each eye", t::headset, rows::headset, nullptr}};
+const PageInfo pages[]{{Page::overview, L"Overview", L"", t::accent, t::maroon, nullptr, nullptr},
+    {Page::upscaling, L"Upscaling", L"Full quality where you look, less work around it", t::upscaling, t::upscaling_block, rows::upscaling, "Enabled"},
+    {Page::frame_gen, L"Frame Gen", L"Extra frames between the game's own", t::frame_gen, t::frame_gen_block, rows::frame_gen, "FgEnabled"},
+    {Page::dlss5, L"DLSS 5", L"Neural rendering for the headset image", t::dlss5, t::dlss5_block, rows::dlss5, "NrEnabled"},
+    {Page::headset, L"Headset", L"Where the focus area sits in each eye", t::headset, t::headset_block, rows::headset, nullptr}};
 const PageInfo& info(Page page) { return pages[static_cast<int>(page)]; }
 
 // Something that reacts to the pointer or keyboard, recorded as it is drawn.
@@ -286,13 +286,42 @@ void mark(Page page, float cx, float cy, float size, std::uint32_t color, std::u
         break;
     }
 }
-// Cheeky's rings, cut off by the card they decorate.
-void rings(const Rect& card, float cx, float cy, float size, std::uint32_t color) {
-    app.canvas.push_clip(card);
-    app.canvas.circle(cx, cy, size, {color, .07F});
-    app.canvas.circle(cx, cy, size * .66F, {color, .08F});
-    app.canvas.circle(cx, cy, size * .33F, {color, .12F});
-    app.canvas.pop_clip();
+void sparkle(float cx, float cy, float r, Color color) {
+    const auto at = [&](float dx, float dy) { return D2D1::Point2F(cx + dx * r, cy + dy * r); };
+    app.canvas.polygon({at(0, -1), at(.2F, -.2F), at(1, 0), at(.2F, .2F), at(0, 1), at(-.2F, .2F), at(-1, 0), at(-.2F, -.2F)}, color);
+}
+// The logo's checkered sparkle: a plus of small squares.
+void pixels(float cx, float cy, float s, Color color) {
+    for (const auto& [x, y] : {std::pair{0, -1}, {-1, 0}, {1, 0}, {0, 1}}) app.canvas.fill({cx + (x - .5F) * s, cy + (y - .5F) * s, s, s}, color);
+}
+// The logo's rainbow: bands around a point, outermost first. The card they decorate cuts them off.
+void rainbow(const Rect& card, float cx, float cy, float outer, float band, std::uint32_t inside) {
+    auto& canvas = app.canvas;
+    canvas.push_clip(card);
+    float r = outer;
+    for (const auto color : {t::cream, t::maroon, t::tan, t::navy}) {
+        canvas.circle(cx, cy, r, t::maroon_deep); // A thin printed edge between the bands.
+        canvas.circle(cx, cy, r - 1, color);
+        r -= band;
+    }
+    canvas.circle(cx, cy, r, inside);
+    canvas.pop_clip();
+}
+// A printed block with the logo's double ring as its border, worn at the end.
+void badge(const Rect& r, std::uint32_t color) {
+    app.canvas.fill(r, color, t::radius);
+}
+void badge_finish(const Rect& r) {
+    app.canvas.stroke(r, t::cream, 2, t::radius);
+    app.canvas.stroke(r.inset(5, 5), {t::cream, .55F}, 1, t::radius - 3);
+    app.canvas.wear(r, .34F, t::navy);
+}
+// An ordinary card: thin double outline and a little grain.
+void panel(const Rect& r, std::uint32_t color = t::surface) {
+    app.canvas.fill(r, color, t::radius);
+    app.canvas.wear(r, .05F, t::cream);
+    app.canvas.stroke(r, {t::cream, .26F}, 1, t::radius);
+    app.canvas.stroke(r.inset(3, 3), {t::cream, .1F}, 1, t::radius - 2);
 }
 
 // ---- Focus area ----
@@ -334,7 +363,7 @@ void draw_preview(Page page, float x, float y, float width) {
     const bool whole = f.w >= .995F && f.h >= .995F;
     const std::wstring note = whole ? L"The whole image is treated the same." : f.follows ? L"Moves with your eyes. Shown looking straight ahead." : L"Stays in this place in both eyes.";
     const float eye = width - 40, eye_h = eye * .96F, note_h = app.canvas.measure_height(note, t::detail, eye);
-    app.canvas.fill({x, y, width, 144 + eye_h + note_h}, t::surface, t::radius);
+    panel({x, y, width, 144 + eye_h + note_h});
     mark(page, x + 27, y + 28, 11, color, t::surface);
     app.canvas.text(L"One eye's view", t::section, {x + 42, y + 18, eye, 20}, t::text);
     draw_eye({x + 20, y + 52, eye, eye_h}, f, color);
@@ -403,6 +432,10 @@ void draw_slider(const Row& row, float right, float middle) {
 }
 
 // ---- Pages ----
+void rule(float x, float y, float width, Color color) {
+    app.canvas.fill({x, y - 2, width, 2}, color);
+    app.canvas.fill({x, y + 2, width, 1}, {color.rgb, color.alpha * .5F});
+}
 float draw_rows(const std::vector<Row>& rows, std::uint32_t color, float x, float y, float width) {
     constexpr float pad = 20;
     const auto text_room = [&](const Row& row) {
@@ -425,11 +458,12 @@ float draw_rows(const std::vector<Row>& rows, std::uint32_t color, float x, floa
         if (placed.empty()) continue;
         if (heading) {
             if (app.jump == heading->label) { app.scroll += y - t::topbar_height - 12; app.jump.clear(); redraw(); }
-            const float label = app.canvas.text(heading->label, t::section, {x, y + 12, width, 20}, t::text);
-            app.canvas.fill({x + label + 12, y + 21, width - label - 12, 2}, {color, .8F}, 1);
+            sparkle(x + 7, y + 22, 8, t::cream);
+            const float label = app.canvas.text(heading->label, t::section, {x + 22, y + 12, width, 20}, t::text);
+            rule(x + label + 34, y + 22, width - label - 34, color);
             y += 42;
         }
-        app.canvas.fill({x, y, width, total}, t::surface, t::radius);
+        panel({x, y, width, total});
         for (const auto& [placed_row, height] : placed) {
             const auto& row = *placed_row;
             const float middle = y + height / 2, right = x + width - pad, room = text_room(row);
@@ -454,7 +488,7 @@ float draw_nr_card(float x, float y, float width) {
     const float button_w = button_width(label), room = width - button_w - 60;
     const std::wstring help = app.nr_installed ? L"Every OpenXR game you turn on can use it." : L"Choose your copy of NVIDIA's file. Cheeky copies it to its own folder for every OpenXR game.";
     const float height = std::max(76.F, app.canvas.measure_height(help, t::detail, room) + 54);
-    app.canvas.fill({x, y, width, height}, app.nr_installed ? t::live_surface : t::warning_surface, t::radius);
+    panel({x, y, width, height}, app.nr_installed ? t::live_surface : t::warning_surface);
     app.canvas.text(app.nr_installed ? L"DLSS 5 file installed" : L"DLSS 5 file not installed", t::strong, {x + 20, y + 14, room, 22}, app.nr_installed ? t::live : t::warning);
     app.canvas.text(help, t::detail, {x + 20, y + 38, room, height}, t::text, Align::leading, true);
     button("nr-locate", {x + width - button_w - 20, y + (height - t::control_height) / 2, button_w, t::control_height}, label, !app.nr_installed, locate_nr, true);
@@ -462,12 +496,15 @@ float draw_nr_card(float x, float y, float width) {
 }
 
 float draw_header(const PageInfo& page, float x, float y, float width) {
-    const Rect card{x, y, width, 92};
-    app.canvas.fill(card, page.color, t::radius);
-    rings(card, card.right() - 58, y + 34, 96, t::on_accent);
-    mark(page.page, x + 33, y + 33, 14, t::on_accent, page.color);
-    app.canvas.text(page.name, t::hero, {x + 52, y + 14, width - 150, 38}, t::on_accent);
-    app.canvas.text(page.summary, t::strong, {x + 24, y + 56, width - 150, 22}, t::on_accent);
+    const Rect card{x, y, width, 104};
+    badge(card, page.block);
+    rainbow(card.inset(2, 2), card.right() - 92, card.bottom() + 8, 92, 13, page.block);
+    sparkle(card.right() - 206, y + 30, 11, t::cream);
+    pixels(card.right() - 184, y + 52, 4, t::cream);
+    mark(page.page, x + 33, y + 39, 14, t::cream, page.block);
+    app.canvas.text(page.name, t::hero, {x + 52, y + 20, width - 250, 38}, t::text);
+    app.canvas.text(page.summary, t::strong, {x + 24, y + 63, width - 230, 22}, t::text);
+    badge_finish(card);
     return card.bottom() + 14;
 }
 // What to do next, or what is going on.
@@ -480,7 +517,7 @@ float draw_hint(const Game& game, float x, float y, float width) {
         : L"Cheeky is off for this game. Turn it on at the left, then press Launch.";
     const auto color = live ? t::live : game.pid ? t::warning : game.enabled ? t::accent : t::disabled;
     const float height = app.canvas.measure_height(text, t::body, width - 40) + 24;
-    app.canvas.fill({x, y, width, height}, t::surface, t::radius);
+    panel({x, y, width, height});
     app.canvas.fill({x, y, 5, height}, color, 2);
     app.canvas.text(text, t::body, {x + 22, y + 12, width - 40, height}, t::text, Align::leading, true);
     return y + height + 18;
@@ -494,7 +531,7 @@ void draw_rates(const Rect& r) {
     for (std::size_t i = 0; i < app.rates.size(); ++i) {
         const auto& [game, headset] = app.rates[i];
         const float x = r.x + step * (count - app.rates.size() + i), game_h = r.h * game / top, headset_h = r.h * std::max(game, headset) / top;
-        if (headset_h > game_h + .5F) app.canvas.fill({x, r.bottom() - headset_h, step - 1, headset_h - game_h}, {t::frame_gen, .5F});
+        if (headset_h > game_h + .5F) app.canvas.fill({x, r.bottom() - headset_h, step - 1, headset_h - game_h}, {t::frame_gen, .75F});
         app.canvas.fill({x, r.bottom() - game_h, step - 1, game_h}, t::accent);
     }
     app.canvas.fill({r.x, r.bottom(), r.w, 2}, t::line);
@@ -510,7 +547,7 @@ float draw_game(const Game& game, float x, float y, float width) {
         longest = std::max(longest, canvas.measure(game.name.substr(from, to - from), t::hero));
     }
     const auto& title = longest > room || canvas.measure_height(game.name, t::hero, room) > 100 ? t::hero_small : t::hero;
-    const float name_h = canvas.measure_height(game.name, title, room), hero = 76 + name_h;
+    const float name_h = canvas.measure_height(game.name, title, room), hero = 118 + name_h;
     const std::wstring help = game.pid ? (game.enabled ? L"Running now with Cheeky." : L"Running now. Cheeky stays off from the next start.")
         : game.enabled ? L"Cheeky starts with this game." : L"Turn on to use Cheeky in this game.";
     const float help_h = canvas.measure_height(help, t::detail, room - 60), switch_h = 52 + help_h, chart_h = 84;
@@ -518,20 +555,27 @@ float draw_game(const Game& game, float x, float y, float width) {
     const std::wstring empty = L"Play with Cheeky on and the frame rate shows up here.";
     const float rates_h = measured ? 104 + chart_h : 62 + canvas.measure_height(empty, t::detail, room);
     const Rect card{x, y, width, hero + switch_h + rates_h + 62};
-    canvas.fill(card, t::surface, t::radius);
-    canvas.fill({x, y, width, hero}, t::accent, t::radius);
-    canvas.fill({x, y + hero - t::radius, width, t::radius}, t::accent);
-    rings({x, y, width, hero}, x + width - 40, y + 34, 104, t::on_accent);
-    mark(Page::overview, x + pad + 6, y + 29, 12, t::on_accent, t::accent);
-    canvas.text(L"Selected game", t::section, {x + pad + 20, y + 20, room, 18}, t::on_accent);
-    canvas.text(game.name, title, {x + pad, y + 44, room, name_h + 2}, t::on_accent, Align::leading, true);
-    canvas.text(game.executable, t::detail, {x + pad, y + 46 + name_h, room, 18}, {t::on_accent, .85F});
+    panel(card);
+    // The sky and its rainbow above, the game's name on a maroon band below.
+    const Rect sky{x, y, width, 66}, all{x, y, width, hero};
+    badge(all, t::maroon);
+    canvas.fill({x, y, width, sky.h}, t::frame_gen_block, t::radius);
+    canvas.fill({x, y + 20, width, sky.h - 20}, t::frame_gen_block);
+    const float arc = std::min(76.F, (width - 170) / 2); // Clear of the label.
+    rainbow(sky.inset(2, 1), x + width - 10 - arc, sky.bottom() + 6, arc, arc / 7, t::frame_gen_block);
+    sparkle(x + pad + 98, y + 21, 9, t::cream);
+    pixels(x + pad + 120, y + 27, 3, t::cream);
+    canvas.fill({x, sky.bottom() - 1, width, 2}, t::cream);
+    canvas.text(L"Selected game", t::section, {x + pad, y + 34, room, 18}, t::text);
+    canvas.text(game.name, title, {x + pad, y + 79, room, name_h + 2}, t::text, Align::leading, true);
+    canvas.text(game.executable, t::detail, {x + pad, y + 83 + name_h, room, 18}, t::cream);
+    badge_finish(all);
     float at = y + hero;
     canvas.text(L"Cheeky in this game", t::strong, {x + pad, at + 15, room - 60, 22}, t::text);
     canvas.text(help, t::detail, {x + pad, at + 38, room - 60, help_h + 2}, t::muted, Align::leading, true);
     switch_control("enable", x + width - pad, at + 8 + switch_h / 2, game.enabled, {x, at, width, switch_h}, [game] { toggle_game(game); });
     at += switch_h + 8;
-    canvas.fill({x + pad, at, room, 2}, t::text);
+    rule(x + pad, at, room, t::cream);
     canvas.text(L"Frame rate", t::section, {x + pad, at + 16, room, 18}, t::text);
     if (measured) {
         const auto stat = [&](float sx, const wchar_t* label, double fps, std::uint32_t color) {
@@ -551,7 +595,7 @@ float draw_focus_card(float x, float y, float width) {
     const auto f = focus_area(Page::upscaling);
     const Rect card{x, y, width, 166};
     const bool hot = over(card);
-    app.canvas.fill(card, hot ? t::raised : t::surface, t::radius);
+    panel(card, hot ? t::raised : t::surface);
     draw_eye({x + 18, y + 18, 136, 130}, f, is_on(app.values, "Enabled") ? t::upscaling : t::muted);
     const float at = x + 172, room = width - 190;
     app.canvas.text(L"Focus area", t::section, {at, y + 20, room, 18}, t::text);
@@ -606,7 +650,7 @@ float draw_section(Page page, float x, float y, float width) {
         switch_control(std::string("section-") + section.key, x + width, y + 12, on, area, [key = section.key, on] { set_value(key, !on); });
         line_end = area.x - 6;
     }
-    canvas.fill({x + 36 + label, y + 11, line_end - x - 36 - label, 2}, on ? section.color : t::line, 1);
+    rule(x + 36 + label, y + 12, line_end - x - 36 - label, on ? section.color : t::line);
     y += 34;
     const auto all = tiles(page);
     constexpr float gap = 12;
@@ -619,8 +663,8 @@ float draw_section(Page page, float x, float y, float width) {
         Rect r{x + (tile_w + gap) * (i % columns), y + (tile_h + gap) * (i / columns), tile_w, tile_h};
         if (i + 1 == all.size()) r.w = x + width - r.x; // The last one fills its row.
         const bool hot = over(r);
-        canvas.fill(r, tile.warning ? t::warning_surface : hot ? t::raised : t::surface, t::radius);
-        if (hot) canvas.fill({r.x, r.y, r.w, 3}, tile.warning ? t::warning : section.color, 1);
+        panel(r, tile.warning ? t::warning_surface : hot ? t::raised : t::surface);
+        if (hot) canvas.stroke(r, tile.warning ? t::warning : section.color, 2, t::radius);
         canvas.text(tile.title, t::heading, {r.x + 16, r.y + 14, text_w - 14, 24}, tile.warning ? t::warning : on ? t::text : t::muted);
         chevron(r.right() - 18, r.y + 26, hot ? t::text : t::muted, false);
         canvas.text(tile.text, t::detail, {r.x + 16, r.y + 42, text_w, r.h - 42}, tile.warning ? t::text : on ? t::muted : t::disabled, Align::leading, true);
@@ -641,13 +685,16 @@ float draw_overview(const Game& game, float x, float y, float width) {
 }
 float draw_welcome(float x, float y, float width) {
     const Rect card{x, y, std::min(width, 720.F), 250};
-    app.canvas.fill(card, t::accent, t::radius);
-    rings(card, card.right() - 90, y + 80, 190, t::on_accent);
-    app.canvas.text(L"Add your first game", t::hero, {x + 30, y + 30, card.w - 60, 40}, t::on_accent);
+    badge(card, t::maroon);
+    rainbow(card.inset(2, 2), card.right() - 120, card.bottom() + 20, 190, 26, t::frame_gen_block);
+    sparkle(card.right() - 60, y + 40, 15, t::cream);
+    pixels(card.right() - 98, y + 30, 5, t::cream);
+    app.canvas.text(L"Add your first game", t::hero, {x + 30, y + 30, card.w - 60, 40}, t::text);
     app.canvas.text(L"Choose an OpenXR game's program file. Cheeky then starts with that game, with no files in its folder. "
         L"Do not add a game that already uses Cheeky's dxgi.dll, the ReShade add-on or the UEVR plugin.",
-        t::body, {x + 30, y + 80, std::min(card.w - 60, 470.F), 100}, t::on_accent, Align::leading, true);
-    button("first", {x + 30, y + 186, 150, t::control_height + 4}, L"Add a game...", false, add_game, true);
+        t::body, {x + 30, y + 80, std::min(card.w - 60, 400.F), 100}, t::text, Align::leading, true);
+    badge_finish(card);
+    button("first", {x + 30, y + 190, 150, t::control_height + 4}, L"Add a game...", true, add_game, true);
     return card.bottom();
 }
 
@@ -655,7 +702,9 @@ float draw_welcome(float x, float y, float width) {
 void draw_rail(float height) {
     auto& canvas = app.canvas;
     canvas.fill({0, 0, t::rail_width, height}, t::rail);
-    canvas.text(L"Cheeky", t::brand, {16, 12, t::rail_width, 32}, t::accent);
+    canvas.wear({0, 0, t::rail_width, height}, .16F, t::cream);
+    canvas.fill({t::rail_width - 1, 0, 1, height}, {t::cream, .35F});
+    canvas.text(L"Cheeky", t::brand, {16, 12, t::rail_width, 32}, t::cream);
     canvas.text(L"Companion " + wide(CHEEKY_VERSION), t::rail_name, {17, 43, t::rail_width - 20, 14}, t::muted);
     const Rect list{0, t::topbar_height + 6, t::rail_width, height - t::topbar_height - 68};
     constexpr float row = 84;
@@ -668,17 +717,23 @@ void draw_rail(float height) {
         if (r.bottom() < list.y || r.y > list.bottom()) continue;
         const bool chosen = game.executable == app.selected, next_chosen = i + 1 < app.games.size() && app.games[i + 1].executable == app.selected;
         if (chosen) {
-            canvas.fill(r, t::accent);
             const float tip = r.y + row / 2;
-            canvas.polygon({D2D1::Point2F(r.right() - 1, tip - 10), D2D1::Point2F(r.right() + 9, tip), D2D1::Point2F(r.right() - 1, tip + 10)}, t::accent);
+            canvas.polygon({D2D1::Point2F(r.right() - 1, tip - 12), D2D1::Point2F(r.right() + 11, tip), D2D1::Point2F(r.right() - 1, tip + 12)}, t::cream);
+            canvas.polygon({D2D1::Point2F(r.right() - 3, tip - 10), D2D1::Point2F(r.right() + 8, tip), D2D1::Point2F(r.right() - 3, tip + 10)}, t::maroon);
+            canvas.fill(r, t::maroon);
+            canvas.fill({r.x, r.y, r.w, 2}, t::cream);
+            canvas.fill({r.x, r.y + 4, r.w, 1}, {t::cream, .55F});
+            canvas.fill({r.x, r.bottom() - 5, r.w, 1}, {t::cream, .55F});
+            canvas.fill({r.x, r.bottom() - 2, r.w, 2}, t::cream);
+            canvas.wear(r, .34F, t::navy);
         } else {
             if (over(r) && list.contains(app.x, app.y)) canvas.fill(r, t::surface);
             canvas.fill({0, r.y, 4, r.h}, game.pid ? t::live : game.enabled ? t::accent : t::switch_off);
             if (!next_chosen) canvas.fill({16, r.bottom() - 1, r.w - 28, 1}, t::line);
         }
-        canvas.text(short_code(game.name), t::rail_code, {16, r.y + 12, r.w - 20, 28}, chosen ? t::on_accent : game.enabled || game.pid ? t::text : t::muted);
-        canvas.text(game.name, t::rail_name, {16, r.y + 42, r.w - 26, 28}, chosen ? t::on_accent : t::muted, Align::leading, true);
-        if (game.pid) canvas.circle(r.w - 17, r.y + 20, 4.5F, chosen ? t::on_accent : t::live);
+        canvas.text(short_code(game.name), t::rail_code, {16, r.y + 12, r.w - 20, 28}, chosen || game.enabled || game.pid ? t::text : t::muted);
+        canvas.text(game.name, t::rail_name, {16, r.y + 42, r.w - 26, 28}, chosen ? t::cream : t::muted, Align::leading, true);
+        if (game.pid) canvas.circle(r.w - 17, r.y + 20, 4.5F, chosen ? t::text : t::live);
         Rect visible = r;
         visible.y = std::max(r.y, list.y);
         visible.h = std::min(r.bottom(), list.bottom()) - visible.y;
@@ -691,7 +746,9 @@ void draw_topbar(float width) {
     auto& canvas = app.canvas;
     const Rect bar{t::rail_width, 0, width - t::rail_width, t::topbar_height};
     canvas.fill(bar, t::background);
-    canvas.line(bar.x, bar.bottom() - .5F, bar.right(), bar.bottom() - .5F, t::line, 1);
+    canvas.wear(bar, .09F, t::cream);
+    canvas.fill({bar.x, bar.bottom() - 4, bar.w, 1}, {t::cream, .18F});
+    canvas.fill({bar.x, bar.bottom() - 1, bar.w, 1}, {t::cream, .4F});
     const auto* game = current_game();
     if (!game) return;
     float x = bar.x + 28;
@@ -712,6 +769,7 @@ void draw_topbar(float width) {
         const float w = canvas.measure(label, t::launch) + (busy ? 36.F : 58.F);
         const Rect r{right - w, 12, w, 42};
         canvas.fill(r, busy ? t::raised : over(r) ? t::accent_hover : t::accent, t::radius);
+        if (!busy) { canvas.wear(r, .2F, t::navy); canvas.stroke(r.inset(3, 3), {t::navy, .55F}, 1, t::radius - 2); }
         const auto ink = busy ? t::muted : t::on_accent;
         if (!busy) canvas.polygon({D2D1::Point2F(r.x + 19, r.y + 14.5F), D2D1::Point2F(r.x + 30, r.y + 21), D2D1::Point2F(r.x + 19, r.y + 27.5F)}, ink);
         canvas.text(label, t::launch, {r.x + (busy ? 18.F : 39.F), r.y, w, r.h}, ink);
@@ -763,6 +821,7 @@ void draw() {
     if (!app.canvas.begin()) return;
     const float width = app.canvas.width(), height = app.canvas.height();
     app.canvas.fill({0, 0, width, height}, t::background);
+    app.canvas.wear({0, 0, width, height}, .09F, t::cream);
     const Rect view{t::rail_width, t::topbar_height, width - t::rail_width, height - t::topbar_height};
     const float column = std::min(view.w - 56, 1240.F), preview_w = column >= 860 && app.loaded && app.page != Page::overview ? 300.F : 0.F,
         page_width = preview_w > 0 ? column - preview_w - 24 : std::min(column, 820.F), x = view.x + 28, top = view.y + 24 - app.scroll;

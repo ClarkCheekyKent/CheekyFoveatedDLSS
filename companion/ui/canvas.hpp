@@ -51,6 +51,8 @@ public:
     void circle(float cx, float cy, float radius, Color);
     void ring(float cx, float cy, float radius, Color, float width);
     void polygon(std::initializer_list<D2D1_POINT_2F>, Color);
+    // Worn print: grain, specks and fine cracks over everything drawn so far in the rectangle.
+    void wear(const Rect&, float strength, Color ink);
     void push_clip(const Rect&);
     void pop_clip();
 
@@ -70,6 +72,7 @@ private:
     IDWriteTextFormat* format(const tokens::TypeStyle&, Align, bool wrap);
     ComPtr<IDWriteTextLayout> layout(const std::wstring&, const tokens::TypeStyle&, Align, bool wrap, float w, float h);
     ID2D1SolidColorBrush* brush(Color);
+    void create_wear();
 
     HWND window_{};
     UINT dpi_{96};
@@ -78,6 +81,7 @@ private:
     ComPtr<ID2D1HwndRenderTarget> target_;
     ComPtr<ID2D1SolidColorBrush> brush_;
     ComPtr<ID2D1StrokeStyle> round_;
+    ComPtr<ID2D1BitmapBrush> wear_; // Coverage only, repeated.
     std::map<std::wstring, ComPtr<IDWriteTextFormat>> formats_;
     Font fonts_[std::size(tokens::families)];
 };
