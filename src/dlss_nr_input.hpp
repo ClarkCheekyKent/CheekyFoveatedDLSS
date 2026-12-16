@@ -79,6 +79,7 @@ public:
 [[nodiscard]] ID3D12Resource* prepare_dlss_nr_input(
     DlssNrFrame frame, const Settings& settings) noexcept;
 void collect_dlss_nr_input_submissions() noexcept;
+[[nodiscard]] std::uint64_t dlss_nr_input_bytes() noexcept; // Video memory of the private inputs.
 void release_dlss_nr_inputs(DlssViewId view_id = 0U) noexcept;
 // Additional SR resets track the input actually substituted for this view.
 // First/original input needs no reset, even when order or dimensions change.

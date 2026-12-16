@@ -1104,8 +1104,8 @@ void draw_nr_performance(std::string_view snapshot, const Settings& s) {
             "processing_width", "processing_height");
         resolution_line(nr, "DLSS-NR working size", "working_width", "working_height");
         if (number(nr, "vram_bytes") > 0)
-            ImGui::Text("Intermediate VRAM: %.1f MiB", number(nr, "vram_bytes") / (1024 * 1024));
-        else ImGui::TextUnformatted("Intermediate VRAM: Not allocated yet");
+            ImGui::Text("Video memory: %.0f MiB", number(nr, "vram_bytes") / (1024 * 1024));
+        else ImGui::TextUnformatted("Video memory: Not allocated yet");
     }
 }
 

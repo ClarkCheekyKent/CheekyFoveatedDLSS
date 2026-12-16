@@ -622,6 +622,9 @@ int run_openxr_input_tests() {
             const auto live = cheeky::foveated_dlss::gaze_diagnostics();
             require(live.input.session_generation == d.session_generation && live.input.fallback_sync_calls == 2,
                 "Support diagnostics must be available without a DLSS evaluation");
+            require(live.live && live.layer_present && live.abi_compatible && (live.status_flags & CHEEKY_GAZE_STATUS_GAZE_VALID) &&
+                    live.views[0].center_u > 0.F && live.views[0].center_u < 1.F,
+                "A game without DLSS must still report its eye tracking");
             const auto json = cheeky::foveated_dlss::gaze_input_diagnostics_json(d);
             require(json.find("\"fallback_sync_calls\":2") != std::string::npos, "Support JSON missing input state");
             layer.focus(false); require(!valid(layer.locate(3)) && Runtime::syncs == 2, "Unfocused session must clear gaze and stop polling");

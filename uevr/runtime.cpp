@@ -93,6 +93,13 @@ void sample_fg_memory(State& s,std::uint64_t now) {
     if(now<s.next_fg_memory_sample)return;
     CheekyFgMemory value;fg_memory_diagnostics(value);s.fg_memory=value;s.next_fg_memory_sample=now+1000;
 }
+// Everything the OpenXR layer made for Frame Gen. With Frame Gen off it works
+// for DLSS 5 on the headset image alone.
+std::uint64_t fg_memory_bytes(const CheekyFgMemory& value) {
+    std::uint64_t bytes{};
+    for (const auto& bucket : value.categories) bytes += bucket.bytes;
+    return bytes;
+}
 std::string fg_memory_json(const CheekyFgMemory& value) {
     std::ostringstream out;out << std::boolalpha;
     out << "{\"layer_supported\":" << bool(value.supported) << ",\"presenter_present\":" << bool(value.presenter_present)
@@ -487,7 +494,7 @@ std::string snapshot_locked(State& s) {
         << ",\"copies\":" << observer.copies << ",\"resets\":" << observer.resets << ",\"destroyed\":" << observer.destroyed << '}'
         << ",\"gaze\":{\"layer\":" << gaze.layer_present << ",\"abi\":" << gaze.abi_compatible
         << ",\"input\":" << gaze_input_diagnostics_json(gaze.input)
-        << ",\"using_gaze\":" << gaze.using_gaze << ",\"alignment\":" << gaze.alignment_source
+        << ",\"live\":" << gaze.live << ",\"using_gaze\":" << gaze.using_gaze << ",\"alignment\":" << gaze.alignment_source
         << ",\"afw_bilateral\":" << gaze.afw_bilateral << ",\"afw_fresh_sample\":" << gaze.afw_fresh_sample
         << ",\"ambiguous\":" << gaze.mapping_ambiguous << ",\"views\":" << views.active
         << ",\"registered_views\":" << details.size()
@@ -531,7 +538,8 @@ std::string snapshot_locked(State& s) {
         << ",\"codec_creations\":" << nr.codec_creations
         << ",\"border_creations\":" << nr.border_creations
         << ",\"resource_rebinds\":" << nr.resource_rebinds
-        << ",\"vram_bytes\":" << nr.intermediate_vram_bytes
+        << ",\"vram_bytes\":" << nr.intermediate_vram_bytes + nr.model_vram_bytes + (configured_settings().fg.enabled ? 0U : fg_memory_bytes(s.fg_memory))
+        << ",\"model_vram_bytes\":" << nr.model_vram_bytes
         << ",\"universal\":{\"requested\":" << (nr.universal.requested ? "true" : "false")
         << ",\"layer_reporting\":" << (nr.universal.layer_reporting ? "true" : "false")
         << ",\"evaluated_left\":" << (nr.universal.evaluated[0] ? "true" : "false")
@@ -1056,8 +1064,11 @@ extern "C" __declspec(dllexport) void CheekyRuntime_Tick(std::uint64_t attachmen
                 m.nonlocal.valid?1u:0u,m.nonlocal.usage,m.nonlocal.budget,m.baseline_valid?1u:0u,m.baseline_fg_enabled?1u:0u,
                 m.baseline_at,m.baseline_local,fg_rates.game_fps,fg_rates.unique_fps,fg_rates.valid,s.cadence.average_ms>0?1000./s.cadence.average_ms:0.,
                 static_cast<unsigned long>(m.local.result),static_cast<unsigned long>(m.nonlocal.result));
-            trace_event("FG resource memory tick=%llu %s (allocation requirements; excludes NGX internals/driver overhead; not residency)",
+            trace_event("FG resource memory tick=%llu %s (allocation requirements; not residency)",
                 m.sampled_at,fg_memory_json(s.fg_memory).c_str());
+            const auto nr = dlss_nr_snapshot();
+            trace_event("DLSS-NR memory textures=%llu model=%llu layer=%llu", nr.intermediate_vram_bytes, nr.model_vram_bytes,
+                configured_settings().fg.enabled ? 0ull : fg_memory_bytes(s.fg_memory));
         }
         if (s.graphics_ready && renderer == 1 && GetTickCount64() >= s.next_timing_log) {
             s.next_timing_log = GetTickCount64() + 5000;

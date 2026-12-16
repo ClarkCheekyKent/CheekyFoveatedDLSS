@@ -112,7 +112,8 @@ struct DlssNrSnapshot {
     std::uint32_t region_height{};
     std::uint32_t working_width{};
     std::uint32_t working_height{};
-    std::uint64_t intermediate_vram_bytes{};
+    std::uint64_t intermediate_vram_bytes{}; // Every texture made for it, of all eyes and passes.
+    std::uint64_t model_vram_bytes{};        // Measured while NGX made the models.
     std::uint64_t codec_creations{}, border_creations{}, resource_rebinds{};
     std::uint32_t requested_passes{1U}, active_passes{};
     DlssNrUniversalStatus universal{};

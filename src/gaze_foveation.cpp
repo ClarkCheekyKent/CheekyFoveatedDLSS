@@ -10,6 +10,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -451,6 +452,9 @@ void sync_openxr_gaze_settings(const Settings& settings) noexcept {
     }
 }
 
+// When a game DLSS call last placed its focus area, which fills in `diagnostics`.
+std::atomic<std::uint64_t> last_placement_tick{};
+
 thread_local const ScopedCoordinatedCrop* coordinated_crop_override{};
 ScopedCoordinatedCrop::ScopedCoordinatedCrop(DlssViewId view, const CropGeometry& value,
     bool reset_history, const FoveationCenter* resolved_center) noexcept : view_id(view), crop(value), reset(reset_history),
@@ -490,6 +494,7 @@ bool calculate_coordinated_crop(
             : foveation_center_from_geometry(crop, render_width, render_height);
         return true;
     }
+    last_placement_tick.store(GetTickCount64(), std::memory_order_relaxed);
     reset_history = false;
     auto fixed_settings = settings_for_view(settings, view_id);
     const bool use_gaze = settings.center_mode != FoveationCenterMode::fixed;
@@ -1110,6 +1115,34 @@ void apply_gaze_previews(Settings& settings, const DlssViewId view_id) noexcept 
 GazeDiagnostics gaze_diagnostics() noexcept {
     std::lock_guard lock(coordinator_mutex);
     auto result = diagnostics;
+    // Frame Gen and DLSS 5 on the headset image follow the eyes inside the
+    // OpenXR layer, in games without DLSS too. Nothing above is filled in then.
+    const auto placed = last_placement_tick.load(std::memory_order_relaxed);
+    CheekyGazeSnapshotV1 snapshot{};
+    if ((!placed || GetTickCount64() - placed > 1000U) && load_snapshot(snapshot) && snapshot.session_generation) {
+        const auto settings = current_settings();
+        const auto submitted_copies = result.submitted_copies;
+        result = {};
+        result.live = result.layer_present = result.abi_compatible = true;
+        result.submitted_copies = submitted_copies;
+        result.status_flags = snapshot.status_flags;
+        static_cast<void>(strncpy_s(result.runtime_name, snapshot.runtime_name, _TRUNCATE));
+        LARGE_INTEGER frequency{};
+        QueryPerformanceFrequency(&frequency);
+        const auto now = qpc_now();
+        if (snapshot.publication_qpc && now > snapshot.publication_qpc)
+            result.sample_age_ms = static_cast<float>(1000. * static_cast<double>(now - snapshot.publication_qpc) / static_cast<double>(frequency.QuadPart));
+        result.using_gaze = settings.center_mode != FoveationCenterMode::fixed && !gaze_fallback_preview_enabled(settings) &&
+            (snapshot.status_flags & CHEEKY_GAZE_STATUS_GAZE_VALID) != 0U;
+        for (std::size_t eye = 0; eye < result.views.size(); ++eye) {
+            const auto& source = snapshot.views[eye];
+            auto& view = result.views[eye];
+            view.center_u = source.center_u; view.center_v = source.center_v;
+            if (!settings.auto_stereo_alignment || !(source.flags & CHEEKY_GAZE_VIEW_FORWARD_VALID)) continue;
+            view.aligned_u = source.forward_u; view.aligned_v = source.forward_v;
+            view.alignment_source = result.alignment_source = 2U;
+        }
+    }
     // Read independently of DLSS evaluation, so support captures also diagnose
     // sessions where the SR interception path has not run yet.
     HMODULE module{};

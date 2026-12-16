@@ -69,7 +69,10 @@ inline BufferedPresenter::ProducerElapsed::~ProducerElapsed() {std::lock_guard c
             owner.release_idle_slots();
             const auto now=GetTickCount64();if(now>=owner.next_capture_memory){
                 fg_memory::Collector collect(owner.device.Get());
-                owner.memory_state.categories[fg_memory::capture]=owner.producer.memory(collect);
+                auto& captures=owner.memory_state.categories[fg_memory::capture];
+                if(owner.native11){captures={};std::lock_guard pool_lock(owner.native11->pool_mutex);
+                    for(const auto& image:owner.native11->pool)collect.add11(captures,image->texture11.Get());}
+                else captures=owner.producer.memory(collect);
                 owner.memory_state.capture_tick=now;owner.next_capture_memory=now+1000;
             }}
 

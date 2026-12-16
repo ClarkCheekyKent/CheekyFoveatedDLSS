@@ -517,7 +517,7 @@ bool Worker::generate(const CheekyFgPair& guides,const std::array<ID3D12Resource
         p->Set("DLSSG.BackbufferFormat",unsigned(desc.Format));p->Set("DLSSG.InternalWidth",gw);p->Set("DLSSG.InternalHeight",gh);p->Set("DLSSG.DynamicResolution",1u);
         if(!f.handle) {
             apply_dlssg_preset(p,dlssg_preset);
-            const auto result=create(commands,NVSDK_NGX_Feature_FrameGeneration,p,&f.handle);report("NGX FG CreateFeature",result);
+            const auto result=video_memory.measure(commands,f.model_bytes,[&]{return create(commands,NVSDK_NGX_Feature_FrameGeneration,p,&f.handle);});report("NGX FG CreateFeature",result);
 #ifdef CHEEKY_FG_LIFETIME_DIAGNOSTICS
             if(trace) {
                 char message[256]{};

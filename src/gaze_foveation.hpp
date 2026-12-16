@@ -49,6 +49,7 @@ struct GazeDiagnostics {
     bool layer_present{};
     bool abi_compatible{};
     bool using_gaze{};
+    bool live{}; // Straight from the OpenXR layer: no game DLSS call has used it lately.
     bool afw_bilateral{}, afw_fresh_sample{};
     // Latest evaluated view: 0 manual fallback, 1 Streamline, 2 OpenXR, 3 OpenVR, 4 LibOVR.
     unsigned alignment_source{};

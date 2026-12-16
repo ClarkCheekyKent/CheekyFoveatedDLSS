@@ -20,6 +20,8 @@
 #include "d3d12_ngx_dispatch.hpp"
 #include "ngx_runtime_discovery.hpp"
 #include "../shared/cheeky_nr_universal.hpp"
+#include "../shared/fg_resource_memory.hpp"
+#include "../shared/video_memory_use.hpp"
 
 #include <Windows.h>
 #include <d3dcompiler.h>
@@ -157,6 +159,7 @@ struct CachedFeature {
     NgxHandle* handle{};
     bool reusable{true};
     NrLifetime uses;
+    std::uint64_t model_bytes{};
 };
 
 struct ViewState {
@@ -167,6 +170,8 @@ struct ViewState {
     std::uint32_t pass{};
     NgxParameters* parameters{};
     NgxHandle* handle{};
+    std::uint64_t model_bytes{};
+    std::uint32_t measured_evaluations{};
     FeatureKey key{};
     bool has_key{};
     bool feature_failed{};
@@ -189,6 +194,9 @@ std::mutex nr_mutex;
 RuntimeState runtime;
 std::deque<ViewState> views;
 
+VideoMemoryUse video_memory; // nr_mutex
+// A new model may allocate until its first frames are recorded.
+constexpr std::uint32_t measured_evaluation_count = 3U;
 DlssNrSnapshot diagnostics;
 DlssNrUniversalStatus universal_status; // nr_mutex
 std::uint64_t universal_reported_ms{}; // nr_mutex
@@ -221,6 +229,7 @@ void release_feature(ViewState& view) noexcept {
     }
     view.handle = nullptr;
     view.parameters = nullptr;
+    view.model_bytes = 0U;
     view.has_key = false;
     view.feature_failed = false;
     for (const auto& retired : view.retired_features) {
@@ -433,9 +442,10 @@ std::atomic<bool> retry_requested{};
     for (auto iterator = view.retired_features.begin();
          iterator != view.retired_features.end(); ++iterator) {
         if (!iterator->reusable || !(iterator->key == key)) continue;
-        const CachedFeature current{view.key, view.parameters, view.handle, true, view.uses};
+        const CachedFeature current{view.key, view.parameters, view.handle, true, view.uses, view.model_bytes};
         view.parameters = iterator->parameters;
         view.handle = iterator->handle;
+        view.model_bytes = iterator->model_bytes;
         view.retired_features.erase(iterator);
         if (current.parameters != nullptr || current.handle != nullptr) {
             view.retired_features.push_back(current);
@@ -451,9 +461,10 @@ std::atomic<bool> retry_requested{};
     if (view.handle != nullptr || view.parameters != nullptr) {
         // Retain a bounded set of replaced features. This both avoids releasing
         // work still in flight and makes common on/off foveation sizes reusable.
-        view.retired_features.push_back({view.key, view.parameters, view.handle, true, view.uses});
+        view.retired_features.push_back({view.key, view.parameters, view.handle, true, view.uses, view.model_bytes});
         view.parameters = nullptr;
         view.handle = nullptr;
+        view.model_bytes = 0U;
         evict_retired_features(view);
     }
     // Reserve the second slot for the new active feature. Never accumulate
@@ -518,17 +529,15 @@ std::atomic<bool> retry_requested{};
 
     NgxHandle* handle{};
     constexpr std::uint32_t neural_feature_id = 18U;
-    result = runtime.create_feature(
-        frame.command_list,
-        neural_feature_id,
-        parameters,
-        &handle
-    );
+    std::uint64_t model_bytes{};
+    result = video_memory.measure(frame.command_list, model_bytes, [&] {
+        return runtime.create_feature(frame.command_list, neural_feature_id, parameters, &handle);
+    });
     diagnostics.last_result = result;
     if (!ngx_succeeded(result) || handle == nullptr) {
         // Creation may have recorded GPU work even on failure. Retain these
         // objects with the recording, but never reuse a failed feature.
-        view.retired_features.push_back({key, parameters, handle, false, view.uses});
+        view.retired_features.push_back({key, parameters, handle, false, view.uses, model_bytes});
         diagnostics.state = DlssNrState::feature_failed;
         ++diagnostics.failed_calls;
         view.feature_failed = true;
@@ -547,6 +556,8 @@ std::atomic<bool> retry_requested{};
     }
     view.parameters = parameters;
     view.handle = handle;
+    view.model_bytes = model_bytes;
+    view.measured_evaluations = 0U;
     view.key = key;
     view.has_key = true;
     view.feature_failed = false;
@@ -1469,12 +1480,14 @@ bool evaluate_dlss_nr(
         parameters->Set("DLSSNR.Upscaling", 0U);
         set_model_tuning(parameters, model.settings);
 
-        result = runtime.evaluate_feature(
-            frame.command_list,
-            model.view->handle,
-            parameters,
-            nullptr
-        );
+        const auto evaluate = [&] { return runtime.evaluate_feature(frame.command_list, model.view->handle, parameters, nullptr); };
+        if (model.view->measured_evaluations < measured_evaluation_count) {
+            result = video_memory.measure(frame.command_list, model.view->model_bytes, evaluate);
+            if (++model.view->measured_evaluations == measured_evaluation_count)
+                trace_event("DLSS-NR model memory view=%llu pass=%u bytes=%llu (measured)",
+                    static_cast<unsigned long long>(model.view->view_id), model.view->pass,
+                    static_cast<unsigned long long>(model.view->model_bytes));
+        } else result = evaluate();
         if (!ngx_succeeded(result)) { failed_pass = pass; break; }
         if (pass + 1U < pass_count) {
             move_model_output(output, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -1490,10 +1503,6 @@ bool evaluate_dlss_nr(
     diagnostics.region_height = region.height;
     diagnostics.working_width = working_width;
     diagnostics.working_height = working_height;
-    diagnostics.intermediate_vram_bytes =
-        static_cast<std::uint64_t>(region.width) * region.height * 8U +
-        static_cast<std::uint64_t>(working_width) * working_height *
-            (gpu->pass_output ? 36U : 28U);
     if (!ngx_succeeded(result)) {
         // All or nothing: a partial chain never reaches the game image.
         move_model_output(gpu->neural_output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -1667,7 +1676,6 @@ void collect_dlss_nr_submissions() noexcept {
         if (views.empty()) {
             diagnostics.region_width = diagnostics.region_height = 0U;
             diagnostics.working_width = diagnostics.working_height = 0U;
-            diagnostics.intermediate_vram_bytes = 0U;
         }
     }
 }
@@ -1711,8 +1719,19 @@ void reset_dlss_nr() noexcept {
 
 DlssNrSnapshot dlss_nr_snapshot() noexcept {
     std::lock_guard execution_lock(calibration12_execution_mutex());
+    const auto input_bytes = dlss_nr_input_bytes(); // Its lock comes before nr_mutex.
     std::lock_guard lock(nr_mutex);
     auto snapshot = diagnostics;
+    CheekyFgMemoryBucket textures;
+    cheeky::fg_memory::Collector collect;
+    for (const auto& view : views) {
+        snapshot.model_vram_bytes += view.model_bytes;
+        for (const auto& feature : view.retired_features) snapshot.model_vram_bytes += feature.model_bytes;
+        for (const auto& gpu : view.gpu_resources)
+            for (auto* texture : {gpu.original_output, gpu.color_proxy, gpu.neural_output, gpu.pass_output, gpu.guides.motion.Get(), gpu.guides.depth.Get()})
+                collect.add(textures, texture);
+    }
+    snapshot.intermediate_vram_bytes = textures.bytes + input_bytes;
     auto& u = snapshot.universal;
     u = universal_status;
     u.requested = universal_nr_requested();

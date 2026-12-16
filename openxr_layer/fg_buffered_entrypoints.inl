@@ -12,6 +12,7 @@
     CheekyFgExperimentDiagnostics experiments() const noexcept override;
     void measure_worker_memory();
     void measure_presenter_memory();
+    void measure_native_nr_memory();
     void collect_color_stamps();
     void destroy_private_chain(XrSwapchain chain);
     void destroy_chains() noexcept;

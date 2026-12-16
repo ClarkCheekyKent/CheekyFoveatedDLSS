@@ -131,8 +131,12 @@ inline Group load(Json s) {
         g.add("Video memory, game's peak", gigabytes(number(local, "peak_bytes")));
     }
     if (flag(shared, "valid")) g.add("Shared memory, game", gigabytes(number(shared, "usage_bytes")));
-    g.add("Video memory, Frame Gen", print("%.0f MB", number(json_member(memory, "fg_resources"), "known_resource_bytes") / 1048576));
-    g.add("Video memory, DLSS 5", print("%.0f MB", number(json_member(s, "nr_details"), "vram_bytes") / 1048576));
+    const auto nr = json_member(s, "nr_details"), settings = json_member(s, "settings");
+    const auto used = [&](const char* label, double bytes, bool on) { g.add(label, bytes > 0 ? "About " + print("%.0f MB", bytes / 1048576) : on ? unknown : "Off"); };
+    const bool frame_gen = flag(settings, "FgEnabled"), dlss5 = flag(settings, "NrEnabled");
+    used("Video memory, Frame Gen", frame_gen ? number(json_member(memory, "fg_resources"), "known_resource_bytes") : 0, frame_gen);
+    used("Video memory, DLSS 5", dlss5 ? number(nr, "vram_bytes") : 0, dlss5);
+    if (dlss5 && number(nr, "model_vram_bytes") > 0) used("  Its model", number(nr, "model_vram_bytes"), true);
     return g;
 }
 inline Group rates(Json s) {
@@ -331,15 +335,18 @@ inline Group pacing(Json s) {
 inline Group eye_tracking(Json s) {
     Group g("Eye tracking");
     const auto gaze = json_member(s, "gaze"), ovr = json_member(s, "libovr"), pvr = json_member(ovr, "pvr");
+    // Straight from the OpenXR layer: what matches a DLSS call to an eye has no part in it.
+    const bool live = flag(gaze, "live");
     g.text("Headset software", gaze, "runtime");
     g.text("Cheeky's part loaded", gaze, "layer");
     g.text("Their versions fit", gaze, "abi");
     g.add("Latest sample", json_member(gaze, "age_ms").empty() ? unknown : print("%.0f ms ago", number(gaze, "age_ms")));
     const auto flags = static_cast<unsigned>(number(gaze, "status_flags"));
+    g.add("Focus area follows them", json_member(json_member(s, "settings"), "CenterMode") == "0" ? "Off" : flag(gaze, "using_gaze") ? "Yes" : "Not right now");
     for (const auto& [label, bit] : {std::pair{"Headset tracks eyes", CHEEKY_GAZE_STATUS_SYSTEM_SUPPORTED}, {"Game is in front", CHEEKY_GAZE_STATUS_SESSION_FOCUSED},
             {"Eye input active", CHEEKY_GAZE_STATUS_ACTION_ACTIVE}, {"Eyes found", CHEEKY_GAZE_STATUS_GAZE_VALID}, {"Images matched to eyes", CHEEKY_GAZE_STATUS_MAPPING_READY}})
-        g.add(label, gaze.empty() ? unknown : flags & bit ? "Yes" : "No");
-    g.text("More than one match", gaze, "ambiguous");
+        if (!live || bit != CHEEKY_GAZE_STATUS_MAPPING_READY) g.add(label, gaze.empty() ? unknown : flags & bit ? "Yes" : "No");
+    if (!live) g.text("More than one match", gaze, "ambiguous");
     if (flag(ovr, "hooked")) {
         g.text("LibOVR", ovr, "module");
         g.text("LibOVR layer layout", ovr, "layout");
@@ -353,6 +360,11 @@ inline Group eye_tracking(Json s) {
     for (std::size_t i = 0; i < eyes.size() && i < 2; ++i) {
         const auto eye = eyes[i];
         const std::string side = i ? "Right eye" : "Left eye";
+        if (live) {
+            if (flags & CHEEKY_GAZE_STATUS_GAZE_VALID) g.add(side + " looks at", print("%.3f, %.3f", number(eye, "center_u"), number(eye, "center_v")));
+            if (number(eye, "alignment") > 0) g.add(side + ", straight ahead", print("%.3f, %.3f", number(eye, "aligned_u"), number(eye, "aligned_v")));
+            continue;
+        }
         g.add(side, (flag(eye, "mapped") ? "Found, " + count(eye, "stable_matches") + " matches" : std::string("Not found")) + (flag(eye, "layout") ? ", by hand" : ""));
         g.add(side + ", DLSS view", plain(eye, "view_id"));
         g.add(side + ", aligned by", alignment(number(eye, "alignment")));

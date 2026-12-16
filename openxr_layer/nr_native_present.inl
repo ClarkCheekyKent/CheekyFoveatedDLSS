@@ -76,7 +76,7 @@ inline XrResult BufferedPresenter::end_native_nr_frame(const XrFrameEndInfo* end
         replacement.space=pair.space;replacement.layerFlags=layers.scene_flags;replacement.viewCount=2;replacement.views=views.data();
         auto headers=layers.replace_scene(replacement);auto submitted=*end;
         submitted.layerCount=unsigned(headers.size());submitted.layers=headers.data();
-        native_nr_previous=job;cleanup();capture_lock.unlock();
+        native_nr_previous=job;cleanup();measure_native_nr_memory();capture_lock.unlock();
         note_submission_diagnostic({});
         const auto result=runtime_end_frame(&submitted);
         if(XR_FAILED(result))native_nr_previous.reset();

@@ -79,12 +79,24 @@ inline void BufferedPresenter::measure_worker_memory() {
         &worker.ngx_phases[1].features,&worker.ngx_phases[1].peripheral_features})for(const auto& f:*features){
         collect.add(value.categories[fg_memory::ngx_outputs],f.output.Get());
         collect.add(value.categories[fg_memory::ngx_outputs],f.disable.Get());
+        if(!f.borrowed_handle)value.categories[fg_memory::ngx_outputs].bytes+=f.model_bytes;
     }
     std::lock_guard lock(mx);
     for(auto category:{fg_memory::generated,fg_memory::prepared_color,fg_memory::prepared_depth,
             fg_memory::prepared_motion,fg_memory::ngx_outputs,fg_memory::periphery,fg_memory::composition})
         memory_state.categories[category]=value.categories[category];
     memory_state.worker_tick=now;next_worker_memory=now+1000;
+}
+
+// DLSS 5 without Frame Gen: one thread does everything, with capture_mutex held.
+inline void BufferedPresenter::measure_native_nr_memory() {
+    measure_presenter_memory();
+    const auto now=GetTickCount64();if(now<next_worker_memory)return;
+    fg_memory::Collector collect(device.Get());
+    const auto captures=producer.memory(collect),images=output.memory(collect);
+    std::lock_guard lock(mx);
+    memory_state.categories[fg_memory::capture]=captures;memory_state.categories[fg_memory::generated]=images;
+    memory_state.capture_tick=memory_state.worker_tick=now;next_worker_memory=now+1000;
 }
 
 inline void BufferedPresenter::measure_presenter_memory() {
@@ -94,6 +106,8 @@ inline void BufferedPresenter::measure_presenter_memory() {
     value.categories[fg_memory::upload_pool]=uploads.memory(collect);
     for(const auto& chain:scene_chains)for(const auto& image:chain.images)
         collect.add(value.categories[fg_memory::swapchain_native],image.texture);
+    for(const auto& chain:scene_chains)for(const auto& image:chain.images11)
+        collect.add11(value.categories[fg_memory::swapchain_native],image.texture);
     for(const auto& [sc,chain]:auxiliary_chains)for(const auto& image:chain.images)
         collect.add(value.categories[fg_memory::swapchain_auxiliary],image.texture);
     std::lock_guard lock(mx);

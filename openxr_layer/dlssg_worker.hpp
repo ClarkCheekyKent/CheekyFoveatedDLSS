@@ -1,4 +1,5 @@
 #pragma once
+#include "../shared/video_memory_use.hpp"
 #include "../shared/cheeky_fg_bridge.hpp"
 #include "fg_matrices.hpp"
 #include "fg_focus.hpp"
@@ -17,7 +18,7 @@ namespace cheeky::fg {
 using Microsoft::WRL::ComPtr;
 using NgxParameters=NVSDK_NGX_Parameter;
 struct Worker {
-    struct Feature {NVSDK_NGX_Handle* handle{}; NgxParameters* params{};ComPtr<ID3D12Resource> output,disable,readback;
+    struct Feature {NVSDK_NGX_Handle* handle{}; std::uint64_t model_bytes{}; NgxParameters* params{};ComPtr<ID3D12Resource> output,disable,readback;
         ID3D12Resource* target{};unsigned width{},height{},eye{},offset_x{},offset_y{};bool direct{},direct_rejected{},xr_direct_rejected{};
         Matrix view_to_clip,clip_to_camera,clip_to_prev,prev_clip_to_clip,lens;
         FocusRect evaluated_crop{}; // Coordinates of the most recent submitted NGX evaluation.
@@ -33,6 +34,7 @@ struct Worker {
     using Create=decltype(&NVSDK_NGX_D3D12_CreateFeature);
     using Evaluate=decltype(&NVSDK_NGX_D3D12_EvaluateFeature);
     using Release=decltype(&NVSDK_NGX_D3D12_ReleaseFeature);
+    VideoMemoryUse video_memory; // What the models take; NGX does not say.
     Allocate allocate{};Destroy destroy{};Create create{};Evaluate evaluate{};Release release{};
     // Once per long stall, while the GPU is still stuck: the owner logs every
     // fence this generation depends on.

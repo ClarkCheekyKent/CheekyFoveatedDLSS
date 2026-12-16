@@ -1,5 +1,6 @@
 #pragma once
 #include "cheeky_fg_bridge.hpp"
+#include <d3d11.h>
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <array>
@@ -22,10 +23,26 @@ inline std::uint64_t allocation_bytes(ID3D12Device* device,ID3D12Resource* resou
     if(!info.SizeInBytes||info.SizeInBytes==UINT64_MAX)return 0;
     bytes=info.SizeInBytes;resource->SetPrivateData(key,sizeof(bytes),&bytes);return bytes;
 }
+// D3D11 does not tell what a texture takes; this leaves out alignment.
+inline std::uint64_t texture_bytes(ID3D11Texture2D* texture) noexcept {
+    if(!texture)return 0;
+    D3D11_TEXTURE2D_DESC d{};texture->GetDesc(&d);unsigned pixel=4;
+    if(d.Format>=DXGI_FORMAT_R32G32B32A32_TYPELESS&&d.Format<=DXGI_FORMAT_R32G32B32A32_SINT)pixel=16;
+    else if(d.Format>=DXGI_FORMAT_R16G16B16A16_TYPELESS&&d.Format<=DXGI_FORMAT_X32_TYPELESS_G8X24_UINT)pixel=8;
+    else if(d.Format>=DXGI_FORMAT_R8G8_TYPELESS&&d.Format<=DXGI_FORMAT_R16_SINT)pixel=2;
+    else if(d.Format>=DXGI_FORMAT_R8_TYPELESS&&d.Format<=DXGI_FORMAT_A8_UNORM)pixel=1;
+    return std::uint64_t(d.Width)*d.Height*d.ArraySize*pixel;
+}
 struct Collector {
     ID3D12Device* device{};
     std::array<IUnknown*,512> seen{};unsigned seen_count{};
     explicit Collector(ID3D12Device* d=nullptr):device(d){}
+    void add11(CheekyFgMemoryBucket& bucket,ID3D11Texture2D* texture) {
+        if(!texture||std::find(seen.begin(),seen.begin()+seen_count,texture)!=seen.begin()+seen_count)return;
+        ++bucket.resources;
+        if(seen_count==seen.size()){++bucket.unknown_resources;return;}
+        seen[seen_count++]=texture;bucket.bytes+=texture_bytes(texture);
+    }
     void add(CheekyFgMemoryBucket& bucket,ID3D12Resource* resource,bool reusable=false) {
         if(!resource)return;
         Microsoft::WRL::ComPtr<IUnknown> identity;

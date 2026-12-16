@@ -186,6 +186,21 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
             group(measured, "Frame Gen, GPU time", "Sum of these steps") == "2.71 / 2.72 ms" && group(measured, "Eye tracking", "Left eye") == "Found, 412 matches" &&
             group(measured, "Eye calibration", "Good / all samples") == "1804 / 1821" && group(measured, "DLSS 5", "Calls seen / done / failed") == "36400 / 36388 / 0", "The detailed stats are right");
         require(group(read_status(base + ",\"quad_views\":{\"active\":true},\"settings\":{}}", true), "Eye calibration", "State") == "no group", "Quad views have no eye calibration stats");
+        {
+            auto live = all;
+            const auto swap = [&](std::string_view from, std::string_view to) { const auto at = live.find(from); require(at != std::string::npos, "The sample has what is replaced"); live.replace(at, from.size(), to); };
+            swap("\"gaze\":{", "\"gaze\":{\"live\":1,\"using_gaze\":1,");
+            swap("\"vram_bytes\":734003200", "\"vram_bytes\":1153433600,\"model_vram_bytes\":524288000");
+            swap("\"settings\":{", "\"settings\":{\"CenterMode\":1,");
+            const auto without = read_status(live, true);
+            require(group(without, "Eye tracking", "Focus area follows them") == "Yes" && group(without, "Eye tracking", "Left eye looks at") == "0.512, 0.481" &&
+                group(without, "Eye tracking", "Left eye, DLSS view") == "missing" && group(without, "Eye tracking", "Images matched to eyes") == "missing",
+                "Eye tracking without game DLSS leaves out what only DLSS has");
+            require(group(without, "Load and memory", "Video memory, DLSS 5") == "About 1100 MB" && group(without, "Load and memory", "  Its model") == "About 500 MB" &&
+                group(without, "Load and memory", "Video memory, Frame Gen") == "About 900 MB", "The memory of each feature is right");
+            swap("\"FgEnabled\":1", "\"FgEnabled\":0");
+            require(group(read_status(live, true), "Load and memory", "Video memory, Frame Gen") == "Off", "Frame Gen that is off takes no memory");
+        }
         for (std::size_t length = 0; length < all.size(); length += 7) read_status(std::string_view(all).substr(0, length), true);
         require(!read_status(R"({"protocol":1})", true).details.empty(), "A game that reports little is fine");
         Values v = measured.settings;

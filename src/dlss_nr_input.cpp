@@ -2,6 +2,7 @@
 #include "dlss_nr_lifetime.hpp"
 #include "eye_calibration_d3d12.hpp"
 #include "runtime.hpp"
+#include "../shared/fg_resource_memory.hpp"
 #include <atomic>
 #include <deque>
 #include <mutex>
@@ -204,6 +205,12 @@ void release_dlss_nr_inputs(DlssViewId view_id) noexcept {
     for (auto it = histories.begin(); it != histories.end();)
         if (!view_id || it->view == view_id) it = histories.erase(it); else ++it;
     collect();
+}
+std::uint64_t dlss_nr_input_bytes() noexcept {
+    std::lock_guard lock(mutex);
+    std::uint64_t bytes{};
+    for (const auto& input : inputs) bytes += cheeky::fg_memory::allocation_bytes(input.device, input.color);
+    return bytes;
 }
 bool dlss_nr_input_history_compatible(DlssViewId view, NrProcessingOrder order,
     bool processed, std::uint32_t width, std::uint32_t height) noexcept {

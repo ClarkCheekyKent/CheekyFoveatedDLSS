@@ -305,6 +305,7 @@ std::string diagnostics_text() {
     out << "passes=" << nr.active_passes << '/' << nr.requested_passes << '\n';
     out << "working_height=" << nr.working_height << '\n';
     out << "intermediate_vram_bytes=" << nr.intermediate_vram_bytes << '\n';
+    out << "model_vram_bytes=" << nr.model_vram_bytes << '\n';
     return out.str();
 }
 

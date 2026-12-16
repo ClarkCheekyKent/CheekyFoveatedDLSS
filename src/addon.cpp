@@ -569,12 +569,12 @@ void draw_nr_performance() {
         }
         if (data.intermediate_vram_bytes != 0U) {
             diagnostic_row(
-                "Intermediate VRAM", "%.1f MiB",
-                static_cast<double>(data.intermediate_vram_bytes) /
-                    (1024.0 * 1024.0)
+                "Video memory", "%.0f MiB textures, about %.0f MiB model",
+                static_cast<double>(data.intermediate_vram_bytes) / (1024.0 * 1024.0),
+                static_cast<double>(data.model_vram_bytes) / (1024.0 * 1024.0)
             );
         } else {
-            diagnostic_row("Intermediate VRAM", "Not allocated yet");
+            diagnostic_row("Video memory", "Not allocated yet");
         }
     }
 
