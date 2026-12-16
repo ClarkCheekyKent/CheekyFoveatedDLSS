@@ -414,13 +414,25 @@ void draw_eye(const Rect& eye, const Focus& f, std::uint32_t color) {
     canvas.stroke(area, color, 2, radius);
     if (const float soft = std::min(f.soft * shorter, shorter * .45F); soft > 3) canvas.stroke(area.inset(soft, soft), {color, .45F}, 1, std::max(2.F, radius - soft));
 }
-void draw_preview(Page page, float x, float y, float width) {
+// The page's toggle that belongs with the picture, if it is on offer.
+const Row* view_toggle(const PageInfo& page) {
+    if (page.page == Page::overview) return nullptr;
+    for (const auto& row : page.rows()) if (row.with_view && is_shown(row, app.shown, app.game_dlss)) return &row;
+    return nullptr;
+}
+// Returns whether `toggle` fits into `room` under the picture; if not, it is
+// left out and stays with the other rows.
+bool draw_preview(Page page, float x, float y, float width, float room, const Row* toggle) {
     const auto f = focus_area(page);
     const auto color = info(page).color;
     const bool whole = f.w >= .995F && f.h >= .995F;
     const std::wstring note = whole ? L"The whole image is treated the same." : f.follows ? L"Moves with your eyes. Shown looking straight ahead." : L"Stays in this place in both eyes.";
-    const float eye = width - 40, eye_h = eye * .96F, note_h = app.canvas.measure_height(note, t::detail, eye);
-    panel({x, y, width, 144 + eye_h + note_h});
+    const float eye = width - 40, eye_h = eye * .96F, note_h = app.canvas.measure_height(note, t::detail, eye), help_w = eye - t::switch_width - 16;
+    const float toggle_h = toggle ? app.canvas.measure_height(toggle->help, t::detail, help_w) + 46 : 0;
+    float height = 144 + eye_h + note_h;
+    if (height + toggle_h > room) toggle = nullptr;
+    if (toggle) height += toggle_h;
+    panel({x, y, width, height});
     mark(page, x + 27, y + 28, 11, color, t::surface);
     app.canvas.text(L"One eye's view", t::section, {x + 42, y + 18, eye, 20}, t::text);
     draw_eye({x + 20, y + 52, eye, eye_h}, f, color);
@@ -429,6 +441,13 @@ void draw_preview(Page page, float x, float y, float width) {
     const float number = app.canvas.text(share, t::number, {x + 20, at, eye, 40}, color);
     app.canvas.text(L"of the image is in the focus area", t::detail, {x + 30 + number, at + 4, eye - number - 10, 36}, t::muted, Align::leading, true);
     app.canvas.text(note, t::detail, {x + 20, at + 50, eye, note_h + 4}, t::muted, Align::leading, true);
+    if (!toggle) return false;
+    const Rect row{x, y + height - toggle_h - 4, width, toggle_h};
+    app.canvas.line(x + 20, row.y, row.right() - 20, row.y, t::line, 1);
+    app.canvas.text(toggle->label, t::strong, {x + 20, row.y + 10, help_w, 24}, t::text);
+    app.canvas.text(toggle->help, t::detail, {x + 20, row.y + 34, help_w, toggle_h - 34}, t::muted, Align::leading, true);
+    switch_control(toggle->key, row.right() - 20, row.y + toggle_h / 2, is_on(app.shown, toggle->key), row, [toggle] { set_value(toggle->key, !is_on(app.shown, toggle->key)); });
+    return true;
 }
 
 void step_choice(const Row& row, int direction) {
@@ -495,7 +514,8 @@ void rule(float x, float y, float width, Color color) {
     app.canvas.fill({x, y - 2, width, 2}, color);
     app.canvas.fill({x, y + 2, width, 1}, {color.rgb, color.alpha * .5F});
 }
-float draw_rows(const std::vector<Row>& rows, std::uint32_t color, float x, float y, float width) {
+// `elsewhere`: a row that is drawn in another place.
+float draw_rows(const std::vector<Row>& rows, const Row* elsewhere, std::uint32_t color, float x, float y, float width) {
     constexpr float pad = 20;
     const auto text_room = [&](const Row& row) {
         return width - pad * 2 - (row.kind == RowKind::note ? 0 : row.kind == RowKind::toggle ? t::switch_width + 24 : 354);
@@ -508,7 +528,7 @@ float draw_rows(const std::vector<Row>& rows, std::uint32_t color, float x, floa
         float total{};
         for (; i < rows.size() && rows[i].kind != RowKind::heading; ++i) {
             const auto& row = rows[i];
-            if (!is_shown(row, app.shown, app.game_dlss)) continue;
+            if (&row == elsewhere || !is_shown(row, app.shown, app.game_dlss)) continue;
             const float height = row.kind == RowKind::note ? app.canvas.measure_height(row.label, t::detail, text_room(row)) + 24
                 : *row.help ? app.canvas.measure_height(row.help, t::detail, text_room(row)) + 46 : 54;
             placed.push_back({&row, height});
@@ -941,9 +961,11 @@ void draw() {
         const auto& page = info(app.page);
         bottom = draw_header(page, x, top, page_width);
         if (app.page == Page::dlss5) bottom = draw_nr_card(x, bottom, page_width);
-        bottom = draw_rows(page.rows(), page.color, x, bottom, page_width);
+        const auto* beside = view_toggle(page);
+        // Stays while the rows scroll.
+        if (preview_w <= 0 || !draw_preview(app.page, x + page_width + 24, view.y + 24, preview_w, view.h - 40, beside)) beside = nullptr;
+        bottom = draw_rows(page.rows(), beside, page.color, x, bottom, page_width);
         app.jump.clear();
-        if (preview_w > 0) draw_preview(app.page, x + page_width + 24, view.y + 24, preview_w); // Stays while the rows scroll.
     }
     app.scroll_max = std::max(0.F, bottom + app.scroll + 24 - view.bottom());
     if (app.scroll > app.scroll_max) { app.scroll = app.scroll_max; redraw(); }

@@ -35,6 +35,7 @@ struct Row {
     std::span<const Option> options{};
     bool (*visible)(const Values&){};
     bool game_dlss{}; // As in Option, for the whole row.
+    bool with_view{}; // Sits under the picture of one eye's view where there is room.
 };
 inline std::vector<Option> offered(const Row& row, bool game_dlss) {
     std::vector<Option> options;
@@ -120,6 +121,7 @@ constexpr Row choice(const char* key, const wchar_t* label, std::span<const Opti
 }
 
 constexpr Row needs_game(Row row) { row.game_dlss = true; return row; }
+constexpr Row with_view(Row row) { row.with_view = true; return row; }
 
 // Without game DLSS only the focus area is left here, which the other sections share.
 inline const std::vector<Row>& upscaling() {
@@ -137,7 +139,7 @@ inline const std::vector<Row>& upscaling() {
         slider("Height", L"Height", .2F, 1, .01F, Unit::percent),
         slider("TransitionWidth", L"Soft edge", 0, .3F, .005F, Unit::percent),
         slider("Roundness", L"Roundness", 0, 1, .05F, Unit::percent, L"Looks only; no effect on speed."),
-        needs_game(toggle("AlignmentBorder", L"Show red border", L"Outlines the focus area in the headset.")),
+        with_view(needs_game(toggle("AlignmentBorder", L"Show red border", L"Outlines the focus area in the headset."))),
     };
     return rows;
 }
@@ -166,7 +168,7 @@ inline const std::vector<Row>& frame_gen() {
         slider("FgXOffset", L"Horizontal offset", -.5F, .5F, .01F, Unit::offset, L"", shown::fg_own_region),
         slider("FgYOffset", L"Vertical offset", -1, 1, .01F, Unit::offset, L"", shown::fg_own_region),
         slider("FgFeather", L"Soft edge", 0, .3F, .005F, Unit::percent, L"", shown::fg_own_region),
-        toggle("FgShowBorder", L"Show blue border", L"Outlines the center area in the headset.", shown::fg_foveated),
+        with_view(toggle("FgShowBorder", L"Show blue border", L"Outlines the center area in the headset.", shown::fg_foveated)),
         heading(L"Advanced"),
         choice("FgTargetRefreshHz", L"Headset refresh rate", choices::refresh),
         toggle("FgForceReflexOff", L"Force NVIDIA Reflex off", L"Applies even when frame generation is off."),
@@ -197,7 +199,7 @@ inline const std::vector<Row>& dlss5() {
         slider("NrWidth", L"Width", .2F, 1, .01F, Unit::percent, L"", shown::nr_own_region),
         slider("NrHeight", L"Height", .2F, 1, .01F, Unit::percent, L"", shown::nr_own_region),
         slider("NrTransitionWidth", L"Soft edge", 0, .3F, .005F, Unit::percent, L"", shown::nr_own_region),
-        toggle("NrAlignmentBorder", L"Show green border", L"Outlines the area in the headset.", shown::nr_foveated),
+        with_view(toggle("NrAlignmentBorder", L"Show green border", L"Outlines the area in the headset.", shown::nr_foveated)),
     };
     return rows;
 }
