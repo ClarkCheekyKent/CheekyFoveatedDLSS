@@ -184,11 +184,54 @@ std::shared_ptr<RuntimeQueueOrder> active_runtime_order() noexcept {
     std::lock_guard lock(runtime_order_mutex);
     return runtime_order;
 }
+// Every swapchain call of a D3D11 session that has had frame generation on the
+// D3D12 bridge takes the dispatch gate: the application's, the menu's and the
+// retired presenters'. The presenter holds the gate and, with DLSS 5, the
+// game's D3D11 lock while it calls the runtime. A runtime that takes its own
+// lock first and then the game's D3D11 context (Pimax, xrDestroySwapchain)
+// deadlocks with it when another thread makes such a call outside the gate.
+// Lock order: gate, then state_mutex or the D3D11 lock, then the runtime.
+std::atomic<bool> gate_swapchain_calls{};
+std::unique_lock<std::recursive_mutex> swapchain_gate() {
+    if(!gate_swapchain_calls.load(std::memory_order_acquire))return {};
+    return std::unique_lock<std::recursive_mutex>(cheeky::quad_capture::d3d11_dispatch_mutex);
+}
+std::atomic<PFN_xrCreateSwapchain> runtime_create_swapchain{};
+std::atomic<PFN_xrDestroySwapchain> runtime_destroy_swapchain{};
+std::atomic<PFN_xrEnumerateSwapchainImages> runtime_enumerate_swapchain_images{};
+std::atomic<PFN_xrAcquireSwapchainImage> runtime_acquire_swapchain_image{};
+XRAPI_ATTR XrResult XRAPI_CALL gated_create_swapchain(XrSession session,const XrSwapchainCreateInfo* info,XrSwapchain* chain) {
+    const auto gate=swapchain_gate();return runtime_create_swapchain.load()(session,info,chain);
+}
+XRAPI_ATTR XrResult XRAPI_CALL gated_destroy_swapchain(XrSwapchain chain) {
+    const auto gate=swapchain_gate();return runtime_destroy_swapchain.load()(chain);
+}
+XRAPI_ATTR XrResult XRAPI_CALL gated_enumerate_swapchain_images(XrSwapchain chain,std::uint32_t capacity,std::uint32_t* count,XrSwapchainImageBaseHeader* images) {
+    const auto gate=swapchain_gate();return runtime_enumerate_swapchain_images.load()(chain,capacity,count,images);
+}
+XRAPI_ATTR XrResult XRAPI_CALL gated_acquire_swapchain_image(XrSwapchain chain,const XrSwapchainImageAcquireInfo* info,std::uint32_t* index) {
+    const auto gate=swapchain_gate();return runtime_acquire_swapchain_image.load()(chain,info,index);
+}
+// Waits in short slices, so a busy image never keeps the presenter, whose next
+// frame may be what frees it, out of the gate.
+XrResult gated_wait(const PFN_xrWaitSwapchainImage next,const XrSwapchain chain,const XrSwapchainImageWaitInfo* const info) {
+    constexpr XrDuration slice=1000000;
+    if(!info||!gate_swapchain_calls.load(std::memory_order_acquire))return next(chain,info);
+    const auto start=cheeky::fg::TimingClock::now();
+    for(auto part=*info;;){
+        const auto passed=XrDuration(cheeky::fg::elapsed_ms(start)*1e6);
+        const auto left=info->timeout==XR_INFINITE_DURATION?slice:std::max<XrDuration>(info->timeout-passed,0);
+        part.timeout=std::min(left,slice);
+        XrResult result{};{const auto gate=swapchain_gate();result=next(chain,&part);}
+        if(result!=XR_TIMEOUT_EXPIRED||(left<=slice&&info->timeout!=XR_INFINITE_DURATION))return result;
+        Sleep(1);
+    }
+}
 XRAPI_ATTR XrResult XRAPI_CALL ordered_wait_swapchain_image(
     const XrSwapchain swapchain, const XrSwapchainImageWaitInfo* const info) {
     const auto next=runtime_wait_swapchain_image.load();
     if(!next)return XR_ERROR_FUNCTION_UNSUPPORTED;
-    const auto result=next(swapchain,info);
+    const auto result=gated_wait(next,swapchain,info);
     if(result==XR_SUCCESS||result==XR_SESSION_LOSS_PENDING)
         if(const auto order=active_runtime_order())order->game_after_runtime();
     return result;
@@ -198,6 +241,7 @@ XRAPI_ATTR XrResult XRAPI_CALL ordered_release_swapchain_image(
     const auto next=runtime_release_swapchain_image.load();
     if(!next)return XR_ERROR_FUNCTION_UNSUPPORTED;
     if(const auto order=active_runtime_order())order->runtime_after_game();
+    const auto gate=swapchain_gate();
     return next(swapchain,info);
 }
 
@@ -485,6 +529,11 @@ void populate_dispatch(
         dispatch.wait_swapchain_image = ordered_wait_swapchain_image;
         dispatch.release_swapchain_image = ordered_release_swapchain_image;
     }
+    const auto gate_call = [](auto& slot, auto& runtime, const auto gated) { if (slot) { runtime.store(slot); slot = gated; } };
+    gate_call(dispatch.create_swapchain, runtime_create_swapchain, gated_create_swapchain);
+    gate_call(dispatch.destroy_swapchain, runtime_destroy_swapchain, gated_destroy_swapchain);
+    gate_call(dispatch.enumerate_swapchain_images, runtime_enumerate_swapchain_images, gated_enumerate_swapchain_images);
+    gate_call(dispatch.acquire_swapchain_image, runtime_acquire_swapchain_image, gated_acquire_swapchain_image);
 }
 
 struct SubmittedView {
@@ -2960,6 +3009,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
     XrAction menu_click_action{XR_NULL_HANDLE};
     XrActionSet menu_action_set{XR_NULL_HANDLE};
     {
+        const auto gate = swapchain_gate(); // Before state_mutex: the menus' swapchains go below.
         std::lock_guard lock(state_mutex);
         const auto iterator = instances.find(instance);
         if (iterator == instances.end()) return XR_ERROR_HANDLE_INVALID;
@@ -3208,6 +3258,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     std::array<XrSpace, 2> host_menu_spaces{};
     std::shared_ptr<RuntimeQueueOrder> order;
     {
+        const auto gate = swapchain_gate(); // Before state_mutex: the menus' swapchains go below.
         std::lock_guard lock(state_mutex);
         const auto session_it = sessions.find(session);
         if (session_it == sessions.end()) return XR_ERROR_HANDLE_INVALID;
@@ -3241,6 +3292,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     if(retired_fg)retired_fg->invalidate_temporal();
     retired_fg.reset();
     age_retired_chains(session,true);
+    gate_swapchain_calls.store(false,std::memory_order_release); // No presenter is left.
     if (gaze_space != XR_NULL_HANDLE && dispatch.destroy_space != nullptr) {
         static_cast<void>(dispatch.destroy_space(gaze_space));
     }
@@ -4487,6 +4539,8 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
             if(bridge->initialize(static_cast<ID3D11Device*>(owner.graphics_device),candidate->quad_input)) {
                 device12=bridge->device12.Get();queue12=bridge->queue.Get();
                 candidate->interop11=std::move(bridge);
+                // Native-cadence DLSS 5 presents on the game's own thread.
+                if(!native_nr_only)gate_swapchain_calls.store(true,std::memory_order_release);
                 if(owner.quad_capture&&owner.quad_capture->d3d11)owner.quad_capture->d3d11->fg_bridge=candidate->interop11;
                 if(candidate->quad_input)log_startup("QUAD-FG bridge native D3D11 shared textures; deferred copies with protected copy/signal/flush; NGX/runtime dispatch serialized; device_flags=0x%x\n",static_cast<ID3D11Device*>(owner.graphics_device)->GetCreationFlags());
             }

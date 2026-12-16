@@ -154,7 +154,10 @@ void update_presenter_menu_cursor(XrSession session, const XrFrameEndInfo* frame
         update_menu_desktop_cursor(frame,menu);
         return;
     }
-    std::lock_guard state_lock(state_mutex);
+    // The presenter can hold the game's D3D11 lock here, which a holder of
+    // state_mutex may be waiting for (eye calibration copies).
+    std::unique_lock state_lock(state_mutex,std::try_to_lock);
+    if(!state_lock.owns_lock()){update_menu_desktop_cursor(frame,menu);return;}
     const auto owner=sessions.find(session);if(owner==sessions.end())return;
     const auto instance=instances.find(owner->second.instance);if(instance==instances.end())return;
     update_menu_cursor_locked(owner->second,instance->second.dispatch,frame,menu);

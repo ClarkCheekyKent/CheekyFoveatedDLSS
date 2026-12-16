@@ -309,13 +309,39 @@ inline void fg_backend11_dispatch_gate(){
         game.get();return waited;
     };
     const bool open=!game_waits();presenter->runtime_holds_context11=true;
-    const bool held=game_waits();presenter->runtime_holds_context11=false;
+    const bool held=game_waits();
+    // Switching DLSS 5 on replaces the native presenter with the bridge, and
+    // the game's thread destroys the old images 90 frames later. Pimax takes
+    // its own lock and then the D3D11 context to destroy an image, so doing it
+    // outside the dispatch gate froze Zero Caliber 2.
+    static ID3D11Multithread* game_context{};static std::timed_mutex runtime_lock;static std::atomic<bool> destroying{},stuck{};
+    game_context=protection.Get();
+    Dispatch pimax{};
+    populate_dispatch(pimax,XR_NULL_HANDLE,[](XrInstance,const char* name,PFN_xrVoidFunction* out)->XrResult{
+        const auto is=[&](const char* other){return !std::strcmp(name,other);};*out=nullptr;
+        if(is("xrDestroySwapchain"))*out=reinterpret_cast<PFN_xrVoidFunction>(+[](XrSwapchain)->XrResult{
+            std::lock_guard lock(runtime_lock);destroying=true;game_context->Enter();game_context->Leave();return XR_SUCCESS;});
+        else if(is("xrAcquireSwapchainImage"))*out=reinterpret_cast<PFN_xrVoidFunction>(+[](XrSwapchain,const XrSwapchainImageAcquireInfo*,std::uint32_t*)->XrResult{
+            std::unique_lock lock(runtime_lock,std::chrono::milliseconds(500));stuck=!lock.owns_lock();return XR_SUCCESS;});
+        return *out?XR_SUCCESS:XR_ERROR_FUNCTION_UNSUPPORTED;
+    });
+    const auto deadlocks=[&](bool gated){
+        destroying=stuck=false;gate_swapchain_calls=gated;std::future<void> game;
+        presenter->runtime_dispatch([&]{
+            game=std::async(std::launch::async,[&]{retire_private_chain(session,reinterpret_cast<XrSwapchain>(std::uintptr_t{77}),pimax.destroy_swapchain);age_retired_chains(session,true);});
+            for(int n=0;n<100&&!destroying;++n)Sleep(1);
+            return pimax.acquire_swapchain_image({},nullptr,nullptr);});
+        game.get();gate_swapchain_calls=false;return stuck.load()||!destroying;
+    };
+    const bool froze=deadlocks(false),fixed=!deadlocks(true);
+    presenter->runtime_holds_context11=false;
     presenter->interop11->protection.Reset();
     presenter->interop11.reset();presenter->native11=std::move(backend);
     {std::lock_guard lock(state_mutex);sessions.erase(session);}
     auto* inactive_ticket=CheekyQuad_AcquireD3D11V1(context.Get());
     const bool inactive=inactive_ticket==nullptr;CheekyQuad_ReleaseD3D11V1(inactive_ticket);
     check(open&&held,"DLSS 5 with FG on the D3D11 bridge holds the game's context across runtime calls; otherwise it stays free");
+    check(froze&&fixed,"Retired images are destroyed behind the dispatch gate, without deadlocking a presenter that holds the game's context");
     check(admitted&&excluded&&completed&&bridged&&inactive,
         "Stereo NGX excludes native GPU/runtime and bridge submissions; inactive sessions remain ungated");
 }
