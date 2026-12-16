@@ -5,6 +5,7 @@
 #include "snapshot.hpp"
 #include "../shared/version.h"
 #include "../src/support_zip.hpp"
+#include <shellapi.h>
 #include <ctime>
 #include <fstream>
 #include <iterator>
@@ -77,28 +78,21 @@ inline std::filesystem::path cheeky_folder(const std::filesystem::path& folder) 
         if (std::filesystem::is_regular_file(files / name, error)) return files;
     return {};
 }
-// All or nothing. Only ever renames within the same folder, so moving the files back undoes it.
-inline std::wstring move_to_backup(const std::vector<std::filesystem::path>& files, std::filesystem::path& backup) {
-    if (files.empty()) return L"Nothing to move";
+// Everything of such an installation, the loaders first: without them the rest does nothing.
+inline std::vector<std::filesystem::path> old_cheeky(const std::filesystem::path& folder) {
+    auto files = cheeky_loaders(folder);
+    if (const auto extra = cheeky_folder(folder); !extra.empty()) files.push_back(extra);
     std::error_code error;
-    const auto folder = files.front().parent_path();
-    const auto name = L"Cheeky backup " + std::filesystem::path(stamp("%Y-%m-%d", std::time(nullptr))).wstring();
-    backup = folder / name;
-    for (int i = 2; std::filesystem::exists(backup, error); ++i) backup = folder / (name + L" (" + std::to_wstring(i) + L")");
-    const auto problem = [](DWORD code) {
-        return code == ERROR_SHARING_VIOLATION ? std::wstring(L"The files are in use. Close the game and try again.")
-            : code == ERROR_ACCESS_DENIED ? L"Windows did not allow it. Close the game and try again. If that doesn't help, run Cheeky Companion as administrator."
-            : L"Could not move the files (error " + std::to_wstring(code) + L").";
-    };
-    if (!CreateDirectoryW(backup.c_str(), nullptr)) return problem(GetLastError());
-    for (std::size_t i = 0; i < files.size(); ++i) {
-        if (files[i].parent_path() == folder && MoveFileExW(files[i].c_str(), (backup / files[i].filename()).c_str(), 0)) continue;
-        const auto code = GetLastError();
-        while (i--) MoveFileExW((backup / files[i].filename()).c_str(), files[i].c_str(), 0);
-        RemoveDirectoryW(backup.c_str());
-        return problem(code);
-    }
-    return {};
+    if (const auto log = folder / L"CheekyFoveatedDLSS-Loader.log"; !files.empty() && std::filesystem::is_regular_file(log, error)) files.push_back(log);
+    return files;
+}
+// To the Recycle Bin. Windows itself asks for permission, or says what is in use.
+inline bool clean_up(const std::vector<std::filesystem::path>& files, HWND owner, FILEOP_FLAGS flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING) {
+    std::wstring list;
+    for (const auto& file : files) (list += file.wstring()) += L'\0';
+    if (list.empty()) return false;
+    SHFILEOPSTRUCTW operation{owner, FO_DELETE, list.c_str(), nullptr, flags}; // The list ends with a second null.
+    return !SHFileOperationW(&operation) && !operation.fAnyOperationsAborted;
 }
 
 // ---- OpenXR layers ----
@@ -134,11 +128,11 @@ inline std::filesystem::path uevr_folder(const std::wstring& executable) {
 }
 
 // ---- Problems ----
-enum class Fix { none, turn_on, layer_on, layer_off, move_files, download_nr, use_uevr };
+enum class Fix { none, turn_on, layer_on, layer_off, clean_up, download_nr, use_uevr };
 struct Problem {
     std::wstring title, text;
     Fix fix{};
-    std::vector<std::filesystem::path> files; // For move_files and use_uevr.
+    std::vector<std::filesystem::path> files; // For clean_up and use_uevr.
     bool harmless{};                          // Good to know, nothing to repair.
 };
 struct SetupCheck {
@@ -183,17 +177,15 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
         problems.push_back({L"Cheeky is on in two ways", L"Both this app and UEVR's menu would start Cheeky in this game, and only one of them can. If you play it with UEVR, let UEVR do it.", Fix::use_uevr, {profile}});
     if (!game.path.empty()) {
         const auto folder = game.path.parent_path();
-        auto files = cheeky_loaders(folder);
-        const bool loads = !files.empty();
+        const auto files = old_cheeky(folder);
         std::wstring names;
-        for (const auto& file : files) names += (names.empty() ? L"" : L", ") + file.filename().wstring();
-        if (const auto extra = cheeky_folder(folder); !extra.empty()) files.push_back(extra);
-        if (loads) {
-            std::wstring text = L"It loads Cheeky a second way, which can crash the game: " + names + L". Moving it keeps the files in a backup folder beside the game.";
+        for (const auto& file : cheeky_loaders(folder)) names += (names.empty() ? L"" : L", ") + file.filename().wstring();
+        if (!names.empty()) {
+            std::wstring text = L"It loads Cheeky a second way, which can crash the game: " + names + L". Clean up removes only Cheeky's own files.";
             if (names.find(L"dxgi.dll") != names.npos && std::filesystem::exists(folder / L"dxgi2.dll", error)) text += L" The game also has a dxgi2.dll. If that is another mod, rename it to dxgi.dll afterwards.";
-            problems.push_back({L"An older Cheeky is in the game's folder", text, Fix::move_files, files});
+            problems.push_back({L"An older Cheeky is in the game's folder", text, Fix::clean_up, files});
         } else if (!files.empty())
-            problems.push_back({L"Files left from an older Cheeky", L"The CheekyFoveatedDLSS folder beside the game does nothing without its loader. You can leave it or move it to a backup folder.", Fix::move_files, files, true});
+            problems.push_back({L"Files left from an older Cheeky", L"The CheekyFoveatedDLSS folder beside the game is no longer used.", Fix::clean_up, files, true});
     }
     if (game.nr_on && game.nr_path.empty()) problems.push_back({L"The DLSS 5 file is missing", L"DLSS 5 is on, but it needs a file from NVIDIA. Download it once for all games.", Fix::download_nr});
     std::wstring others;

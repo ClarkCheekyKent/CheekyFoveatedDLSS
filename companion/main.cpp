@@ -578,14 +578,26 @@ void repair(const Problem& problem) {
         if (!set_opted_in(game->executable, false)) fail("Could not change this game");
         app.worker->refresh();
         break;
-    case Fix::move_files: {
+    case Fix::clean_up: {
         if (game->pid) { MessageBoxW(app.window, L"Close the game first.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
+        const auto files = problem.files; // The page can change while the question is open.
+        const auto executable = game->executable;
         std::wstring list;
-        for (const auto& file : problem.files) list += L"\n" + file.wstring();
-        if (MessageBoxW(app.window, (L"Move these to a backup folder beside the game?\n" + list +
-                L"\n\nNothing is deleted. To undo it, move them back from the folder \"Cheeky backup\".").c_str(), L"Cheeky Companion", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
-        std::filesystem::path backup;
-        if (const auto failed = move_to_backup(problem.files, backup); !failed.empty()) MessageBoxW(app.window, failed.c_str(), L"Cheeky Companion", MB_ICONWARNING);
+        for (const auto& file : files) {
+            list += L"\n" + file.wstring();
+            std::error_code error;
+            if (!std::filesystem::is_directory(file, error)) continue;
+            int count{};
+            for (std::filesystem::recursive_directory_iterator entry(file, error), end; !error && entry != end; entry.increment(error)) {
+                std::error_code ignored;
+                count += entry->is_regular_file(ignored);
+            }
+            list += L"\n    the whole folder, " + std::to_wstring(count) + (count == 1 ? L" file" : L" files, with its old settings, logs and support ZIPs");
+        }
+        const auto question = L"Remove the older Cheeky from this game's folder?\n" + list + L"\n\nThey go to the Recycle Bin. This game's settings in this app stay.";
+        if (MessageBoxW(app.window, question.c_str(), L"Cheeky Companion", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
+        if (game = current_game(); game && game->executable == executable && game->pid) { MessageBoxW(app.window, L"Close the game first.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
+        clean_up(files, app.window);
         break;
     }
     default: break;
@@ -612,7 +624,7 @@ float draw_problems(float x, float y, float width) {
     for (std::size_t i = 0; i < all.size(); ++i) {
         const auto& problem = all[i];
         if (problem.harmless && (!i || !all[i - 1].harmless)) y = app.draw_title(L"Good to know", x, y + 8, width);
-        const wchar_t* label = problem.fix == Fix::turn_on || problem.fix == Fix::layer_on ? L"Turn on" : problem.fix == Fix::layer_off ? L"Turn off in Windows" : problem.fix == Fix::move_files ? L"Move to backup..." : problem.fix == Fix::use_uevr ? L"Let UEVR do it"
+        const wchar_t* label = problem.fix == Fix::turn_on || problem.fix == Fix::layer_on ? L"Turn on" : problem.fix == Fix::layer_off ? L"Turn off in Windows" : problem.fix == Fix::clean_up ? L"Clean up..." : problem.fix == Fix::use_uevr ? L"Let UEVR do it"
             : problem.fix == Fix::download_nr ? L"Download" : nullptr;
         const float title_h = canvas.measure_height(problem.title, t::strong, room), text_h = canvas.measure_height(problem.text, t::detail, room),
             height = 12 + title_h + 4 + text_h + (label ? t::control_height + 12 : 0) + 16;
@@ -624,6 +636,12 @@ float draw_problems(float x, float y, float width) {
         y += height + 10;
     }
     return y + 8;
+}
+// The real one: the Microsoft Store lists its games under a link that Explorer may not open.
+void open_game_folder(const std::filesystem::path& program) {
+    std::error_code error;
+    const auto real = std::filesystem::canonical(program, error);
+    show_in_folder(error ? program : real);
 }
 struct Entry { const char* id; std::wstring label; bool primary, enabled; std::function<void()> click; };
 float draw_help(const Game& game, float x, float y, float width) {
@@ -637,12 +655,12 @@ float draw_help(const Game& game, float x, float y, float width) {
     const Entry entries[]{{"report", app.reporting ? L"Creating..." : L"Create support ZIP", true, !app.reporting, [] { create_report(false); }},
         {"report-issue", L"Report an issue...", false, !app.reporting, [] { create_report(true); }},
         {"folder", L"Open settings folder", false, true, [file = settings_file(game.executable)] { show_in_folder(file); }},
-        {"logs", L"Open logs folder", false, true, [file = settings_directory(game.executable) / (game.uevr.empty() ? L"CheekyFoveatedDLSS-OpenXR.log" : L"CheekyFoveatedDLSS-UEVR.log")] { show_in_folder(file); }}};
+        {"game-folder", L"Open game folder", false, !game.path.empty(), [program = game.path] { open_game_folder(program); }}};
     std::vector<Rect> places;
     float bx = x + 20, by = y + 28 + text_h;
     for (const auto& entry : entries) {
         const float w = app.button_width(entry.label);
-        if (bx > x + 20 && bx + w > x + width - 20) { bx = x + 20; by += t::control_height + 10; }
+        if (bx > x + 20 && bx + w > x + width - 16) { bx = x + 20; by += t::control_height + 10; }
         places.push_back({bx, by, w, t::control_height});
         bx += w + 10;
     }

@@ -111,7 +111,8 @@ with Cheeky's UEVR plugin. They can be changed while the game runs or before it 
   game runs, with the overlay itself on or off. **Show detailed stats** adds every
   resolution, GPU time and counter Cheeky has. **Problems found** checks the
   selected game: an older Cheeky in its folder, a missing DLSS 5 file and the OpenXR
-  layer. **Move to backup** only moves files to a new folder beside the game.
+  layer. **Clean up** moves an older Cheeky from the game's
+  folder to the Recycle Bin, after showing the list.
 - **Create support ZIP** also works while the game is closed. It collects Cheeky's
   logs, the game's settings, recent crashes and graphics driver resets from Windows,
   and the DLSS versions in the game's folder. Your user folder's name is removed from

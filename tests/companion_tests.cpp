@@ -390,7 +390,7 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         const std::vector<Layer> fine{{bin / "xr_apilayer_cheeky_foveated_dlss.json", L"CHEEKY", true, true}, {L"C:\\other.json", L"other", false, false}};
         SetupCheck setup{L"game.exe", program, {}, true, false, false};
         auto problems = find_problems(setup, fine);
-        require(problems.size() == 1 && problems[0].harmless && problems[0].fix == Fix::move_files && problems[0].files.size() == 1, "A folder without its loader is harmless");
+        require(problems.size() == 1 && problems[0].harmless && problems[0].fix == Fix::clean_up && problems[0].files.size() == 1, "A folder without its loader is harmless");
         require(find_problems(setup, {}).size() == 2 && find_problems(setup, {{fine[0].manifest, L"", false, true}}).front().title == L"Cheeky's OpenXR layer is turned off", "The layer must be installed and on");
         {
             auto off = setup; off.layer_off = true;
@@ -415,19 +415,27 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         setup.enabled = false; setup.nr_on = true;
         auto layers = fine; layers[1].enabled = true;
         problems = find_problems(setup, layers);
-        require(problems.size() == 4 && problems[0].fix == Fix::turn_on && problems[1].fix == Fix::move_files && !problems[1].harmless && problems[1].files.size() == 3 &&
+        require(problems.size() == 4 && problems[0].fix == Fix::turn_on && problems[1].fix == Fix::clean_up && !problems[1].harmless && problems[1].files.size() == 3 &&
             problems[2].fix == Fix::download_nr && problems[3].harmless && problems[3].text.find(L"1. Cheeky, 2. other") != std::wstring::npos, "Problems come first, then what is good to know");
 
-        auto files = problems[1].files, gone = files;
-        gone.push_back(folder / "gone.dll");
-        fs::path backup;
-        require(!move_to_backup(gone, backup).empty() && !fs::exists(backup) && fs::exists(files[0]) && fs::exists(files[2]), "All of them move, or none");
-        require(move_to_backup(files, backup).empty() && backup.parent_path() == folder && !fs::exists(files[0]) && read(backup / "version.dll") == "xx" + mark &&
-            read(backup / "CheekyFoveatedDLSS" / "CheekyFoveatedDLSSHost.dll") == "host" && read(folder / "dxgi.dll") == "another mod", "Cheeky's files move to a backup, others stay");
-        require(cheeky_loaders(folder).empty() && cheeky_folder(folder).empty(), "Then nothing is left to find");
-        write(folder / "version.dll", "xx" + mark);
-        const auto first = backup;
-        require(move_to_backup({folder / "version.dll"}, backup).empty() && backup != first && fs::exists(first / "version.dll"), "A second backup keeps the first");
+        // The test's own files are deleted for good, so they don't fill the Recycle Bin.
+        constexpr FILEOP_FLAGS quiet = FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+        write(folder / "CheekyFoveatedDLSS-Loader.log", "log");
+        fs::create_directories(folder / "CheekyFoveatedDLSS" / "support");
+        write(folder / "CheekyFoveatedDLSS" / "support" / "old.zip", "zip");
+        write(folder / "version.txt", "the game's");
+        const auto files = old_cheeky(folder);
+        require(files.size() == 4 && files[2] == folder / "CheekyFoveatedDLSS" && files[3].extension() == ".log", "Loaders come first, then what they load and their log");
+        {
+            const auto used = CreateFileW(files[0].c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            require(used != INVALID_HANDLE_VALUE && !clean_up({files[0]}, nullptr, quiet) && fs::exists(files[0]), "A file in use stays, and is reported");
+            CloseHandle(used);
+        }
+        require(clean_up(files, nullptr, quiet) && old_cheeky(folder).empty() && !fs::exists(folder / "CheekyFoveatedDLSS") && !fs::exists(files[3]), "Clean up removes all of it");
+        require(read(folder / "dxgi.dll") == "another mod" && read(folder / "version.txt") == "the game's" && fs::exists(program), "And nothing of the game or of other mods");
+        require(!clean_up({}, nullptr, quiet) && find_problems(setup, fine).back().fix != Fix::clean_up, "Then nothing is left to find");
+        write(folder / "CheekyFoveatedDLSS-Loader.log", "log");
+        require(old_cheeky(folder).empty(), "A log alone is not worth a message");
     }
     {
         const auto folder = root / "launchers";
