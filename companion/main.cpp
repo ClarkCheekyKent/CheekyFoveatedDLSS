@@ -803,11 +803,10 @@ void draw_rail(float height) {
     canvas.fill({0, 0, t::rail_width, height}, t::rail);
     canvas.wear({0, 0, t::rail_width, height}, .16F, t::cream);
     canvas.fill({t::rail_width - 1, 0, 1, height}, {t::cream, .35F});
-    canvas.fill({0, t::rail_head - 4, t::rail_width - 1, 1}, {t::cream, .18F}); // Continues the top bar's lines.
-    canvas.fill({0, t::rail_head - 1, t::rail_width - 1, 1}, {t::cream, .4F});
-    canvas.logo({8, 11, 40, 40});
-    canvas.text(L"Cheeky", t::brand, {54, 13, t::rail_width - 54, 20}, t::cream);
-    canvas.text(L"v" + wide(CHEEKY_VERSION), t::rail_name, {54, 34, t::rail_width - 54, 14}, t::muted);
+    constexpr float logo = 92;
+    canvas.logo({(t::rail_width - 1 - logo) / 2, 12, logo, logo});
+    canvas.text(L"Cheeky", t::brand, {0, 106, t::rail_width - 1, 28}, t::cream, Align::center);
+    canvas.text(L"Companion " + wide(CHEEKY_VERSION), t::rail_name, {0, 134, t::rail_width - 1, 14}, t::muted, Align::center);
     const Rect list{0, t::rail_head, t::rail_width, height - t::rail_head - 62};
     constexpr float row = 84;
     app.rail_scroll_max = std::max(0.F, row * app.games.size() - list.h);
