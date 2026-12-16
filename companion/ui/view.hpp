@@ -161,12 +161,12 @@ struct View {
         canvas.text(label, t::strong, r, primary ? t::on_accent : t::text, Align::center);
         add_hit({r, id, std::move(click), {}, {}, scrolls});
     }
-    void switch_control(const std::string& id, float right, float middle, bool on, const Rect& area, std::function<void()> click) {
+    void switch_control(const std::string& id, float right, float middle, bool on, const Rect& area, std::function<void()> click, bool scrolls = true) {
         const Rect track{right - t::switch_width, middle - t::switch_height / 2, t::switch_width, t::switch_height};
         canvas.fill(track, on ? this->tint : t::switch_off, t::switch_height / 2);
         canvas.circle(on ? track.right() - 12 : track.x + 12, middle, 8.5F, on ? t::on_accent : t::knob);
         if (has_focus(id)) focus_ring(track, t::switch_height / 2);
-        this->hits.push_back({area, id, std::move(click), {}, {}, true});
+        this->hits.push_back({area, id, std::move(click), {}, {}, scrolls});
     }
     void chevron(float x, float y, std::uint32_t color, bool down) {
         if (down) { canvas.line(x - 4, y - 2, x, y + 2, color, 1.6F); canvas.line(x, y + 2, x + 4, y - 2, color, 1.6F); }

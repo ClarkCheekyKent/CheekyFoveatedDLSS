@@ -321,6 +321,12 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         auto problems = find_problems(setup, fine);
         require(problems.size() == 1 && problems[0].harmless && problems[0].fix == Fix::move_files && problems[0].files.size() == 1, "A folder without its loader is harmless");
         require(find_problems(setup, {}).size() == 2 && find_problems(setup, {{fine[0].manifest, L"", false, true}}).front().title == L"Cheeky's OpenXR layer is turned off", "The layer must be installed and on");
+        {
+            auto off = setup; off.layer_off = true;
+            const auto found = find_problems(off, fine);
+            require(found.size() == 2 && found[0].fix == Fix::layer_on && !found[0].harmless, "The layer's own switch is a problem the app can fix");
+            require(find_problems(off, {{fine[0].manifest, L"", false, true}}).front().fix == Fix::none, "Not while something else turned it off");
+        }
         write(folder / "version.dll", "xx" + mark);
         write(folder / "CheekyFoveatedDLSS.asi", "");
         setup.enabled = false; setup.nr_on = true;

@@ -53,6 +53,7 @@ struct App : View {
     std::vector<Game> games;
     std::wstring selected;
     bool loaded{}, installing{};
+    bool layer_off{}, layer_found{true};
     std::filesystem::path nr_path; // The DLSS 5 file the selected game loads; empty: none.
     std::uint64_t last_edit{};
     std::uint64_t launched{}; // Tick count.
@@ -166,6 +167,15 @@ void toggle_game(const Game& game) {
     app.worker->refresh();
     app.redraw();
 }
+void set_layer(bool on) {
+    if (!set_layer_off(!on)) fail("Could not change the OpenXR layer");
+    app.layer_off = layer_off();
+    app.checked_at = 0;
+    check_setup();
+    app.redraw();
+}
+// UEVR starts Cheeky without the layer.
+bool held_off(const Game& game) { return app.layer_off && game.uevr.empty(); }
 std::filesystem::path choose_file(const wchar_t* title, const wchar_t* filter, const std::wstring& name = {}) {
     std::vector<wchar_t> path(32768);
     std::copy(name.begin(), name.end(), path.begin());
@@ -310,13 +320,15 @@ float draw_nr_card(float x, float y, float width) {
 // What to do next, or what is going on.
 float draw_hint(const Game& game, float x, float y, float width) {
     const bool live = app.status.reachable, uevr = !game.uevr.empty();
-    const std::wstring text = live ? L"Live. Changes reach the game as you make them."
+    const bool held = held_off(game);
+    const std::wstring text = live ? std::wstring(L"Live. Changes reach the game as you make them.") + (held ? L" The OpenXR layer is off from the next start." : L"")
         : game.pid ? (app.status.detached ? L"The game is running, but Cheeky is off in UEVR's menu." : L"The game is running, but Cheeky in it is not answering yet.")
         : starting(game.executable) ? (uevr ? L"Starting the game. Inject UEVR once it runs, and this page connects by itself." : L"Starting the game. This can take a minute.")
+        : held ? L"The OpenXR layer is off, so Cheeky does not start in any OpenXR game. Turn it on at the bottom left."
         : game.enabled && uevr ? L"You're set. Press Launch, then inject UEVR as usual. This page connects by itself. Changes save as you make them."
         : game.enabled ? L"You're set. Press Launch, or start the game as usual. Changes save as you make them."
         : L"Cheeky is off for this game. Turn it on at the left, then press Launch.";
-    const auto color = live ? t::live : game.pid ? t::warning : game.enabled ? t::accent : t::disabled;
+    const auto color = live ? t::live : game.pid || held ? t::warning : game.enabled ? t::accent : t::disabled;
     const float height = app.canvas.measure_height(text, t::body, width - 40) + 24;
     app.panel({x, y, width, height});
     app.canvas.fill({x, y, 5, height}, color, 2);
@@ -351,7 +363,7 @@ float draw_game(const Game& game, float x, float y, float width) {
     const auto& title = longest > room || canvas.measure_height(game.name, t::hero, room) > 100 ? t::hero_small : t::hero;
     const float name_h = canvas.measure_height(game.name, title, room), hero = 118 + name_h;
     const std::wstring help = app.status.detached ? L"Running now, but off in UEVR's menu." : game.pid ? (game.enabled ? L"Running now with Cheeky." : L"Running now. Cheeky stays off from the next start.")
-        : game.enabled ? (game.uevr.empty() ? L"Cheeky starts with this game." : L"Cheeky starts when you inject UEVR.") : L"Turn on to use Cheeky in this game.";
+        : game.enabled && held_off(game) ? L"On, but the OpenXR layer is off." : game.enabled ? (game.uevr.empty() ? L"Cheeky starts with this game." : L"Cheeky starts when you inject UEVR.") : L"Turn on to use Cheeky in this game.";
     const std::wstring dlss = dlss_summary(game, details), rescan = L"Rescan";
     const float rescan_w = game.path.empty() ? 0 : app.button_width(rescan), dlss_room = room - (rescan_w > 0 ? rescan_w + 12 : 0);
     const float help_h = canvas.measure_height(help, t::detail, room - 60), switch_h = 52 + help_h,
@@ -389,7 +401,7 @@ float draw_game(const Game& game, float x, float y, float width) {
 }
 
 // ---- Diagnostics ----
-SetupCheck setup_of(const Game& game) { return {game.executable, game.path, app.nr_path, game.enabled, game.pid != 0, is_on(app.values, "NrEnabled"), game.uevr}; }
+SetupCheck setup_of(const Game& game) { return {game.executable, game.path, app.nr_path, game.enabled, game.pid != 0, is_on(app.values, "NrEnabled"), game.uevr, app.layer_off}; }
 // Looks again when something about the game changes, and every few seconds while the page is open.
 void check_setup() {
     const auto* game = current_game();
@@ -440,6 +452,7 @@ void repair(const Problem& problem) {
     if (!game) return;
     switch (problem.fix) {
     case Fix::turn_on: if (!game->enabled) toggle_game(*game); break;
+    case Fix::layer_on: set_layer(true); return;
     case Fix::locate_nr: app.locate_nr(); break;
     case Fix::use_uevr:
         remember_uevr(game->executable, problem.files.front());
@@ -480,7 +493,7 @@ float draw_problems(float x, float y, float width) {
     for (std::size_t i = 0; i < all.size(); ++i) {
         const auto& problem = all[i];
         if (problem.harmless && (!i || !all[i - 1].harmless)) y = app.draw_title(L"Good to know", x, y + 8, width);
-        const wchar_t* label = problem.fix == Fix::turn_on ? L"Turn on" : problem.fix == Fix::move_files ? L"Move to backup..." : problem.fix == Fix::use_uevr ? L"Let UEVR do it"
+        const wchar_t* label = problem.fix == Fix::turn_on || problem.fix == Fix::layer_on ? L"Turn on" : problem.fix == Fix::move_files ? L"Move to backup..." : problem.fix == Fix::use_uevr ? L"Let UEVR do it"
             : problem.fix == Fix::locate_nr ? L"Locate nvngx_dlssnr.dll..." : nullptr;
         const float title_h = canvas.measure_height(problem.title, t::strong, room), text_h = canvas.measure_height(problem.text, t::detail, room),
             height = 12 + title_h + 4 + text_h + (label ? t::control_height + 12 : 0) + 16;
@@ -563,6 +576,22 @@ float draw_welcome(float x, float y, float width) {
 }
 
 // ---- Window ----
+// The whole layer, for all games.
+void draw_layer_switch(const Rect& r) {
+    auto& canvas = app.canvas;
+    const bool on = !app.layer_off, missing = on && !app.layer_found;
+    canvas.fill(r, app.over(r) ? t::surface : t::rail);
+    if (!on) canvas.fill(r, t::warning_surface);
+    canvas.wear(r, .16F, t::cream);
+    canvas.fill({r.x, r.y, r.w, 1}, {t::cream, .55F});
+    canvas.fill({r.x, r.y + 3, r.w, 1}, {t::cream, .25F});
+    canvas.text(L"OpenXR layer", t::strong, {r.x + 13, r.y + 11, r.w - 20, 20}, t::text);
+    canvas.text(missing ? L"Problem" : on ? L"On" : L"Off", t::strong, {r.x + 13, r.y + 35, 62, 20}, missing || !on ? t::warning : t::live);
+    canvas.text(missing ? L"See Diagnostics" : L"For new game starts", t::rail_name, {r.x + 13, r.y + 60, r.w - 16, 14}, t::muted);
+    const auto tint = std::exchange(app.tint, t::accent);
+    app.switch_control("layer", r.right() - 13, r.y + 45, on, r, [on] { set_layer(!on); }, false);
+    app.tint = tint;
+}
 void draw_rail(float height) {
     auto& canvas = app.canvas;
     canvas.fill({0, 0, t::rail_width, height}, t::rail);
@@ -572,7 +601,8 @@ void draw_rail(float height) {
     canvas.logo({(t::rail_width - 1 - logo) / 2, 12, logo, logo});
     canvas.text(L"Cheeky", t::brand, {0, 106, t::rail_width - 1, 28}, t::cream, Align::center);
     canvas.text(L"Companion " + wide(CHEEKY_VERSION), t::rail_name, {0, 134, t::rail_width - 1, 14}, t::muted, Align::center);
-    const Rect list{0, t::rail_head, t::rail_width, height - t::rail_head - 62};
+    constexpr float layer_h = 82;
+    const Rect list{0, t::rail_head, t::rail_width, height - t::rail_head - layer_h - 58};
     constexpr float row = 84;
     app.rail_scroll_max = std::max(0.F, row * app.games.size() - list.h);
     app.rail_scroll = std::clamp(app.rail_scroll, 0.F, app.rail_scroll_max);
@@ -609,7 +639,8 @@ void draw_rail(float height) {
         app.add_hit({visible, "game-" + std::to_string(i), [name = game.executable] { select_game(name); }}, 0);
     }
     canvas.pop_clip();
-    app.button("add", {12, height - 50, t::rail_width - 24, t::control_height + 4}, L"+  Add game", false, add_game);
+    app.button("add", {12, height - layer_h - 48, t::rail_width - 24, t::control_height + 4}, L"+  Add game", false, add_game);
+    draw_layer_switch({0, height - layer_h, t::rail_width - 1, layer_h});
 }
 void draw_topbar(float width) {
     auto& canvas = app.canvas;
@@ -637,8 +668,8 @@ void draw_topbar(float width) {
         right = r.x - 14;
     }
     const bool live = app.status.reachable, silent = game->pid && app.loaded && !live && !app.status.detached;
-    const std::wstring label = live ? L"Live" : silent ? L"Not answering" : game->enabled && !app.status.detached ? L"Ready" : L"Off";
-    const auto color = live ? t::live : silent ? t::warning : game->enabled && !app.status.detached ? t::accent : t::muted;
+    const std::wstring label = live ? L"Live" : silent ? L"Not answering" : game->enabled && !app.status.detached && !held_off(*game) ? L"Ready" : L"Off";
+    const auto color = live ? t::live : silent ? t::warning : game->enabled && !app.status.detached && !held_off(*game) ? t::accent : t::muted;
     const float w = canvas.measure(label, t::badge) + 16;
     if (right - w < x) return;
     canvas.circle(right - w + 4, t::topbar_height / 2, 4, color);
@@ -676,6 +707,8 @@ void receive_update() {
     Update update;
     if (!app.worker->take(update)) return;
     app.games = std::move(update.games);
+    app.layer_found = update.layer_found;
+    app.layer_off = layer_off(); // cheeky-ctl can change it too.
     for (const auto& game : app.games) if (game.pid && game.executable == app.launching) app.launching.clear();
     app.redraw();
     inspect_games();
@@ -799,6 +832,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     DwmSetWindowAttribute(app.window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
     DwmSetWindowAttribute(app.window, DWMWA_CAPTION_COLOR, &caption, sizeof(caption)); // Windows 11; ignored before.
     load_details();
+    app.layer_off = layer_off();
     app.inspector = std::make_unique<Inspector>(app.window, finding_message);
     app.worker = std::make_unique<Worker>(app.window, worker_message);
     ShowWindow(app.window, show);

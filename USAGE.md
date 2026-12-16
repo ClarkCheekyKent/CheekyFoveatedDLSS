@@ -112,6 +112,12 @@ with Cheeky's UEVR plugin. They can be changed while the game runs or before it 
   and the DLSS versions in the game's folder. Your user folder's name is removed from
   the text files. Look through the ZIP before you share it.
 
+**OpenXR layer**, at the bottom left, turns Cheeky off for all OpenXR games at once and
+keeps each game's own switch as it is. While it is off, the layer loads nothing and only
+passes the game's calls on. A change applies when a game next starts; a running game
+keeps what it started with. Games with Cheeky's UEVR plugin, a game-folder loader or
+ReShade still start Cheeky, but without eye tracking and Frame Gen from the layer.
+
 Some games are started by a small launcher, such as the Xbox app's `gamelaunchhelper.exe`
 or the program in the main folder of an Unreal Engine game. If one is added, the app lists
 the game itself instead, with the same settings. **Launch** still uses the launcher.

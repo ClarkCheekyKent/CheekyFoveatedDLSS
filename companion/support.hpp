@@ -142,7 +142,7 @@ inline std::filesystem::path uevr_folder(const std::wstring& executable) {
 }
 
 // ---- Problems ----
-enum class Fix { none, turn_on, move_files, locate_nr, use_uevr };
+enum class Fix { none, turn_on, layer_on, move_files, locate_nr, use_uevr };
 struct Problem {
     std::wstring title, text;
     Fix fix{};
@@ -154,6 +154,7 @@ struct SetupCheck {
     std::filesystem::path path, nr_path;
     bool enabled{}, running{}, nr_on{};
     std::filesystem::path uevr; // As in Game.
+    bool layer_off{};           // By the app's own switch.
     bool operator==(const SetupCheck&) const = default;
 };
 inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vector<Layer>& layers) {
@@ -171,11 +172,13 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
         problems.push_back({L"Cheeky's OpenXR layer is incomplete", L"Its file is missing. Run CheekyOpenXRSetup.exe again."});
     else if (GetEnvironmentVariableW(L"CHEEKY_OPENXR_LAYER_DISABLE", nullptr, 0))
         problems.push_back({L"Cheeky is turned off in Windows", L"The environment variable CHEEKY_OPENXR_LAYER_DISABLE is set. Remove it and sign in to Windows again."});
+    else if (game.layer_off)
+        problems.push_back({L"Cheeky's OpenXR layer is turned off", L"The switch at the bottom left is off, so Cheeky does not start in any OpenXR game. Turn it on, then start the game again.", Fix::layer_on});
     // UEVR starts Cheeky itself. The layer only adds to it, in OpenXR.
     if (uevr && problems.size() > layer_problems) {
         auto& problem = problems.back();
         problem.harmless = true;
-        problem.text = L"Cheeky works without it in UEVR. Eye tracking, eye alignment and the performance overlay in OpenXR need it. To add it, run CheekyOpenXRSetup.exe.";
+        problem.text = L"Cheeky works without it in UEVR. Eye tracking, eye alignment and the performance overlay in OpenXR need it." + std::wstring(problem.fix == Fix::layer_on ? L"" : L" To add it, run CheekyOpenXRSetup.exe.");
     }
     const bool missing = !game.path.empty() && !std::filesystem::is_regular_file(game.path, error);
     if (missing) problems.push_back({L"The game's program is gone", L"It was moved or uninstalled: " + game.path.wstring()});
@@ -202,7 +205,7 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
     int number{};
     bool any{};
     for (const auto& layer : layers) {
-        if (!layer.enabled) continue;
+        if (!layer.enabled || (layer.cheeky && game.layer_off)) continue;
         any |= !layer.cheeky;
         others += (others.empty() ? L"" : L", ") + std::to_wstring(++number) + L". " + (layer.cheeky ? std::wstring(L"Cheeky") : layer.name);
     }

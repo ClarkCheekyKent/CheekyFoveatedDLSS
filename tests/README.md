@@ -21,6 +21,10 @@ from idle or oversized pipe clients. They add and remove one value for the
 test executable under `HKCU\Software\CheekyFoveatedDLSS\OpenXR\Games` and redirect
 `LOCALAPPDATA` into the test folder. No headset or NVIDIA GPU is needed.
 
+`layer-off` checks the switch for the whole layer: every call goes to the next layer
+unchanged and nothing is loaded or written, even in a game that is on. It uses a
+scratch registry key, so the real switch is never touched.
+
 `CheekyStandaloneHostTests.exe companion` checks the desktop app without its
 window: every offered value is one the game stores unchanged, status parsing, and
 the `nvngx_dlssnr.dll` copy into a test folder. The two `layer-` modes cover the

@@ -69,7 +69,8 @@ Add `-Disable` to turn it off again. Restart the game after either change.
 
 The setting is the DWORD value `<executable name>` = 1 under
 `HKCU\Software\CheekyFoveatedDLSS\OpenXR\Games`. The same key under `HKLM` enables
-a game for all users; a value in `HKCU` takes priority.
+a game for all users; a value in `HKCU` takes priority. The DWORD value `LayerOff` = 1
+under `HKCU\Software\CheekyFoveatedDLSS\OpenXR` turns the layer off in every game.
 
 #### Cheeky Companion
 
@@ -95,6 +96,7 @@ user. `cheeky-ctl.exe`, built to `bin\Release`, is the command-line example:
 ```powershell
 cheeky-ctl list
 cheeky-ctl enable Game.exe
+cheeky-ctl layer off
 cheeky-ctl launch "C:\Games\Game.exe"
 cheeky-ctl set Game.exe Width=0.5 FgEnabled=true
 cheeky-ctl snapshot Game.exe

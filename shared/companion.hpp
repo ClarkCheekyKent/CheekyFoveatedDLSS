@@ -52,6 +52,23 @@ inline std::wstring lower(std::wstring text) {
     return text;
 }
 
+// ---- Switch for the whole OpenXR layer ----
+// Off: the layer only passes calls on, in every OpenXR game. Read when a game
+// starts OpenXR, so a running game keeps what it started with.
+inline constexpr wchar_t layer_off_value[] = L"LayerOff";
+inline bool layer_off() {
+    DWORD value{}, bytes = sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER, openxr_key, layer_off_value, RRF_RT_REG_DWORD, nullptr, &value, &bytes) == ERROR_SUCCESS && value == 1;
+}
+inline bool set_layer_off(bool off) {
+    if (!off) {
+        const auto result = RegDeleteKeyValueW(HKEY_CURRENT_USER, openxr_key, layer_off_value);
+        return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND;
+    }
+    const DWORD value = 1;
+    return RegSetKeyValueW(HKEY_CURRENT_USER, openxr_key, layer_off_value, REG_DWORD, &value, sizeof(value)) == ERROR_SUCCESS;
+}
+
 // ---- Per-game switch, by executable file name ----
 // HKCU decides when it has a value, so a user can turn off a machine-wide one.
 inline bool machine_opt_in(const std::wstring& executable) {

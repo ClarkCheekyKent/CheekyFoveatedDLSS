@@ -17,6 +17,7 @@ std::string utf8(const std::wstring& text) {
 int usage() {
     std::fputs("cheeky-ctl list                          running and enabled games\n"
         "cheeky-ctl enable|disable <Game.exe>     start Cheeky in this OpenXR game (next launch)\n"
+        "cheeky-ctl layer on|off                  the whole OpenXR layer, for all games (next launch)\n"
         "cheeky-ctl launch <Game.exe|path>        start a game, through Steam if it installed it\n"
         "cheeky-ctl get <Game.exe>                show its settings\n"
         "cheeky-ctl set <Game.exe> Name=value...  live while it runs, otherwise for the next launch\n"
@@ -40,6 +41,7 @@ int wmain(int argc, wchar_t** argv) {
         SetConsoleOutputCP(CP_UTF8);
         const std::wstring verb = argc > 1 ? argv[1] : L"", target = argc > 2 ? argv[2] : L"";
         if (verb == L"list" && argc == 2) {
+            if (layer_off()) std::puts("layer    off for all games");
             const auto running = running_games();
             for (const auto& game : running)
                 std::printf("running  %-32s pid=%lu settings=%s\n", utf8(game.executable.filename().wstring()).c_str(), game.pid, utf8(game.config.wstring()).c_str());
@@ -51,6 +53,10 @@ int wmain(int argc, wchar_t** argv) {
         if ((verb == L"enable" || verb == L"disable") && argc == 3) {
             const bool ok = set_opted_in(target, verb == L"enable");
             return finish(ok, ok ? "Takes effect when the game next starts" : "Could not change it; give the executable name, such as Game.exe");
+        }
+        if (verb == L"layer" && argc == 3 && (target == L"on" || target == L"off")) {
+            const bool ok = set_layer_off(target == L"off");
+            return finish(ok, ok ? "Takes effect when a game next starts" : "Could not change it");
         }
         std::string message;
         if (verb == L"launch" && argc == 3) {

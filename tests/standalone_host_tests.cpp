@@ -19,6 +19,7 @@
 
 using Microsoft::WRL::ComPtr;
 void run_layer_host_test(const std::filesystem::path& bin, const std::filesystem::path& root, bool dx11);
+void run_layer_off_test(const std::filesystem::path& bin, const std::filesystem::path& root);
 void run_companion_test(const std::filesystem::path& bin, const std::filesystem::path& root);
 namespace {
 void require(bool b,const char* why) { if (!b) throw std::runtime_error(why); }
@@ -362,6 +363,7 @@ int main(int argc,char** argv) {
         std::filesystem::remove_all(root); // Windows uses process numbers again.
         std::filesystem::create_directories(root);
         if (mode == "companion") { run_companion_test(bin,root); return 0; }
+        if (mode == "layer-off") { run_layer_off_test(bin,root); return 0; }
         if (mode.starts_with("layer-")) { run_layer_host_test(bin,root,dx11); return 0; }
         for (const auto* name : {L"CheekyFoveatedDLSSHost.dll",L"CheekyFoveatedDLSSRuntime.dll"})
             std::filesystem::copy_file(bin/"CheekyFoveatedDLSS"/name,root/name);

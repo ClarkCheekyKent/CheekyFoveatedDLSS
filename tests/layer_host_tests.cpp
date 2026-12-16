@@ -76,6 +76,67 @@ std::string read(const std::filesystem::path& path) {
 }
 }
 
+// The switch for the whole layer, with a game that is on. The user's own switch
+// and games are out of reach: this process sees another HKEY_CURRENT_USER meanwhile.
+void run_layer_off_test(const std::filesystem::path& bin, const std::filesystem::path& root) {
+    const auto local = root / "local", file = root / "CheekyOpenXRLayer.dll";
+    require(SetEnvironmentVariableW(L"LOCALAPPDATA", local.c_str()) != FALSE, "Redirect settings");
+    std::filesystem::create_directories(root / "Host");
+    for (const auto* name : {L"CheekyFoveatedDLSSHost.dll", L"CheekyFoveatedDLSSRuntime.dll"})
+        std::filesystem::copy_file(bin / "CheekyFoveatedDLSS" / name, root / "Host" / name);
+    std::filesystem::copy_file(bin / "CheekyOpenXRLayer.dll", file);
+    namespace companion = cheeky::companion;
+    static constexpr wchar_t scratch[] = L"Software\\CheekyFoveatedDLSS\\LayerTest";
+    struct Redirect {
+        HKEY key{};
+        Redirect() {
+            require(RegCreateKeyExW(HKEY_CURRENT_USER, scratch, 0, nullptr, REG_OPTION_VOLATILE, KEY_ALL_ACCESS, nullptr, &key, nullptr) == ERROR_SUCCESS &&
+                RegOverridePredefKey(HKEY_CURRENT_USER, key) == ERROR_SUCCESS, "Redirect the registry");
+        }
+        ~Redirect() { RegOverridePredefKey(HKEY_CURRENT_USER, nullptr); RegCloseKey(key); RegDeleteTreeW(HKEY_CURRENT_USER, scratch); }
+    } redirect;
+    // A volatile key takes only volatile keys below it.
+    companion::Key parent;
+    require(RegCreateKeyExW(HKEY_CURRENT_USER, companion::games_key, 0, nullptr, REG_OPTION_VOLATILE, KEY_WRITE, nullptr, &parent.value, nullptr) == ERROR_SUCCESS, "Scratch keys");
+    const auto name = cheeky::layer_host::module_path(nullptr).filename().wstring();
+    require(!companion::layer_off() && companion::set_layer_off(false) && !companion::layer_off(), "The layer is on by default");
+    require(companion::set_opted_in(name, true) && companion::opted_in(name) && companion::set_layer_off(true) && companion::layer_off(), "Turn the layer off, the game stays on");
+    const auto layer = LoadLibraryW(file.c_str());
+    require(layer != nullptr, "Load the layer");
+    const auto negotiate = reinterpret_cast<PFN_xrNegotiateLoaderApiLayerInterface>(GetProcAddress(layer, "xrNegotiateLoaderApiLayerInterface"));
+    XrNegotiateLoaderInfo loader{};
+    loader.structType = XR_LOADER_INTERFACE_STRUCT_LOADER_INFO; loader.structVersion = XR_LOADER_INFO_STRUCT_VERSION;
+    loader.structSize = sizeof(loader); loader.minInterfaceVersion = loader.maxInterfaceVersion = XR_CURRENT_LOADER_API_LAYER_VERSION;
+    loader.maxApiVersion = XR_CURRENT_API_VERSION;
+    XrNegotiateApiLayerRequest request{};
+    request.structType = XR_LOADER_INTERFACE_STRUCT_API_LAYER_REQUEST; request.structVersion = XR_API_LAYER_INFO_STRUCT_VERSION;
+    request.structSize = sizeof(request);
+    require(negotiate(&loader, "XR_APILAYER_CHEEKY_foveated_dlss", &request) == XR_SUCCESS, "A layer that is off still lets the game start");
+    static const XrInstanceCreateInfo* forwarded_info{};
+    static const XrApiLayerNextInfo* forwarded_next{};
+    XrApiLayerNextInfo after{}, next{};
+    next.next = &after; next.nextGetInstanceProcAddr = mock_get;
+    next.nextCreateApiLayerInstance = [](const XrInstanceCreateInfo* info, const XrApiLayerCreateInfo* create, XrInstance* instance) -> XrResult {
+        forwarded_info = info; forwarded_next = create->nextInfo;
+        return mock_create(info, create, instance);
+    };
+    XrApiLayerCreateInfo create{}; create.nextInfo = &next;
+    const XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
+    XrInstance instance{};
+    require(request.createApiLayerInstance(&info, &create, &instance) == XR_SUCCESS && instance && forwarded_info == &info && forwarded_next == &after,
+        "The game's request goes on unchanged");
+    for (const auto* function : {"xrCreateSession", "xrEndFrame", "xrDestroyInstance", "xrWaitFrame"}) {
+        PFN_xrVoidFunction direct{}, through{};
+        const auto expected = mock_get(instance, function, &direct);
+        require(request.getInstanceProcAddr(instance, function, &through) == expected && through == direct, "Every function is the next layer's own");
+    }
+    // Turning it on while the game runs changes nothing in it.
+    require(companion::set_layer_off(false) && negotiate(&loader, "XR_APILAYER_CHEEKY_foveated_dlss", &request) == XR_SUCCESS &&
+        request.createApiLayerInstance(&info, &create, &instance) == XR_SUCCESS, "A second instance");
+    require(!GetModuleHandleW(L"CheekyFoveatedDLSSHost.dll") && !std::filesystem::exists(local), "A layer that is off loads and writes nothing");
+    std::puts("PASS: OpenXR layer turned off passes every call on and loads nothing");
+}
+
 void run_layer_host_test(const std::filesystem::path& bin, const std::filesystem::path& root, bool dx11) {
     namespace fs = std::filesystem;
     using namespace cheeky::layer_host;

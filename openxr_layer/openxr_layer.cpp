@@ -5245,6 +5245,31 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
     return result;
 }
 
+// The user turned the whole layer off. Refusing to load could make the game's
+// xrCreateInstance fail, so it stays in the chain and hands everything to the
+// next layer: no hooks, no host, no extensions of its own.
+namespace pass_through {
+std::mutex mutex;
+std::unordered_map<XrInstance, PFN_xrGetInstanceProcAddr> next;
+
+XRAPI_ATTR XrResult XRAPI_CALL get_instance_proc_addr(XrInstance instance, const char* name, PFN_xrVoidFunction* function) {
+    if (!function) return XR_ERROR_VALIDATION_FAILURE;
+    *function = nullptr;
+    PFN_xrGetInstanceProcAddr forward{};
+    { std::lock_guard lock(mutex); if (const auto found = next.find(instance); found != next.end()) forward = found->second; }
+    return forward ? forward(instance, name, function) : XR_ERROR_HANDLE_INVALID;
+}
+XRAPI_ATTR XrResult XRAPI_CALL create_instance(const XrInstanceCreateInfo* info, const XrApiLayerCreateInfo* layer_info, XrInstance* instance) {
+    if (!info || !layer_info || !instance || !layer_info->nextInfo || !layer_info->nextInfo->nextGetInstanceProcAddr ||
+        !layer_info->nextInfo->nextCreateApiLayerInstance) return XR_ERROR_INITIALIZATION_FAILED;
+    XrApiLayerCreateInfo forwarded = *layer_info;
+    forwarded.nextInfo = layer_info->nextInfo->next;
+    const auto result = layer_info->nextInfo->nextCreateApiLayerInstance(info, &forwarded, instance);
+    if (XR_SUCCEEDED(result)) { std::lock_guard lock(mutex); next[*instance] = layer_info->nextInfo->nextGetInstanceProcAddr; }
+    return result;
+}
+}
+
 extern "C" __declspec(dllexport) XRAPI_ATTR XrResult XRAPI_CALL
 xrNegotiateLoaderApiLayerInterface(
     const XrNegotiateLoaderInfo* const loader_info,
@@ -5267,17 +5292,20 @@ xrNegotiateLoaderApiLayerInterface(
         return XR_ERROR_INITIALIZATION_FAILED;
     }
 
+    // Once per start of the game, so a second instance never differs from the first.
+    static const bool off = cheeky::companion::layer_off();
     for (auto& slot : snapshot_slots) {
         initialize_snapshot(slot.snapshot);
-        slot.snapshot.status_flags = CHEEKY_GAZE_STATUS_LAYER_ACTIVE;
+        slot.snapshot.status_flags = off ? 0U : CHEEKY_GAZE_STATUS_LAYER_ACTIVE;
         slot.snapshot.publication_qpc = query_qpc();
     }
     request->layerInterfaceVersion = XR_CURRENT_LOADER_API_LAYER_VERSION;
     request->layerApiVersion = (std::min)(
         loader_info->maxApiVersion, XR_CURRENT_API_VERSION
     );
-    request->getInstanceProcAddr = cheeky_xrGetInstanceProcAddr;
-    request->createApiLayerInstance = cheeky_xrCreateApiLayerInstance;
+    request->getInstanceProcAddr = off ? pass_through::get_instance_proc_addr : cheeky_xrGetInstanceProcAddr;
+    request->createApiLayerInstance = off ? pass_through::create_instance : cheeky_xrCreateApiLayerInstance;
+    if (off) log_startup("The OpenXR layer is turned off in Cheeky Companion; every call goes straight on\n");
     return XR_SUCCESS;
 }
 
