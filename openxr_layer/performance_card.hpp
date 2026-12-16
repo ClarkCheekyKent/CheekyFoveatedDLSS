@@ -95,7 +95,7 @@ public:
 
 private:
     // The companion's inks.
-    static constexpr UINT32 navy = 0x17222A, deep = 0x10181E, cream = 0xF0C181, text = 0xF6DDB4, muted = 0xBFAE92, mustard = 0xDA9F5D, maroon = 0x7F221F,
+    static constexpr UINT32 navy = 0x17222A, deep = 0x10181E, cream = 0xF7CB90, text = 0xF6DDB4, muted = 0xBFAE92, mustard = 0xE09F54, maroon = 0x7F221F,
         sage = 0x9CBF8A, red = 0xE8785A, line = 0x3F464A;
     enum class Style { label, number, detail };
 
@@ -108,7 +108,7 @@ private:
         ComPtr<IDWriteFontCollection1> collection;
         if (FAILED(write->CreateInMemoryFontFileLoader(&loader)) || FAILED(write->RegisterFontFileLoader(loader.Get())) || FAILED(write->CreateFontSetBuilder(&builder))) return;
         unsigned loaded{};
-        for (const auto id : {IDR_CARD_FONT_HEAVY, IDR_CARD_FONT_BLACK}) {
+        for (const auto id : {IDR_CARD_FONT_LABEL, IDR_CARD_FONT_NUMBER}) {
             const auto found = FindResourceW(resources, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10)); // RT_RCDATA
             const auto memory = found ? LoadResource(resources, found) : nullptr;
             const void* data = memory ? LockResource(memory) : nullptr;
@@ -120,13 +120,13 @@ private:
     }
     // Draws one line and returns its width.
     float write_text(const std::wstring& value, Style style, float x, float y, float w, UINT32 rgb, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING) {
-        struct Look { float size; int weight; float tracking; };
-        constexpr Look looks[]{{19, 800, 2.2F}, {66, 900, 0}, {21, 800, .3F}};
+        struct Look { const wchar_t* family; float size; int weight; float tracking; };
+        constexpr Look looks[]{{L"Jost*", 19, 800, 2.2F}, {L"Alfa Slab One", 62, 400, 0}, {L"Jost*", 21, 800, .3F}};
         const auto look = looks[static_cast<int>(style)];
         ComPtr<IDWriteTextFormat> format;
         ComPtr<IDWriteTextLayout> layout;
         ComPtr<IDWriteTextLayout1> spaced;
-        if (FAILED(write->CreateTextFormat(fonts ? L"Jost*" : L"Segoe UI", fonts.Get(), static_cast<DWRITE_FONT_WEIGHT>(look.weight), DWRITE_FONT_STYLE_NORMAL,
+        if (FAILED(write->CreateTextFormat(fonts ? look.family : L"Segoe UI", fonts.Get(), static_cast<DWRITE_FONT_WEIGHT>(look.weight), DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL, look.size, L"en-us", &format))) return 0;
         format->SetTextAlignment(align);
         format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -185,7 +185,7 @@ private:
             const float left = x + each * i + (i ? 20 : 0);
             if (i) box(x + each * i, y + 4, 1.5F, details ? 124.F : 92.F, cream, .3F);
             write_text(tile.label, Style::label, left, y, each, muted);
-            const float end = left + write_text(tile.value, Style::number, left - 2, y + 14, each, tile.color);
+            const float end = left + write_text(tile.value, Style::number, left - 1, y + 21, each, tile.color);
             write_text(tile.unit, Style::detail, end + 5, y + 64, 60, muted);
             if (details) write_text(tile.detail, Style::detail, left, y + 104, each, text);
         }

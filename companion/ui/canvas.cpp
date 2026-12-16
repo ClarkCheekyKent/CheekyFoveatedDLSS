@@ -5,20 +5,21 @@
 #include "../resources.h"
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <cwctype>
 #include <dwrite_3.h>
 #include <random>
 #include <vector>
+#include <wincodec.h>
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
+#pragma comment(lib, "windowscodecs.lib")
 
 namespace cheeky::companion::ui {
 namespace {
 D2D1_COLOR_F convert(Color c) {
     return D2D1::ColorF(((c.rgb >> 16) & 255) / 255.F, ((c.rgb >> 8) & 255) / 255.F, (c.rgb & 255) / 255.F, c.alpha);
 }
-constexpr int font_resources[]{IDR_FONT_INTER_REGULAR, IDR_FONT_INTER_MEDIUM, IDR_FONT_INTER_SEMIBOLD, IDR_FONT_JOST_BOLD, IDR_FONT_JOST_HEAVY, IDR_FONT_JOST_BLACK};
+constexpr int font_resources[]{IDR_FONT_DMSANS_REGULAR, IDR_FONT_DMSANS_MEDIUM, IDR_FONT_DMSANS_SEMIBOLD, IDR_FONT_JOST_BOLD, IDR_FONT_JOST_HEAVY, IDR_FONT_ALFA_SLAB};
 bool find_family(IDWriteFontCollection* fonts, const wchar_t* name, UINT32& index) {
     BOOL exists{};
     return fonts && SUCCEEDED(fonts->FindFamilyName(name, &index, &exists)) && exists;
@@ -39,7 +40,7 @@ bool Canvas::initialize(HWND window) {
 }
 
 // From the executable's resources into a private collection (Windows 10 1703
-// and newer); WOFF2 files are unpacked first. Nothing is installed.
+// and newer). Nothing is installed.
 void Canvas::load_fonts() {
     ComPtr<IDWriteFontCollection> bundled, system;
     ComPtr<IDWriteFactory5> factory;
@@ -53,19 +54,9 @@ void Canvas::load_fonts() {
             const auto memory = resource ? LoadResource(module, resource) : nullptr;
             const auto* data = memory ? LockResource(memory) : nullptr;
             const auto size = resource ? SizeofResource(module, resource) : 0;
-            if (!data || size < 4) continue;
+            if (!data) continue;
             ComPtr<IDWriteFontFile> file;
-            if (!std::memcmp(data, "wOF2", 4)) {
-                ComPtr<IDWriteFontFileStream> stream;
-                UINT64 unpacked{};
-                const void* bytes{};
-                void* context{};
-                if (SUCCEEDED(factory->UnpackFontFile(DWRITE_CONTAINER_TYPE_WOFF2, data, size, &stream)) &&
-                    SUCCEEDED(stream->GetFileSize(&unpacked)) && SUCCEEDED(stream->ReadFileFragment(&bytes, 0, unpacked, &context))) {
-                    loader->CreateInMemoryFontFileReference(factory.Get(), bytes, static_cast<UINT32>(unpacked), nullptr, &file);
-                    stream->ReleaseFileFragment(context);
-                }
-            } else loader->CreateInMemoryFontFileReference(factory.Get(), data, size, nullptr, &file);
+            loader->CreateInMemoryFontFileReference(factory.Get(), data, size, nullptr, &file);
             if (file) builder->AddFontFile(file.Get());
         }
         ComPtr<IDWriteFontSet> set;
@@ -102,6 +93,7 @@ void Canvas::create_target() {
         D2D1::HwndRenderTargetProperties(window_, D2D1::SizeU(client.right, client.bottom)), target_.ReleaseAndGetAddressOf());
     brush_.Reset();
     wear_.Reset();
+    logos_.clear();
     if (!target_) return;
     target_->CreateSolidColorBrush(D2D1::ColorF(0), &brush_);
     create_wear();
@@ -161,6 +153,34 @@ void Canvas::wear(const Rect& r, float strength, Color ink) {
     target_->PushLayer(D2D1::LayerParameters(r.d2d(), nullptr, D2D1_ANTIALIAS_MODE_ALIASED, D2D1::IdentityMatrix(), 1, wear_.Get()), layer.Get());
     target_->FillRectangle(r.d2d(), brush(ink));
     target_->PopLayer();
+}
+// Direct2D 1.0 scales down roughly, so the picture is made in its final size.
+ComPtr<ID2D1Bitmap> Canvas::load_logo(UINT pixels) {
+    const auto module = GetModuleHandleW(nullptr);
+    const auto resource = FindResourceW(module, MAKEINTRESOURCEW(IDR_LOGO), MAKEINTRESOURCEW(10)); // RT_RCDATA
+    const auto memory = resource ? LoadResource(module, resource) : nullptr;
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter> converted;
+    ComPtr<IWICBitmapScaler> scaled;
+    ComPtr<ID2D1Bitmap> bitmap;
+    if (memory && SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
+        SUCCEEDED(factory->CreateStream(&stream)) && SUCCEEDED(stream->InitializeFromMemory(static_cast<BYTE*>(LockResource(memory)), SizeofResource(module, resource))) &&
+        SUCCEEDED(factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) && SUCCEEDED(decoder->GetFrame(0, &frame)) &&
+        SUCCEEDED(factory->CreateFormatConverter(&converted)) &&
+        SUCCEEDED(converted->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
+        SUCCEEDED(factory->CreateBitmapScaler(&scaled)) && SUCCEEDED(scaled->Initialize(converted.Get(), pixels, pixels, WICBitmapInterpolationModeFant)))
+        target_->CreateBitmapFromWicBitmap(scaled.Get(), &bitmap);
+    return bitmap;
+}
+void Canvas::logo(const Rect& r) {
+    const auto pixels = static_cast<UINT>(std::lround(r.w * scale()));
+    if (!pixels) return;
+    const auto [found, fresh] = logos_.try_emplace(pixels);
+    if (fresh) found->second = load_logo(pixels);
+    if (found->second) target_->DrawBitmap(found->second.Get(), r.d2d());
 }
 void Canvas::resize() {
     RECT client{};

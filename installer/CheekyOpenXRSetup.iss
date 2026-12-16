@@ -42,7 +42,8 @@ Source: "..\scripts\cheeky-openxr-game.ps1"; DestDir: "{app}"; Flags: ignorevers
 Source: "{#SourceDir}\CheekyCompanion.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\companion\THIRD-PARTY.txt"; DestDir: "{app}"; DestName: "Companion-THIRD-PARTY.txt"
 Source: "..\companion\ui\Sim-QVFR-LICENSE.md"; DestDir: "{app}"
-Source: "..\companion\fonts\inter\LICENSE.txt"; DestDir: "{app}"; DestName: "Inter-LICENSE.txt"
+Source: "..\companion\fonts\alfaslabone\OFL.txt"; DestDir: "{app}"; DestName: "AlfaSlabOne-LICENSE.txt"
+Source: "..\companion\fonts\dmsans\OFL.txt"; DestDir: "{app}"; DestName: "DMSans-LICENSE.txt"
 Source: "..\companion\fonts\jost\OFL.txt"; DestDir: "{app}"; DestName: "Jost-LICENSE.txt"
 Source: "..\LICENSE"; DestDir: "{app}"
 Source: "..\third_party\reshade\deps\minhook\LICENSE.txt"; DestDir: "{app}"; DestName: "MinHook-LICENSE.txt"

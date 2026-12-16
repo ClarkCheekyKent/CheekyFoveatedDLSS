@@ -688,9 +688,7 @@ float draw_overview(const Game& game, float x, float y, float width) {
 float draw_welcome(float x, float y, float width) {
     const Rect card{x, y, std::min(width, 720.F), 250};
     badge(card, t::maroon);
-    rainbow(card.inset(2, 2), card.right() - 120, card.bottom() + 20, 190, 26, t::frame_gen_block);
-    sparkle(card.right() - 60, y + 40, 15, t::cream);
-    pixels(card.right() - 98, y + 30, 5, t::cream);
+    if (card.w >= 660) app.canvas.logo({card.right() - 226, y + 25, 200, 200});
     app.canvas.text(L"Add your first game", t::hero, {x + 30, y + 30, card.w - 60, 40}, t::text);
     app.canvas.text(L"Choose an OpenXR game's program file. Cheeky then starts with that game, with no files in its folder. "
         L"Do not add a game that already uses Cheeky's dxgi.dll, the ReShade add-on or the UEVR plugin.",
@@ -706,9 +704,11 @@ void draw_rail(float height) {
     canvas.fill({0, 0, t::rail_width, height}, t::rail);
     canvas.wear({0, 0, t::rail_width, height}, .16F, t::cream);
     canvas.fill({t::rail_width - 1, 0, 1, height}, {t::cream, .35F});
-    canvas.text(L"Cheeky", t::brand, {16, 12, t::rail_width, 32}, t::cream);
-    canvas.text(L"Companion " + wide(CHEEKY_VERSION), t::rail_name, {17, 43, t::rail_width - 20, 14}, t::muted);
-    const Rect list{0, t::topbar_height + 6, t::rail_width, height - t::topbar_height - 68};
+    constexpr float logo = 92;
+    canvas.logo({(t::rail_width - 1 - logo) / 2, 12, logo, logo});
+    canvas.text(L"Cheeky", t::brand, {0, 106, t::rail_width - 1, 28}, t::cream, Align::center);
+    canvas.text(L"Companion " + wide(CHEEKY_VERSION), t::rail_name, {0, 134, t::rail_width - 1, 14}, t::muted, Align::center);
+    const Rect list{0, t::rail_head, t::rail_width, height - t::rail_head - 62};
     constexpr float row = 84;
     app.rail_scroll_max = std::max(0.F, row * app.games.size() - list.h);
     app.rail_scroll = std::clamp(app.rail_scroll, 0.F, app.rail_scroll_max);

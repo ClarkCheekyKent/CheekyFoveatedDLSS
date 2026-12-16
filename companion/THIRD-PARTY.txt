@@ -16,9 +16,15 @@ Sim-QVFR by Williem3
   https://polyformproject.org/licenses/noncommercial/1.0.0
   (companion/ui/Sim-QVFR-LICENSE.md).
 
-Inter 4.1 (https://github.com/rsms/inter)
-  Copyright (c) 2016 The Inter Project Authors. SIL Open Font License 1.1.
-  Embedded in CheekyCompanion.exe. License: companion/fonts/inter/LICENSE.txt
+Alfa Slab One (https://fonts.google.com/specimen/Alfa+Slab+One)
+  Copyright 2016 The Alfa Slab One Project Authors. SIL Open Font License 1.1.
+  Embedded in CheekyCompanion.exe and CheekyOpenXRLayer.dll.
+  License: companion/fonts/alfaslabone/OFL.txt
+
+DM Sans (https://github.com/googlefonts/dm-fonts)
+  Copyright 2014 The DM Sans Project Authors. SIL Open Font License 1.1.
+  Embedded in CheekyCompanion.exe as three fixed weights made from the
+  variable font. License: companion/fonts/dmsans/OFL.txt
 
 Jost (https://github.com/indestructible-type/Jost)
   Copyright 2020 The Jost Project Authors. SIL Open Font License 1.1.

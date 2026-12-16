@@ -1,4 +1,4 @@
 #include "performance_card_resources.h"
-// Jost, SIL Open Font License 1.1; see companion/THIRD-PARTY.txt.
-IDR_CARD_FONT_HEAVY RCDATA "../companion/fonts/jost/Jost-800-Heavy.ttf"
-IDR_CARD_FONT_BLACK RCDATA "../companion/fonts/jost/Jost-900-Black.ttf"
+// SIL Open Font License 1.1; see companion/THIRD-PARTY.txt.
+IDR_CARD_FONT_LABEL RCDATA "../companion/fonts/jost/Jost-800-Heavy.ttf"
+IDR_CARD_FONT_NUMBER RCDATA "../companion/fonts/alfaslabone/AlfaSlabOne-Regular.ttf"
