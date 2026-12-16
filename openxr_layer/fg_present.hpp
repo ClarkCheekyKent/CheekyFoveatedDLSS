@@ -43,6 +43,10 @@ struct XrFns {
     RetainFrameSpace retain_space{};
     PFN_xrGetDisplayRefreshRateFB get_refresh_rate{};
     StereoAlignment (*stereo_alignment)(XrSession,XrTime,const XrCompositionLayerProjection*){};
+    // Runtime calls from our threads may hold the game's D3D11 context. Only for
+    // runtimes known to need it: one whose helper threads use that context while
+    // the call waits for them would deadlock.
+    bool hold_context11{true};
 };
 struct ColorCopy {
     XrSwapchain source{XR_NULL_HANDLE};
@@ -69,7 +73,7 @@ struct Presenter {
     }
     // The game's immediate context, when runtime calls must hold it.
     virtual ID3D11Multithread* held_context11() const noexcept {
-        return interop11&&runtime_holds_context11.load(std::memory_order_acquire)?interop11->protection.Get():nullptr;
+        return interop11&&xr.hold_context11&&runtime_holds_context11.load(std::memory_order_acquire)?interop11->protection.Get():nullptr;
     }
     // NGX can bypass the D3D11 API's per-call protection. Serialize complete
     // driver submissions without holding ID3D11Multithread across a runtime
@@ -85,7 +89,8 @@ struct Presenter {
     // must not interleave with the runtime's own commands on its immediate
     // context. Zero Caliber 2 on Pimax lost its D3D11 device within seconds
     // otherwise, with the gate alone too. The native D3D11 presenter always
-    // holds it: frame generation alone lost the device once as well.
+    // holds it: frame generation alone lost the device as well. Both only
+    // where XrFns::hold_context11 allows it.
     std::atomic<bool> runtime_holds_context11{};
     // Runtime calls from presenter threads on a D3D11 session, where the
     // runtime may use the game's immediate context: never overlap them with

@@ -50,6 +50,7 @@ struct Backend11 {
     ComPtr<ID3DDeviceContextState> state; // Our own pipeline state on the immediate context.
     ComPtr<ID3D11Multithread> protection;
     std::recursive_mutex* dispatch{}; // Shared with the game's NGX evaluation in stereo and quad modes.
+    bool hold_context{true}; // XrFns::hold_context11.
     ShaderTimings11 gpu_timings;
     ShaderTimings11 optical_timings;
     StageTimings11 capture_timings,guide_timings,upload_timings;
@@ -153,11 +154,11 @@ struct Backend11 {
     template<class Submit> auto runtime_submit(Submit&& submit) {auto result=runtime_call(submit);flush();return result;}
     // Gated runtime call whose caller owns the trailing flush. Each flush of the
     // game's immediate context costs ~0.5 ms; a batch flushes once before it returns.
-    // It holds the game's context, so never block in one: the game could not render.
+    // It may hold the game's context, so never block in one: the game could not render.
     template<class Submit> auto runtime_call(Submit&& submit) {
         const auto wait_start=TimingClock::now();
         std::unique_lock<std::recursive_mutex> serialized;if(dispatch)serialized=std::unique_lock(*dispatch);
-        Guard guard(protection.Get());
+        std::optional<Guard> guard;if(hold_context)guard.emplace(protection.Get());
         sample_cpu(runtime_gate,elapsed_ms(wait_start));const auto start=TimingClock::now();
         auto result=submit();sample_cpu(runtime_cpu,elapsed_ms(start));return result;
     }
