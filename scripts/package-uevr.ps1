@@ -25,11 +25,17 @@ New-Item -ItemType Directory -Path $stage -Force | Out-Null
 $files = [ordered]@{
     "plugins\CheekyFoveatedDLSS.dll" = Join-Path $binaryRoot "CheekyFoveatedDLSS.dll"
     "plugins\CheekyFoveatedDLSS\CheekyFoveatedDLSSRuntime.dll" = Join-Path $binaryRoot "CheekyFoveatedDLSS\CheekyFoveatedDLSSRuntime.dll"
+    "plugins\CheekyFoveatedDLSS\CheekyFoveatedDLSSHost.dll" = Join-Path $binaryRoot "CheekyFoveatedDLSS\CheekyFoveatedDLSSHost.dll"
     "scripts\cheeky_foveated_dlss.lua" = Join-Path $projectRoot "uevr\scripts\cheeky_foveated_dlss.lua"
     "licenses\Cheeky-GPLv3.txt" = Join-Path $projectRoot "LICENSE"
     "licenses\MinHook.txt" = Join-Path $projectRoot "third_party\reshade\deps\minhook\LICENSE.txt"
     "licenses\OpenVR.txt" = Join-Path $projectRoot "third_party\openvr\LICENSE"
     "licenses\UEVR-API-MIT.txt" = Join-Path $projectRoot "third_party\uevr\LICENSE.txt"
+    "licenses\DearImGui.txt" = Join-Path $projectRoot "third_party\reshade\deps\imgui\LICENSE.txt"
+    "licenses\Sim-QVFR.md" = Join-Path $projectRoot "companion\ui\Sim-QVFR-LICENSE.md"
+    "licenses\AlfaSlabOne.txt" = Join-Path $projectRoot "companion\fonts\alfaslabone\OFL.txt"
+    "licenses\DMSans.txt" = Join-Path $projectRoot "companion\fonts\dmsans\OFL.txt"
+    "licenses\Jost.txt" = Join-Path $projectRoot "companion\fonts\jost\OFL.txt"
     "licenses\NVIDIA-NGX.txt" = Join-Path $projectRoot "third_party\ngx-sdk\LICENSE.txt"
     "licenses\NVIDIA-Optical-Flow-MIT.txt" = Join-Path $projectRoot "third_party\nvof\LICENSE.txt"
 }

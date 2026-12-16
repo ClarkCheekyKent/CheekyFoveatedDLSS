@@ -326,5 +326,42 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
             contents("windows-events.txt").find("Graphics driver messages") != std::string::npos, "What the companion knows, and Windows' crash reports");
         for (const auto& file : files) if (file.name != "companion.txt") require(file.contents.find(narrow(profile) + "\\") == std::string::npos, "No user folder in " + file.name);
     }
-    std::puts("PASS: companion setting tables, status, DLSS 5 file copy, game launch, problems, support ZIP");
+    { // A game that UEVR starts Cheeky in: UEVR's folder has its settings and its switch.
+        const std::wstring name = L"cheeky-uevr-test.exe";
+        const struct Forget { const std::wstring& name; ~Forget() { RegDeleteKeyValueW(HKEY_CURRENT_USER, uevr_key, name.c_str()); RegDeleteKeyValueW(HKEY_CURRENT_USER, paths_key, name.c_str()); } } forget{name};
+        const auto vr = root / "UnrealVRMod", game_profile = vr / "cheeky-uevr-test";
+        fs::create_directories(game_profile);
+        require(uevr_profile(name).empty() && settings_directory(name) == config_directory(name) && !uevr_enabled({}) && uevr_runtime_directory({}).empty(), "Other games keep their own folder");
+        remember_uevr(root / name, game_profile);
+        require(uevr_profile(name) == game_profile && settings_file(name) == game_profile / "CheekyFoveatedDLSS.ini", "Settings are read from UEVR's folder");
+        const auto listed = [&] {
+            for (const auto& entry : list_games({})) if (entry.executable == name) return entry;
+            return Game{};
+        };
+        require(listed().uevr == game_profile && !listed().enabled, "The game is listed, and off until it is turned on");
+        require(set_uevr_enabled(game_profile, true) && read(game_profile / "data" / "cheeky.txt") == "disableMod=0\n" && uevr_enabled(game_profile) && listed().enabled, "The switch is the one in UEVR's menu");
+        write(game_profile / "data" / "cheeky.txt", " disableMod = 0 \r\n"); require(uevr_enabled(game_profile), "As the script reads it");
+        write(game_profile / "data" / "cheeky.txt", "disableMod=2"); require(!uevr_enabled(game_profile), "A damaged file is off");
+        std::string message;
+        Settings settings;
+        require(change_settings(name, "Width=0.3\nFgReleasePoint=5\n", message) && load_settings(name, settings, message) && settings.width == .3F && settings.fg.release_point == 5,
+            "Edits reach that file, and what only UEVR's menu shows is kept");
+        const auto problem = [&](const wchar_t* title, bool harmless) {
+            const auto problems = find_problems({name, {}, {}, true, false, false, game_profile}, {});
+            return std::any_of(problems.begin(), problems.end(), [&](const Problem& found) { return found.title == title && found.harmless == harmless; });
+        };
+        require(problem(L"Cheeky's UEVR plugin is missing", false) && problem(L"Cheeky's OpenXR layer is not installed", true), "UEVR needs the plugin, not the layer");
+        const auto plugin = vr / "UEVR" / "plugins" / "CheekyFoveatedDLSS";
+        fs::create_directories(plugin); write(plugin / "CheekyFoveatedDLSSRuntime.dll", "");
+        require(uevr_runtime_directory(game_profile) == plugin && !problem(L"Cheeky's UEVR plugin is missing", false), "The plugin can be installed for every game");
+        write(plugin / nr_file, "");
+        require(find_nr(layer, nr_game / "a.exe", plugin) == plugin / nr_file, "The plugin looks for the DLSS 5 file beside itself first");
+        const auto zip = create_support_zip({name, {}, {}, true, false, false, game_profile}, {}, root / "temp");
+        require(zip.file.parent_path() == game_profile / "support" && zip.file.filename().wstring().starts_with(L"Cheeky-UEVR-") && zip.summary.find("(UEVR)") != std::string::npos, "Its support ZIP names UEVR");
+        require(read_status(R"({"protocol":1,"attached":false})").detached && !read_status(R"({"protocol":1,"attached":false})").reachable && read_status(R"({"protocol":1,"attached":true})").reachable,
+            "Turned off in UEVR's menu");
+        remember_uevr(root / name, {});
+        require(uevr_profile(name).empty() && listed().executable.empty(), "Started another way, it is an ordinary game again");
+    }
+    std::puts("PASS: companion setting tables, status, DLSS 5 file copy, game launch, problems, support ZIP, UEVR games");
 }

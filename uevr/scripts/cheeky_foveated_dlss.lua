@@ -11,6 +11,8 @@ local ready_edits, slider_edits = {}, {}
 local load_event = "cheeky.foveated_dlss.load.v1"
 local load_state_event = "cheeky.foveated_dlss.load_state.v1"
 local config_filename = "cheeky.txt"
+local menu_event = "cheeky.foveated_dlss.menu.v1"
+local menu_filename = "cheeky_menu.txt"
 local loader_state, loader_error = nil, nil
 local enabled = false
 local ok, config = pcall(fs.read, config_filename)
@@ -21,6 +23,19 @@ end
 
 local function request_load()
     uevr.api:dispatch_custom_event(load_event, enabled and "true" or "false")
+end
+
+-- Cheeky's own menu, the one its other versions have. Off until chosen.
+local menu_read, menu_config = pcall(fs.read, menu_filename)
+local menu_on = menu_read and type(menu_config) == "string" and menu_config:match("^%s*menu%s*=%s*1%s*$") ~= nil
+local menu_error = nil
+local function set_menu(value)
+    local contents = value and "menu=1\n" or "menu=0\n"
+    local written = pcall(fs.write, menu_filename, contents)
+    local read_ok, saved = pcall(fs.read, menu_filename)
+    menu_error = (not written or not read_ok or saved ~= contents) and "Could not save this choice. It lasts until the game closes." or nil
+    menu_on = value
+    uevr.api:dispatch_custom_event(menu_event, value and "true" or "false")
 end
 
 local function clear_runtime_ui()
@@ -121,6 +136,7 @@ uevr.sdk.callbacks.on_frame(function()
         status, pending_apply = nil, nil
     end
     if not status and frame % 120 == 1 then send("get") end
+    if menu_on and frame % 120 == 1 then uevr.api:dispatch_custom_event(menu_event, "true") end
     flush_edits()
 end)
 
@@ -600,6 +616,9 @@ uevr.lua.add_script_panel("Cheeky Foveated DLSS", function()
     local afw_active = afw_available and (draft.AfwAutomaticCoverage or draft.AfwManualCoverage)
     if not status.ready then text("Processing is paused.") end
     text("Alt+Shift+/ toggles SR.")
+    local menu_changed, menu_value = imgui.checkbox("F8 menu on the desktop and in the headset (new)", menu_on)
+    if menu_changed then set_menu(menu_value) end
+    if menu_error then text(menu_error) end
     local d = (status.apis or {})[status.renderer == 1 and 2 or 1] or {}
     local f = status.frame or {}
     local fg_state = status.fg or {}

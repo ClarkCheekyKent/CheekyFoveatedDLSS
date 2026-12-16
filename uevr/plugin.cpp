@@ -1,5 +1,6 @@
 #include "runtime_api.hpp"
 #include "../shared/cheeky_fg_bridge.hpp"
+#include "../standalone/host_api.hpp"
 #include <uevr/API.h>
 #include <atomic>
 #include <array>
@@ -19,7 +20,12 @@ CheekyUEVRAttachOpenVRFn runtime_attach_openvr{};
 CheekyUEVRPublishStereoFn runtime_publish_stereo{};
 CheekyUEVRPublishRenderingModeFn runtime_publish_mode{};
 CheekyUEVRCommandFn runtime_command{};
-CheekyUEVRSnapshotFn runtime_snapshot{};
+CheekyUEVRSnapshotFn runtime_snapshot{}, runtime_watch{};
+CheekyHostPresentMenuFn present_menu{};
+CheekyHostReleaseMenuFn release_menu{};
+std::atomic<bool> menu_requested{};
+bool menu_failed{};
+std::wstring config_directory; // UEVR's folder for this game.
 
 std::atomic<bool> initialized{};
 std::atomic<bool> should_load{};
@@ -27,6 +33,7 @@ bool callbacks_registered{}, load_attempted{};
 std::atomic<bool> loader_status_requested{true};
 std::mutex lifecycle_mutex;
 constexpr char load_event[] = "cheeky.foveated_dlss.load.v1";
+constexpr char menu_event[] = "cheeky.foveated_dlss.menu.v1"; // Cheeky's own menu, opened with F8.
 constexpr char load_state_event[] = "cheeky.foveated_dlss.load_state.v1";
 std::uint64_t attachment{};
 std::atomic<void*> attached_compositor{};
@@ -39,12 +46,17 @@ constexpr char snapshot_event[] = "cheeky.foveated_dlss.snapshot.v1";
 // Forward declarations
 bool initialize_dll();
 void detach_runtime();
+void draw_menu();
 void on_custom_event(const char* event, const char* data) {
     if (event && data && strcmp(event, load_event) == 0) {
         if (strcmp(data, "true") != 0 && strcmp(data, "false") != 0) return;
         should_load.store(strcmp(data, "true") == 0, std::memory_order_release);
         loader_status_requested = true;
         return; // Never load or detach from a Lua/custom-event callback.
+    }
+    if (event && data && strcmp(event, menu_event) == 0) {
+        if (strcmp(data, "true") == 0 || strcmp(data, "false") == 0) menu_requested = data[0] == 't';
+        return;
     }
     if (!initialized || !event || !data || strcmp(event, command_event) != 0 || strnlen_s(data, 8193) > 8192) return;
     try {
@@ -130,6 +142,7 @@ void on_present() {
             if (runtime_command && attachment) runtime_command(attachment, command.c_str());
             snapshots.push_back(read_snapshot());
         }
+        draw_menu();
         // The status JSON is only shown in the UEVR menu. While it is closed,
         // refresh slowly enough that Lua still sees a live host (it times out
         // after 600 frames), and refresh at once when the menu opens.
@@ -155,11 +168,47 @@ void on_device_reset() {
     std::lock_guard lifecycle(lifecycle_mutex);
     attached_compositor = nullptr;
     next_openvr_attach = 0;
+    if (release_menu) release_menu(); // It holds the swap chain's buffers.
     if (runtime_tick && attachment) runtime_tick(attachment, 0, nullptr, nullptr);
 }
 
 template<class T> bool load_export(HMODULE dll, const char* name, T& out) {
     out = reinterpret_cast<T>(GetProcAddress(dll, name)); return out != nullptr;
+}
+
+std::filesystem::path runtime_directory() {
+    std::vector<wchar_t> path(32768);
+    const auto length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
+    return length && length < path.size() ? std::filesystem::path(path.data()).parent_path() / L"CheekyFoveatedDLSS" : std::filesystem::path{};
+}
+// The menu of Cheeky's other versions, next to the one in UEVR. Its DLL is
+// loaded only after the user asks for it, and stays until the game exits.
+void draw_menu() {
+    if (!menu_requested) {
+        if (release_menu) release_menu();
+        present_menu = nullptr; release_menu = nullptr; menu_failed = false;
+        return;
+    }
+    const auto* r = api->renderer;
+    if (menu_failed || !r || !r->swapchain || !attachment) return;
+    if (!present_menu) {
+        menu_failed = true;
+        const auto host = LoadLibraryExW((runtime_directory() / L"CheekyFoveatedDLSSHost.dll").c_str(), nullptr,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        HMODULE pinned{};
+        if (!host || !load_export(host, "CheekyHost_PresentMenu", present_menu) || !load_export(host, "CheekyHost_ReleaseMenu", release_menu) ||
+            !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(present_menu), &pinned)) {
+            present_menu = nullptr; release_menu = nullptr;
+            if (api->functions->log_error) api->functions->log_error("Cheeky: cannot load the F8 menu (error %lu). Extract the complete UEVR package including the plugin subfolder.", GetLastError());
+            return;
+        }
+        menu_failed = false;
+    }
+    CheekyHostMenu menu;
+    menu.swapchain = r->swapchain; menu.queue = r->renderer_type == UEVR_RENDERER_D3D12 ? r->command_queue : nullptr;
+    menu.attachment = attachment; menu.command = runtime_command; menu.snapshot = runtime_snapshot; menu.watch = runtime_watch;
+    menu.config_directory = config_directory.c_str(); menu.name = "UEVR";
+    if (!present_menu(&menu)) menu_failed = true;
 }
 
 // Load into local pointers first: a missing export must never leave dangling globals.
@@ -171,10 +220,8 @@ bool initialize_dll() {
         std::vector<wchar_t> directory(size + 1, L'\0');
         api->functions->get_persistent_dir(directory.data(), static_cast<unsigned>(directory.size()));
         if (!directory[0]) return false;
-        std::vector<wchar_t> path(32768);
-        const auto length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
-        if (!length || length >= path.size()) return false;
-        const auto runtime_path = std::filesystem::path(path.data()).parent_path() / L"CheekyFoveatedDLSS" / L"CheekyFoveatedDLSSRuntime.dll";
+        config_directory = directory.data();
+        const auto runtime_path = runtime_directory() / L"CheekyFoveatedDLSSRuntime.dll";
         struct Library {
             HMODULE value;
             ~Library() { if (value) FreeLibrary(value); }
@@ -200,6 +247,7 @@ bool initialize_dll() {
             reinterpret_cast<LPCWSTR>(start_fn), &pinned)) return false;
         runtime_start = start_fn; runtime_detach = detach_fn; runtime_tick = tick_fn;
         runtime_command = command_fn; runtime_snapshot = snapshot_fn; runtime_attach_openvr = attach_fn;
+        load_export(dll.value, "CheekyRuntime_Watch", runtime_watch);
         load_export(dll.value, "CheekyUEVR_PublishStereo", runtime_publish_stereo);
         load_export(dll.value, "CheekyUEVR_PublishRenderingMode", runtime_publish_mode);
         const auto* r = api->renderer;
@@ -221,13 +269,14 @@ bool initialize_dll() {
 }
 
 void detach_runtime() {
+    if (release_menu) release_menu();
     if (runtime_detach && attachment) runtime_detach(attachment);
     attachment = 0;
     attached_compositor = nullptr; next_openvr_attach = 0;
     initialized = false;
     runtime_start = nullptr; runtime_detach = nullptr; runtime_tick = nullptr;
     runtime_attach_openvr = nullptr; runtime_publish_stereo = nullptr; runtime_publish_mode = nullptr;
-    runtime_command = nullptr; runtime_snapshot = nullptr;
+    runtime_command = nullptr; runtime_snapshot = runtime_watch = nullptr;
     std::lock_guard lock(commands_mutex);
     commands.clear();
     // Hook code stays pinned until application exit; this is a detach, not an unload.

@@ -414,6 +414,31 @@ extern "C" __declspec(dllexport) void CheekyHost_OpenXRGraphics(std::uint32_t re
 extern "C" __declspec(dllexport) void __cdecl CheekyOpenXRMenuLogDiagnostic(const char* message) noexcept {
     if (message) log_host(message);
 }
+extern "C" __declspec(dllexport) bool CheekyHost_PresentMenu(const CheekyHostMenu* menu) {
+    if (started || !menu || menu->size!=sizeof(*menu) || !menu->swapchain || !menu->command || !menu->snapshot || !menu->config_directory) return false;
+    InternalScope guard;
+    try {
+        std::lock_guard lock(frame_mutex);
+        std::call_once(host_log_once,[&] {
+            host_log=CreateFileW((std::filesystem::path(menu->config_directory)/L"CheekyFoveatedDLSS-Host.log").c_str(),FILE_APPEND_DATA,
+                FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+            cheeky::startup::identity(log_host,"host",module);
+            log_host("Menu only; another program runs Cheeky");
+            cheeky::standalone::set_menu_config_directory(menu->config_directory);
+        });
+        cheeky::standalone::overlay_present(static_cast<IDXGISwapChain*>(menu->swapchain),static_cast<ID3D12CommandQueue*>(menu->queue),
+            {menu->attachment,menu->command,menu->snapshot,menu->name,menu->watch});
+        static const char* last_status{};
+        const auto status=cheeky::standalone::overlay_status();
+        if (status!=last_status) { log_host(status); last_status=status; }
+        return true;
+    } catch (...) { log_host("The menu failed; game presentation continues"); return false; }
+}
+extern "C" __declspec(dllexport) void CheekyHost_ReleaseMenu() {
+    if (started) return;
+    InternalScope guard;
+    try { std::lock_guard lock(frame_mutex); cheeky::standalone::overlay_shutdown(); } catch (...) {}
+}
 extern "C" __declspec(dllexport) bool CheekyHost_StartVulkan(std::uint32_t host) {return start_host(host,true);}
 extern "C" __declspec(dllexport) VkResult CheekyHost_VulkanPresent(const CheekyVulkanPresent* present) {
     if(!present || present->size!=sizeof(*present) || !present->next || !present->present)return VK_ERROR_INITIALIZATION_FAILED;

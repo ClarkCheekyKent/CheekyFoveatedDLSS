@@ -1,14 +1,17 @@
 -- Run with Lua 5.4+: lua tests/uevr_loader_tests.lua [path/to/cheeky_foveated_dlss.lua]
 local script = arg[1] or "uevr/scripts/cheeky_foveated_dlss.lua"
-local function fixture(config, read_failure)
-    local f = {config = config or "", events = {}, messages = {}}
+local function fixture(config, read_failure, menu)
+    local f = {config = config or "", menu = menu or "", events = {}, messages = {}}
     local env = setmetatable({}, {__index = _G})
     env.fs = {
-        read = function()
+        read = function(name)
             if read_failure then error("unreadable profile") end
-            return f.config
+            return name == "cheeky_menu.txt" and f.menu or f.config
         end,
-        write = function(_, data) if not f.write_failure then f.config = data end end,
+        write = function(name, data)
+            if f.write_failure then return end
+            if name == "cheeky_menu.txt" then f.menu = data else f.config = data end
+        end,
     }
     env.uevr = {
         api = {dispatch_custom_event = function(_, event, data)
@@ -22,13 +25,20 @@ local function fixture(config, read_failure)
     }
     env.imgui = {
         checkbox = function(label, current)
+            if label == "F8 menu on the desktop and in the headset (new)" then
+                if f.menu_toggle ~= nil then local value = f.menu_toggle; f.menu_toggle = nil; return true, value end
+                f.menu_checked = current
+                if f.stop_after_menu then error("enough") end
+                return false, current
+            end
             assert(label == "Enable Cheeky for this game")
             if f.toggle ~= nil then local value = f.toggle; f.toggle = nil; return true, value end
             f.checked = current
             return false, current
         end,
         text = function(text) f.messages[#f.messages + 1] = text end,
-        tree_node = function() return false end,
+        tree_node = function() return f.open_panel == true end,
+        button = function() return false end, same_line = function() end, calc_text_size = function() return {x = 10, y = 10} end,
     }
     env.json = {load_string = function() return f.snapshot end}
     assert(loadfile(script, "t", env))()
@@ -73,4 +83,29 @@ local cannot_save_disable = fixture("disableMod=0\n")
 cannot_save_disable.write_failure = true; cannot_save_disable.toggle = false; cannot_save_disable.panel()
 assert(cannot_save_disable.events[#cannot_save_disable.events][2] == "false", "Read-only profile must not prevent disabling this session")
 assert(cannot_save_disable.config == "disableMod=0\n", "Failed save must be reported as session-only")
-print("PASS: UEVR Lua loader defaults, persistence, delayed handshake, disable and error handling")
+-- Cheeky's own menu: off until chosen, requested again for a plugin that starts later.
+local menu_event = "cheeky.foveated_dlss.menu.v1"
+local function menu_events(g)
+    local found = {}
+    for _, event in ipairs(g.events) do if event[1] == menu_event then found[#found + 1] = event[2] end end
+    return found
+end
+local function started(menu)
+    local g = fixture("disableMod=0\n", false, menu)
+    g.frame(); g.receive(state_event, "enabled")
+    g.snapshot = {protocol = 1, settings = {Width = .55}, request = 0}
+    g.receive(snapshot_event, "snapshot")
+    for _ = 1, 240 do g.frame() end
+    return g
+end
+assert(#menu_events(started("")) == 0 and #menu_events(started("menu=2\n")) == 0, "The menu is not asked for by default")
+local saved_menu = menu_events(started("menu=1\r\n"))
+assert(#saved_menu == 2 and saved_menu[1] == "true", "A saved choice is sent to the plugin until it listens")
+local g = started("")
+g.open_panel = true; g.stop_after_menu = true
+pcall(g.panel); assert(g.menu_checked == false, "The panel offers it")
+g.menu_toggle = true; pcall(g.panel)
+assert(g.menu == "menu=1\n" and menu_events(g)[1] == "true", "Turning it on persists and dispatches")
+g.menu_toggle = false; pcall(g.panel)
+assert(g.menu == "menu=0\n" and menu_events(g)[2] == "false", "So does turning it off")
+print("PASS: UEVR Lua loader defaults, persistence, delayed handshake, disable, error handling and menu choice")

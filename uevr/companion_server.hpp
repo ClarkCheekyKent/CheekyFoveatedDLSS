@@ -26,6 +26,7 @@ struct Server {
     RequestHandler handle{};
     ServerLog log{};
     std::filesystem::path executable, config;
+    bool uevr{};
 
     void run() {
         const auto access = user_only_access();
@@ -44,7 +45,7 @@ struct Server {
         LocalFree(descriptor);
         const Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         if (!pipe || !event) { log("COMPANION unavailable: pipe error=%lu", error); return; }
-        log("COMPANION ready published=%u", publish_running_game(executable, config) ? 1U : 0U);
+        log("COMPANION ready published=%u", publish_running_game(executable, config, uevr) ? 1U : 0U);
         for (;;) {
             OVERLAPPED io{}; io.hEvent = event.value;
             DWORD bytes{};

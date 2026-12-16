@@ -886,10 +886,10 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeSta
         set_processing_allowed(s.graphics_ready);
         request_save(s);
         static bool companion_started{};
-        if (s.host == CheekyRuntimeHost::openxr_layer && !companion_started) {
+        if ((s.host == CheekyRuntimeHost::openxr_layer || s.host == CheekyRuntimeHost::uevr) && !companion_started) {
             std::array<wchar_t, 32768> executable{};
             GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size() - 1));
-            companion_started = cheeky::companion::start_server({companion_request, trace_event, executable.data(), s.directory});
+            companion_started = cheeky::companion::start_server({companion_request, trace_event, executable.data(), s.directory, s.host == CheekyRuntimeHost::uevr});
         }
         log_runtime_startup("STARTUP milestone=runtime_start_complete");
         return true;

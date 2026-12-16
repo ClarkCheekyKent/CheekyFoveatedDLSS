@@ -88,7 +88,7 @@ private:
                 kept.clear();
                 for (const auto& game : next.games) kept.push_back(game.executable);
                 const auto selected = std::find_if(next.games.begin(), next.games.end(), [&](const Game& game) { return game.executable == next.executable; });
-                next.nr_path = find_nr(layer_directory(), selected == next.games.end() ? std::filesystem::path{} : selected->path);
+                if (selected != next.games.end()) next.nr_path = find_nr(layer_directory(), selected->path, uevr_runtime_directory(selected->uevr));
                 load(next, watching_);
                 if (const auto found = refused.find(next.executable); found != refused.end() && !next.failed) { next.failed = true; next.message = found->second; }
             } catch (const std::exception& error) { next.failed = true; next.message = error.what(); }

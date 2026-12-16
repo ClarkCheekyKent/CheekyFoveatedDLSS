@@ -1,13 +1,16 @@
 #pragma once
 // What external tools and Cheeky share about games started by the OpenXR
-// layer: the per-game switch, the settings folder, the list of running games
-// and the local command pipe. Windows and the standard library only.
+// layer or by the UEVR plugin: the per-game switch, the settings folder, the
+// list of running games and the local command pipe. Windows and the standard
+// library only.
 #include <Windows.h>
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cwctype>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,6 +19,10 @@
 namespace cheeky::companion {
 inline constexpr wchar_t openxr_key[] = L"Software\\CheekyFoveatedDLSS\\OpenXR";
 inline constexpr wchar_t games_key[] = L"Software\\CheekyFoveatedDLSS\\OpenXR\\Games";
+// UEVR's folder for each game that last started Cheeky through UEVR.
+inline constexpr wchar_t uevr_key[] = L"Software\\CheekyFoveatedDLSS\\UEVR\\Games";
+// Where each game was last seen, to show its proper name and to start it.
+inline constexpr wchar_t paths_key[] = L"Software\\CheekyFoveatedDLSS\\Companion\\Games";
 inline constexpr wchar_t running_key[] = L"Software\\CheekyFoveatedDLSS\\OpenXR\\Running";
 
 struct Handle {
@@ -104,6 +111,68 @@ inline std::filesystem::path config_directory(const std::filesystem::path& execu
     return std::filesystem::path(local) / L"CheekyFoveatedDLSS" / name;
 }
 
+inline std::wstring registry_text(HKEY key, const wchar_t* subkey, const wchar_t* name) {
+    DWORD bytes{};
+    if (RegGetValueW(key, subkey, name, RRF_RT_REG_SZ, nullptr, nullptr, &bytes) != ERROR_SUCCESS || bytes < sizeof(wchar_t)) return {};
+    std::wstring text(bytes / sizeof(wchar_t), L'\0');
+    if (RegGetValueW(key, subkey, name, RRF_RT_REG_SZ, nullptr, text.data(), &bytes) != ERROR_SUCCESS) return {};
+    text.resize(bytes / sizeof(wchar_t) - 1);
+    return text;
+}
+inline bool remember_folder(const wchar_t* key, const std::filesystem::path& executable, const std::filesystem::path& folder) {
+    const auto name = lower(executable.filename().wstring());
+    const auto text = folder.wstring();
+    return valid_executable_name(name) && (registry_text(HKEY_CURRENT_USER, key, name.c_str()) == text ||
+        RegSetKeyValueW(HKEY_CURRENT_USER, key, name.c_str(), REG_SZ, text.c_str(), static_cast<DWORD>((text.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS);
+}
+inline std::filesystem::path known_path(const std::wstring& executable) { return registry_text(HKEY_CURRENT_USER, paths_key, lower(executable).c_str()); }
+inline void remember_path(const std::filesystem::path& path) { remember_folder(paths_key, path, path); }
+
+// ---- UEVR ----
+// The plugin keeps its settings in UEVR's folder for the game. Empty for a
+// game that last started Cheeky another way, or whose folder is gone.
+inline std::filesystem::path uevr_profile(const std::filesystem::path& executable) {
+    std::error_code error;
+    std::filesystem::path folder(registry_text(HKEY_CURRENT_USER, uevr_key, lower(executable.filename().wstring()).c_str()));
+    return !folder.empty() && std::filesystem::is_directory(folder, error) ? folder : std::filesystem::path{};
+}
+inline void remember_uevr(const std::filesystem::path& executable, const std::filesystem::path& profile) {
+    if (profile.empty()) RegDeleteKeyValueW(HKEY_CURRENT_USER, uevr_key, lower(executable.filename().wstring()).c_str());
+    else remember_folder(uevr_key, executable, profile);
+}
+// "Enable Cheeky for this game" in UEVR's menu, as uevr/scripts/cheeky_foveated_dlss.lua keeps it.
+inline std::filesystem::path uevr_switch_file(const std::filesystem::path& profile) { return profile / L"data" / L"cheeky.txt"; }
+inline bool uevr_enabled(const std::filesystem::path& profile) {
+    if (profile.empty()) return false;
+    std::ifstream file(uevr_switch_file(profile), std::ios::binary);
+    std::string text{std::istreambuf_iterator<char>(file), {}};
+    std::erase_if(text, [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; });
+    return text == "disableMod=0";
+}
+// Takes effect when UEVR next starts with the game.
+inline bool set_uevr_enabled(const std::filesystem::path& profile, bool enabled) {
+    std::error_code error;
+    std::filesystem::create_directories(uevr_switch_file(profile).parent_path(), error);
+    std::ofstream file(uevr_switch_file(profile), std::ios::binary | std::ios::trunc);
+    file << (enabled ? "disableMod=0\n" : "disableMod=1\n");
+    file.close();
+    return !file.fail();
+}
+// The folder of the plugin's runtime: in the game's own UEVR folder, or in
+// the one UEVR uses for every game. Empty when the plugin is in neither.
+inline std::filesystem::path uevr_runtime_directory(const std::filesystem::path& profile) {
+    std::error_code error;
+    if (!profile.empty())
+        for (const auto& folder : {profile, profile.parent_path() / L"UEVR"})
+            if (const auto runtime = folder / L"plugins" / L"CheekyFoveatedDLSS"; std::filesystem::is_regular_file(runtime / L"CheekyFoveatedDLSSRuntime.dll", error)) return runtime;
+    return {};
+}
+// Where the game reads its settings the next time it starts.
+inline std::filesystem::path settings_directory(const std::filesystem::path& executable) {
+    const auto profile = uevr_profile(executable);
+    return profile.empty() ? config_directory(executable) : profile;
+}
+
 // ---- Running games ----
 // Entries are volatile, so none survives a logoff. A game that exits or
 // crashes cannot be relied on to remove its own, so readers check that the
@@ -119,15 +188,9 @@ inline std::uint64_t creation_time(HANDLE process) noexcept {
     if (!GetProcessTimes(process, &created, &exited, &kernel, &user)) return 0;
     return std::uint64_t{created.dwHighDateTime} << 32 | created.dwLowDateTime;
 }
-inline std::wstring registry_text(HKEY key, const wchar_t* subkey, const wchar_t* name) {
-    DWORD bytes{};
-    if (RegGetValueW(key, subkey, name, RRF_RT_REG_SZ, nullptr, nullptr, &bytes) != ERROR_SUCCESS || bytes < sizeof(wchar_t)) return {};
-    std::wstring text(bytes / sizeof(wchar_t), L'\0');
-    if (RegGetValueW(key, subkey, name, RRF_RT_REG_SZ, nullptr, text.data(), &bytes) != ERROR_SUCCESS) return {};
-    text.resize(bytes / sizeof(wchar_t) - 1);
-    return text;
-}
-inline bool publish_running_game(const std::filesystem::path& executable, const std::filesystem::path& config) {
+inline bool publish_running_game(const std::filesystem::path& executable, const std::filesystem::path& config, bool uevr = false) {
+    remember_uevr(executable, uevr ? config : std::filesystem::path{});
+    if (uevr) remember_path(executable); // The companion may not be open to see it.
     Key parent, running, entry;
     const auto create = [](HKEY root, const wchar_t* name, DWORD options, HKEY* out) {
         return RegCreateKeyExW(root, name, 0, nullptr, options, KEY_READ | KEY_WRITE, nullptr, out, nullptr) == ERROR_SUCCESS;

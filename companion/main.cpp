@@ -42,7 +42,7 @@ struct Details {
 
 // What was wrong with a game's setup, and what it was then.
 struct Checked { SetupCheck setup; std::vector<Problem> problems; };
-struct Report { bool issue{}; SupportZip zip; std::string error; };
+struct Report { bool issue{}, uevr{}; SupportZip zip; std::string error; };
 
 struct App : View {
     HWND window{};
@@ -149,7 +149,7 @@ void App::set_value(const char* key, double value) {
 }
 void App::send(const std::string& command, const std::string& payload) { app.last_edit = app.worker->command(app.selected, command, payload); app.redraw(); }
 void toggle_game(const Game& game) {
-    if (!set_opted_in(game.executable, !game.enabled)) { fail("Could not change this game"); return; }
+    if (!(game.uevr.empty() ? set_opted_in(game.executable, !game.enabled) : set_uevr_enabled(game.uevr, !game.enabled))) { fail("Could not change this game"); return; }
     for (auto& entry : app.games) if (entry.executable == game.executable) entry.enabled = !game.enabled;
     app.worker->refresh();
     app.redraw();
@@ -165,11 +165,14 @@ std::filesystem::path choose_file(const wchar_t* title, const wchar_t* filter, c
 // Adds a program to the list, or finds it there, and turns it on.
 void include_game(const std::filesystem::path& path) {
     const auto name = lower(path.filename().wstring());
-    if (!set_opted_in(name, true)) { fail("Could not add this program"); return; }
+    // Cheeky's UEVR plugin is already on for it.
+    if (const auto folder = uevr_folder(name); !opted_in(name) && uevr_enabled(folder) && !uevr_runtime_directory(folder).empty()) remember_uevr(name, folder);
+    const auto profile = uevr_profile(name);
+    if (!(profile.empty() ? set_opted_in(name, true) : set_uevr_enabled(profile, true))) { fail("Could not add this program"); return; }
     remember_path(path);
     const auto listed = std::find_if(app.games.begin(), app.games.end(), [&](const Game& game) { return game.executable == name; });
-    if (listed == app.games.end()) app.games.push_back({name, display_name(name), true, 0, path});
-    else { listed->enabled = true; listed->path = path; }
+    if (listed == app.games.end()) app.games.push_back({name, display_name(name), true, 0, path, profile});
+    else { listed->enabled = true; listed->path = path; listed->uevr = profile; }
     select_game(name);
     inspect_games();
     app.worker->refresh();
@@ -220,7 +223,9 @@ bool nr_beside_game() {
 // program does only that (see wWinMain).
 void App::locate_nr() {
     if (app.installing) return;
-    const auto directory = layer_directory();
+    const auto* game = current_game();
+    const auto plugin = uevr_runtime_directory(game ? game->uevr : std::filesystem::path{});
+    const auto directory = plugin.empty() ? layer_directory() : plugin;
     if (directory.empty()) {
         MessageBoxW(app.window, L"Install Cheeky OpenXR Support first. The file goes into its folder.", L"Cheeky Companion", MB_ICONINFORMATION);
         return;
@@ -233,11 +238,11 @@ void App::locate_nr() {
             L"Cheeky Companion", MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
     app.installing = true;
     app.redraw();
-    std::thread([source, directory, window = app.window] {
+    std::thread([source, directory, shared = plugin.empty(), window = app.window] {
         DWORD result = ERROR_GEN_FAILURE;
         try {
             result = install_nr(source, directory);
-            if (result == ERROR_ACCESS_DENIED) {
+            if (result == ERROR_ACCESS_DENIED && shared) {
                 const auto program = module_file();
                 const auto arguments = L"--install-nr \"" + source.wstring() + L"\"";
                 SHELLEXECUTEINFOW run{sizeof(run)};
@@ -271,11 +276,12 @@ void installed_nr_result(DWORD result) {
 
 // ---- Pages ----
 float draw_nr_card(float x, float y, float width) {
-    const bool found = !app.nr_path.empty(), beside_game = nr_beside_game();
+    const auto* game = current_game();
+    const bool found = !app.nr_path.empty(), beside_game = nr_beside_game(), uevr = game && !game->uevr.empty();
     const std::wstring label = app.installing ? L"Installing..." : beside_game ? L"Use in all games..." : found ? L"Replace..." : L"Locate nvngx_dlssnr.dll...";
     const float button_w = app.button_width(label), room = width - button_w - 60;
-    const std::wstring help = beside_game ? L"Next to this game's program, so only this game uses it." : found ? L"In Cheeky's folder, so every OpenXR game you turn on can use it."
-        : L"Choose your copy of NVIDIA's file. Cheeky copies it to its own folder for every OpenXR game.";
+    const std::wstring help = beside_game ? L"Next to this game's program, so only this game uses it." : found && uevr ? L"In the folder of Cheeky's UEVR plugin." : found ? L"In Cheeky's folder, so every OpenXR game you turn on can use it."
+        : uevr ? L"Choose your copy of NVIDIA's file. Cheeky copies it to the folder of its UEVR plugin." : L"Choose your copy of NVIDIA's file. Cheeky copies it to its own folder for every OpenXR game.";
     const float help_h = app.canvas.measure_height(help, t::detail, room);
     const float height = std::max(76.F, help_h + (found ? app.canvas.measure_height(app.nr_path.wstring(), t::detail, room) + 4 : 0) + 54);
     app.panel({x, y, width, height}, found ? t::live_surface : t::warning_surface);
@@ -288,10 +294,11 @@ float draw_nr_card(float x, float y, float width) {
 
 // What to do next, or what is going on.
 float draw_hint(const Game& game, float x, float y, float width) {
-    const bool live = app.status.reachable;
+    const bool live = app.status.reachable, uevr = !game.uevr.empty();
     const std::wstring text = live ? L"Live. Changes reach the game as you make them."
-        : game.pid ? L"The game is running, but Cheeky in it is not answering yet."
-        : starting(game.executable) ? L"Starting the game. This can take a minute."
+        : game.pid ? (app.status.detached ? L"The game is running, but Cheeky is off in UEVR's menu." : L"The game is running, but Cheeky in it is not answering yet.")
+        : starting(game.executable) ? (uevr ? L"Starting the game. Inject UEVR once it runs, and this page connects by itself." : L"Starting the game. This can take a minute.")
+        : game.enabled && uevr ? L"You're set. Press Launch, then inject UEVR as usual. This page connects by itself. Changes save as you make them."
         : game.enabled ? L"You're set. Press Launch, or start the game as usual. Changes save as you make them."
         : L"Cheeky is off for this game. Turn it on at the left, then press Launch.";
     const auto color = live ? t::live : game.pid ? t::warning : game.enabled ? t::accent : t::disabled;
@@ -329,7 +336,7 @@ float draw_game(const Game& game, float x, float y, float width) {
     const auto& title = longest > room || canvas.measure_height(game.name, t::hero, room) > 100 ? t::hero_small : t::hero;
     const float name_h = canvas.measure_height(game.name, title, room), hero = 118 + name_h;
     const std::wstring help = game.pid ? (game.enabled ? L"Running now with Cheeky." : L"Running now. Cheeky stays off from the next start.")
-        : game.enabled ? L"Cheeky starts with this game." : L"Turn on to use Cheeky in this game.";
+        : game.enabled ? (game.uevr.empty() ? L"Cheeky starts with this game." : L"Cheeky starts when you inject UEVR.") : L"Turn on to use Cheeky in this game.";
     const std::wstring dlss = dlss_summary(game, details), rescan = L"Rescan";
     const float rescan_w = game.path.empty() ? 0 : app.button_width(rescan), dlss_room = room - (rescan_w > 0 ? rescan_w + 12 : 0);
     const float help_h = canvas.measure_height(help, t::detail, room - 60), switch_h = 52 + help_h,
@@ -348,7 +355,7 @@ float draw_game(const Game& game, float x, float y, float width) {
     canvas.text(L"Selected game", t::section, {x + pad, y + 34, room, 18}, t::text);
     const Rect icon{x + width - pad - 46, y + 11, 46, 46};
     canvas.text(game.name, title, {x + pad, y + 79, room, name_h + 2}, t::text, Align::leading, true);
-    canvas.text(game.executable, t::detail, {x + pad, y + 83 + name_h, room, 18}, t::cream);
+    canvas.text(game.uevr.empty() ? game.executable : game.executable + L", with UEVR", t::detail, {x + pad, y + 83 + name_h, room, 18}, t::cream);
     app.badge_finish(all);
     app.draw_icon(details.icon, icon, 1); // Over the wear, so it stays clean.
     float at = y + hero;
@@ -367,7 +374,7 @@ float draw_game(const Game& game, float x, float y, float width) {
 }
 
 // ---- Diagnostics ----
-SetupCheck setup_of(const Game& game) { return {game.executable, game.path, app.nr_path, game.enabled, game.pid != 0, is_on(app.values, "NrEnabled")}; }
+SetupCheck setup_of(const Game& game) { return {game.executable, game.path, app.nr_path, game.enabled, game.pid != 0, is_on(app.values, "NrEnabled"), game.uevr}; }
 // Looks again when something about the game changes, and every few seconds while the page is open.
 void check_setup() {
     const auto* game = current_game();
@@ -394,7 +401,7 @@ void create_report(bool issue) {
     app.redraw();
     std::thread([setup = setup_of(*game), issue, window = app.window] {
         auto report = std::make_unique<Report>();
-        report->issue = issue;
+        report->issue = issue; report->uevr = !setup.uevr.empty();
         try { report->zip = support_zip(setup); }
         catch (const std::exception& error) { report->error = error.what(); }
         catch (...) { report->error = "Unknown error"; }
@@ -411,7 +418,7 @@ void receive_report(std::unique_ptr<Report> report) {
     app.redraw();
     if (!report->error.empty()) { app.report_error = wide(report->error); return; }
     show_in_folder(report->zip.file);
-    if (report->issue) ShellExecuteW(app.window, L"open", cheeky::foveated_dlss::support_issue_url(report->zip.file, report->zip.summary, CheekyRuntimeHost::openxr_layer).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (report->issue) ShellExecuteW(app.window, L"open", cheeky::foveated_dlss::support_issue_url(report->zip.file, report->zip.summary, report->uevr ? CheekyRuntimeHost::uevr : CheekyRuntimeHost::openxr_layer).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 void repair(const Problem& problem) {
     const auto* game = current_game();
@@ -419,6 +426,11 @@ void repair(const Problem& problem) {
     switch (problem.fix) {
     case Fix::turn_on: if (!game->enabled) toggle_game(*game); break;
     case Fix::locate_nr: app.locate_nr(); break;
+    case Fix::use_uevr:
+        remember_uevr(game->executable, problem.files.front());
+        if (!set_opted_in(game->executable, false)) fail("Could not change this game");
+        app.worker->refresh();
+        break;
     case Fix::use_program: include_game(problem.files.front()); return;
     case Fix::move_files: {
         if (game->pid) { MessageBoxW(app.window, L"Close the game first.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
@@ -453,7 +465,7 @@ float draw_problems(float x, float y, float width) {
     }
     for (std::size_t i = 0; i < all.size(); ++i) {
         const auto& problem = all[i];
-        const wchar_t* label = problem.fix == Fix::turn_on ? L"Turn on" : problem.fix == Fix::use_program ? L"Use that program" : problem.fix == Fix::move_files ? L"Move to backup..."
+        const wchar_t* label = problem.fix == Fix::turn_on ? L"Turn on" : problem.fix == Fix::use_program ? L"Use that program" : problem.fix == Fix::move_files ? L"Move to backup..." : problem.fix == Fix::use_uevr ? L"Let UEVR do it"
             : problem.fix == Fix::locate_nr ? L"Locate nvngx_dlssnr.dll..." : nullptr;
         const float title_h = canvas.measure_height(problem.title, t::strong, room), text_h = canvas.measure_height(problem.text, t::detail, room),
             height = 12 + title_h + 4 + text_h + (label ? t::control_height + 12 : 0) + 16;
@@ -478,7 +490,7 @@ float draw_help(const Game& game, float x, float y, float width) {
     const Entry entries[]{{"report", app.reporting ? L"Creating..." : L"Create support ZIP", true, !app.reporting, [] { create_report(false); }},
         {"report-issue", L"Report an issue...", false, !app.reporting, [] { create_report(true); }},
         {"folder", L"Open settings folder", false, true, [file = settings_file(game.executable)] { show_in_folder(file); }},
-        {"logs", L"Open logs folder", false, true, [file = config_directory(game.executable) / L"CheekyFoveatedDLSS-OpenXR.log"] { show_in_folder(file); }}};
+        {"logs", L"Open logs folder", false, true, [file = settings_directory(game.executable) / (game.uevr.empty() ? L"CheekyFoveatedDLSS-OpenXR.log" : L"CheekyFoveatedDLSS-UEVR.log")] { show_in_folder(file); }}};
     std::vector<Rect> places;
     float bx = x + 20, by = y + 28 + text_h;
     for (const auto& entry : entries) {
@@ -607,9 +619,9 @@ void draw_topbar(float width) {
         app.add_hit({r, "launch", [name = game->executable] { launch_game(name); }}, t::radius);
         right = r.x - 14;
     }
-    const bool live = app.status.reachable, silent = game->pid && app.loaded && !live;
-    const std::wstring label = live ? L"Live" : silent ? L"Not answering" : game->enabled ? L"Ready" : L"Off";
-    const auto color = live ? t::live : silent ? t::warning : game->enabled ? t::accent : t::muted;
+    const bool live = app.status.reachable, silent = game->pid && app.loaded && !live && !app.status.detached;
+    const std::wstring label = live ? L"Live" : silent ? L"Not answering" : game->enabled && !app.status.detached ? L"Ready" : L"Off";
+    const auto color = live ? t::live : silent ? t::warning : game->enabled && !app.status.detached ? t::accent : t::muted;
     const float w = canvas.measure(label, t::badge) + 16;
     if (right - w < x) return;
     canvas.circle(right - w + 4, t::topbar_height / 2, 4, color);

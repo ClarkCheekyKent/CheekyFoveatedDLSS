@@ -9,15 +9,13 @@
 #pragma comment(lib, "crypt32.lib")
 
 namespace cheeky::companion {
-// Where each game was last seen, only to show its proper name.
-inline constexpr wchar_t paths_key[] = L"Software\\CheekyFoveatedDLSS\\Companion\\Games";
-
 struct Game {
     std::wstring executable; // Lowercase file name, which identifies it.
     std::wstring name;
     bool enabled{};
     DWORD pid{}; // 0: not running with Cheeky.
     std::filesystem::path path; // Empty when never seen.
+    std::filesystem::path uevr; // UEVR's folder for it, when UEVR starts Cheeky there.
 };
 
 inline std::wstring version_text(const std::filesystem::path& file, const wchar_t* field) {
@@ -36,13 +34,6 @@ inline std::wstring version_text(const std::filesystem::path& file, const wchar_
     result.erase(0, result.find_first_not_of(L' '));
     result.erase(result.find_last_not_of(L' ') + 1);
     return result;
-}
-inline std::filesystem::path known_path(const std::wstring& executable) { return registry_text(HKEY_CURRENT_USER, paths_key, lower(executable).c_str()); }
-inline void remember_path(const std::filesystem::path& path) {
-    const auto name = lower(path.filename().wstring());
-    const auto text = path.wstring();
-    if (valid_executable_name(name) && known_path(name) != path)
-        RegSetKeyValueW(HKEY_CURRENT_USER, paths_key, name.c_str(), REG_SZ, text.c_str(), static_cast<DWORD>((text.size() + 1) * sizeof(wchar_t)));
 }
 // "AssettoCorsaRally-Win64-Shipping" -> "Assetto Corsa Rally"
 inline std::wstring readable_name(std::wstring stem) {
@@ -98,6 +89,20 @@ inline std::wstring display_name(const std::wstring& executable) {
             }
     return readable_name((path.empty() ? std::filesystem::path(executable) : path).stem().wstring());
 }
+// Those UEVR last started Cheeky in.
+inline std::vector<std::wstring> uevr_games() {
+    std::vector<std::wstring> games;
+    Key key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, uevr_key, 0, KEY_READ, &key.value) != ERROR_SUCCESS) return games;
+    std::vector<wchar_t> name(16384);
+    for (DWORD i = 0;; ++i) {
+        auto length = static_cast<DWORD>(name.size());
+        const auto result = RegEnumValueW(key.value, i, name.data(), &length, nullptr, nullptr, nullptr, nullptr);
+        if (result == ERROR_NO_MORE_ITEMS) return games;
+        if (result != ERROR_SUCCESS && result != ERROR_MORE_DATA) return games;
+        if (const std::wstring game(name.data(), length); valid_executable_name(game) && !uevr_profile(game).empty()) games.push_back(game);
+    }
+}
 // Enabled and running games, and any with saved settings. `kept` adds those
 // listed earlier in this session, so turning a game off does not remove it.
 inline std::vector<Game> list_games(const std::vector<std::wstring>& kept) {
@@ -105,7 +110,8 @@ inline std::vector<Game> list_games(const std::vector<std::wstring>& kept) {
     const auto add = [&](const std::wstring& executable) -> Game& {
         const auto name = lower(executable);
         for (auto& game : games) if (game.executable == name) return game;
-        return games.emplace_back(Game{name, display_name(executable), opted_in(name), 0, known_path(name)});
+        const auto profile = uevr_profile(name);
+        return games.emplace_back(Game{name, display_name(executable), profile.empty() ? opted_in(name) : uevr_enabled(profile), 0, known_path(name), profile});
     };
     for (const auto& running : running_games()) {
         remember_path(running.executable);
@@ -118,6 +124,7 @@ inline std::vector<Game> list_games(const std::vector<std::wstring>& kept) {
             if (std::error_code ignored; std::filesystem::exists(entry->path() / L"CheekyFoveatedDLSS.ini", ignored))
                 add(entry->path().filename().wstring() + L".exe");
     for (const auto& name : enabled_games()) add(name);
+    for (const auto& name : uevr_games()) add(name);
     for (const auto& name : kept) add(name);
     std::sort(games.begin(), games.end(), [](const Game& a, const Game& b) {
         return (a.pid != 0) != (b.pid != 0) ? a.pid != 0 : CompareStringOrdinal(a.name.c_str(), -1, b.name.c_str(), -1, TRUE) == CSTR_LESS_THAN;
@@ -142,10 +149,11 @@ inline std::filesystem::path layer_directory() {
     }
 }
 // The file a game loads, in the order load_nr_runtime_module searches: beside
-// the host, beside the game's program, beside the layer. Either may be empty.
-inline std::filesystem::path find_nr(const std::filesystem::path& layer, const std::filesystem::path& program) {
+// the host, beside the game's program, beside the layer. Any may be empty.
+inline std::filesystem::path find_nr(const std::filesystem::path& layer, const std::filesystem::path& program, const std::filesystem::path& plugin = {}) {
     std::error_code error;
-    for (const auto& directory : {layer.empty() ? layer : layer / L"Host", program.parent_path(), layer})
+    const auto host = layer.empty() ? layer : layer / L"Host";
+    for (const auto& directory : plugin.empty() ? std::vector{host, program.parent_path(), layer} : std::vector{plugin, program.parent_path(), layer, host})
         if (!directory.empty() && std::filesystem::is_regular_file(directory / nr_file, error)) return directory / nr_file;
     return {};
 }

@@ -81,7 +81,7 @@ enum class Seen : DWORD { unknown, no, yes };
 // One of the views of a game that draws a wide and a center view per eye.
 struct QuadView { int number{}, role{}; std::string name, id, generation; };
 struct Status {
-    bool running{}, reachable{}, ready{};
+    bool running{}, reachable{}, ready{}, detached{}; // detached: turned off in UEVR's menu.
     double game_fps{}, headset_fps{};
     std::string message, frame_gen, dlss5, game_dlss;
     Values settings;
@@ -124,7 +124,8 @@ inline cheeky::performance_card::Numbers read_performance(std::string_view json)
 inline Status read_status(std::string_view snapshot) {
     Status status;
     status.running = true;
-    status.reachable = !json_member(snapshot, "protocol").empty();
+    status.detached = json_member(snapshot, "attached") == "false";
+    status.reachable = !json_member(snapshot, "protocol").empty() && !status.detached;
     status.ready = json_member(snapshot, "ready") == "true";
     status.message = json_text(json_member(snapshot, "message"));
     status.dlss5 = json_text(json_member(snapshot, "nr"));

@@ -356,6 +356,7 @@ void settings_tests(const std::filesystem::path& root) {
     writer.join(); require(coherent, "Coherent concurrent settings snapshots");
 }
 }
+int run_uevr_menu_tests(const std::filesystem::path& bin);
 int main(int argc, char** argv) {
     // A live release-mode switch retains the source revision. A DLSS-SR
     // quality change (new source revision) cannot interpolate from old guides.
@@ -369,6 +370,7 @@ int main(int argc, char** argv) {
         }
         wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
         const auto bin = std::filesystem::path(exe).parent_path();
+        if (argc > 1 && std::string(argv[1]) == "--menu") return run_uevr_menu_tests(bin);
         // Windows reuses PIDs. Keep fixtures from earlier runs from masquerading
         // as the files and reports produced by this invocation.
         const auto run = std::to_wstring(GetCurrentProcessId()) + L"-" +
