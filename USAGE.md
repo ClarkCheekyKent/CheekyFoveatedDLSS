@@ -113,6 +113,10 @@ with Cheeky's UEVR plugin. They can be changed while the game runs or before it 
   selected game: an older Cheeky in its folder, a missing DLSS 5 file and the OpenXR
   layer. **Clean up** moves an older Cheeky from the game's
   folder to the Recycle Bin, after showing the list.
+- When it starts, Cheeky Companion asks GitHub whether there is a newer Cheeky, and
+  sends nothing else. **Update** downloads that release's installer, checks its SHA-256
+  and runs it; nothing is downloaded before you press it. **Diagnostics** has
+  **Check for updates** and a switch for test versions (GitHub's pre-releases).
 - **Create support ZIP** also works while the game is closed. It collects Cheeky's
   logs, the game's settings, recent crashes and graphics driver resets from Windows,
   and the DLSS versions in the game's folder. Your user folder's name is removed from

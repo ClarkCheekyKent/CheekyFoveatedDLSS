@@ -7,6 +7,7 @@
 #include "../companion/nvidia_files.hpp"
 #include "../companion/snapshot.hpp"
 #include "../companion/support.hpp"
+#include "../companion/updates.hpp"
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -570,5 +571,50 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         remember_uevr(root / name, {});
         require(uevr_profile(name).empty() && listed().executable.empty(), "Started another way, it is an ordinary game again");
     }
-    std::puts("PASS: companion setting tables, status, DLSS 5 file, game launch, problems, support ZIP, UEVR games");
+    {
+        require(parse_version("v0.7.0") == FileVersion{0, 7, 0, 0} && parse_version("0.10.2.1-beta3") == FileVersion{0, 10, 2, 1} && parse_version("v1.2-beta") == FileVersion{1, 2, 0, 0} &&
+            parse_version("nightly") == FileVersion{} && parse_version("") == FileVersion{} && parse_version("v99999999999.1") == FileVersion{}, "Versions from tags");
+        const std::string pages = "https://github.com/ClarkCheekyKent/CheekyFoveatedDLSS/releases/", sha(64, 'a'), other(64, 'b');
+        const auto asset = [&](const std::string& tag, const std::string& name, const std::string& hash, const std::string& from = {}) {
+            return "{\"uploader\":{\"login\":\"x\"},\"name\": \"" + name + "\",\n \"size\": 4777576, \"digest\":" + (hash.empty() ? "null" : "\"sha256:" + hash + "\"") +
+                ", \"browser_download_url\": \"" + (from.empty() ? pages : from) + "download/" + tag + "/" + name + "\"}";
+        };
+        const auto release = [&](const std::string& tag, const std::string& assets, bool test = false, bool draft = false) {
+            return "{\n  \"html_url\": \"" + pages + "tag/" + tag + "\", \"author\": {\"draft\": true}, \"tag_name\": \"" + tag + "\", \"draft\": " + (draft ? "true" : "false") + ", \"prerelease\": " +
+                (test ? "true" : "false") + ",\n  \"assets\": [" + assets + "], \"body\": \"A \\\"quoted\\\" {brace] \\r\\n\\\\\"\n}";
+        };
+        const auto zip = [&](const std::string& tag, const std::string& hash) { return asset(tag, "CheekyFoveatedDLSS-" + tag.substr(1) + "-Standalone-TEST-SIGNED.zip", hash); };
+        const auto uevr = asset("v0.7.0", "CheekyFoveatedDLSS-0.7.0-UEVR-TEST-SIGNED.zip", other);
+        const auto list = "[" + release("v0.9.0", zip("v0.9.0", sha), false, true) + "," + release("v0.8.0", zip("v0.8.0", sha), true) + ",\n" + release("v0.6.9", zip("v0.6.9", sha)) + "," +
+            release("v0.7.0", uevr + "," + zip("v0.7.0", sha)) + "," + release("v0.10.0", uevr) + "," + release("v0.11.0", zip("v0.11.0", "")) + "]";
+        auto newest = newest_release(list, false);
+        require(newest && newest->version == FileVersion{0, 7, 0, 0} && newest->zip && newest->sha256 == sha && newest->size == 4777576 && newest->page == pages + "tag/v0.7.0" &&
+            newest->download == pages + "download/v0.7.0/CheekyFoveatedDLSS-0.7.0-Standalone-TEST-SIGNED.zip", "The highest version with a checked installer, not the first one");
+        newest = newest_release(list, true);
+        require(newest && newest->version == FileVersion{0, 8, 0, 0}, "Test versions only when asked for, drafts never");
+        newest = newest_release("[" + release("v0.8.0", zip("v0.8.0", sha) + "," + asset("v0.8.0", "CheekyOpenXRSetup.exe", other) + "," + zip("v0.8.0", sha)) + "]", false);
+        require(newest && !newest->zip && newest->sha256 == other, "The installer alone is the smaller download");
+        require(!newest_release("[" + release("v0.8.0", asset("v0.8.0", "CheekyOpenXRSetup.exe", sha, "https://example.com/")) + "]", false) && !newest_release("[]", false), "Only from this project's releases");
+        require(!release_address(pages + "download/../x", "download/") && !release_address(pages + "tag/v1\" & calc", "tag/"), "Only plain addresses");
+        bool refused{};
+        try { newest_release(R"({"message":"API rate limit exceeded"})", false); } catch (const std::exception&) { refused = true; }
+        require(refused, "An error message is not a list");
+
+        const auto folder = root / "update";
+        const std::string setup = "the installer";
+        const std::span bytes(reinterpret_cast<const BYTE*>(setup.data()), setup.size());
+        const auto saved = save_update(bytes, false, folder);
+        require(saved == folder / "CheekyOpenXRSetup.exe" && read(saved) == setup, "An installer is saved as it is");
+        write(folder / "stale.dll", "");
+        cheeky::foveated_dlss::write_support_zip(root / "release.zip", {{"dxgi.dll", "loader"}, {"CheekyOpenXRSetup.exe", setup}});
+        const auto packed = read(root / "release.zip");
+        const auto unpacked = save_update({reinterpret_cast<const BYTE*>(packed.data()), packed.size()}, true, folder);
+        require(unpacked == saved && read(unpacked) == setup && !fs::exists(folder / "stale.dll"), "Or taken out of the release's ZIP, with nothing left of an earlier update");
+        cheeky::foveated_dlss::write_support_zip(root / "release.zip", {{"dxgi.dll", "loader"}});
+        const auto empty = read(root / "release.zip");
+        refused = false;
+        try { save_update({reinterpret_cast<const BYTE*>(empty.data()), empty.size()}, true, folder); } catch (const std::exception&) { refused = true; }
+        require(refused, "A release without an installer is refused");
+    }
+    std::puts("PASS: companion setting tables, status, DLSS 5 file, game launch, problems, support ZIP, UEVR games, updates");
 }

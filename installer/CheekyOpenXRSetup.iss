@@ -58,6 +58,10 @@ Source: "..\third_party\nvof\LICENSE.txt"; DestDir: "{app}"; DestName: "NVIDIA-O
 [Icons]
 Name: "{autoprograms}\Cheeky Companion"; Filename: "{app}\CheekyCompanion.exe"
 
+[Run]
+; Cheeky Companion's own update runs this setup silently and closes itself before.
+Filename: "{app}\CheekyCompanion.exe"; Flags: nowait runasoriginaluser skipifnotsilent
+
 [Registry]
 ; Remove only our manifest value on uninstall, never the shared OpenXR key. An update keeps
 ; the layer off if the user turned it off in Cheeky Companion or an OpenXR layer tool.

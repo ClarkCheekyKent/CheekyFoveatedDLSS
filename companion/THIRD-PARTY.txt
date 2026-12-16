@@ -9,6 +9,7 @@ Sim-QVFR by Williem3
     companion/ui/canvas.hpp   from src/launcher/ui/canvas.h
     companion/ui/canvas.cpp   from src/launcher/ui/canvas.cpp
     companion/ui/tokens.hpp   type-style structure from src/launcher/ui/theme_tokens.h
+    companion/updates.hpp     the update check's rules from src/launcher/update_check.cpp and install.cpp
   The window's layout (game rail, tabs, summary cards) follows Sim-QVFR's
   launcher and was written anew. No Sim-QVFR logo or artwork is used.
 

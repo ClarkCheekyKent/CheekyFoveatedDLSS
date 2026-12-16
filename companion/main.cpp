@@ -9,6 +9,7 @@
 #include "worker.hpp"
 #include "launch.hpp"
 #include "support.hpp"
+#include "updates.hpp"
 #include "../uevr/support_bundle.hpp"
 #include <commdlg.h>
 #include <dwmapi.h>
@@ -30,7 +31,7 @@ namespace t = cheeky::companion::ui::tokens;
 constexpr wchar_t window_class[] = L"CheekyCompanion";
 constexpr UINT worker_message = WM_APP + 1, download_message = WM_APP + 2, show_message = WM_APP + 3, launch_message = WM_APP + 4,
     finding_message = WM_APP + 5, check_message = WM_APP + 6, report_message = WM_APP + 7, layer_message = WM_APP + 8,
-    progress_message = WM_APP + 9, license_message = WM_APP + 10;
+    progress_message = WM_APP + 9, license_message = WM_APP + 10, look_message = WM_APP + 11, update_message = WM_APP + 12;
 
 // What a game's files say about it.
 struct Details {
@@ -45,6 +46,8 @@ struct Details {
 // What was wrong with a game's setup, and what it was then.
 struct Checked { SetupCheck setup; std::vector<Problem> problems; };
 struct Download { std::atomic<std::uint32_t> done; std::atomic<bool> cancel; };
+struct Looked { std::optional<Release> newest; std::string error; bool test_versions{}; };
+struct Updated { std::filesystem::path installer; std::string error; };
 struct Report { bool issue{}, uevr{}; SupportZip zip; std::string error; };
 
 struct App : View {
@@ -71,6 +74,11 @@ struct App : View {
     bool checking{}, reporting{};
     std::wstring report_error;
     float rail_scroll{}, rail_scroll_max{};
+    std::optional<Release> newest; // Only when it is newer than this one.
+    FileVersion skipped{};
+    bool looking{}, looked{}, test_versions{};
+    std::wstring look_error, update_error;
+    std::shared_ptr<Download> update; // While it is on its way.
 
     App() : View(window_canvas) {}
     void redraw() override { InvalidateRect(window, nullptr, FALSE); }
@@ -105,6 +113,9 @@ void App::set_details(bool on) {
 void load_details() {
     DWORD value{}, bytes = sizeof(value);
     app.show_details = RegGetValueW(HKEY_CURRENT_USER, app_key, L"DetailedStats", RRF_RT_REG_DWORD, nullptr, &value, &bytes) == ERROR_SUCCESS && value;
+    bytes = sizeof(value);
+    app.test_versions = RegGetValueW(HKEY_CURRENT_USER, app_key, L"TestVersions", RRF_RT_REG_DWORD, nullptr, &value, &bytes) == ERROR_SUCCESS && value;
+    app.skipped = parse_version(narrow(registry_text(HKEY_CURRENT_USER, app_key, L"SkippedVersion")));
 }
 void refresh_shown() {
     const auto found = app.details.find(app.selected);
@@ -339,9 +350,143 @@ void show_license(NvidiaFileId id) {
     }).detach();
 }
 
+// ---- Updates ----
+void look_for_update() {
+    if (app.looking || app.update) return;
+    app.looking = true;
+    app.redraw();
+    std::thread([test_versions = app.test_versions, window = app.window] {
+        auto result = std::make_unique<Looked>();
+        result->test_versions = test_versions;
+        try { result->newest = newest_release(fetch_releases(), test_versions); }
+        catch (const std::exception& problem) { result->error = problem.what(); }
+        if (PostMessageW(window, look_message, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
+    }).detach();
+}
+void receive_look(std::unique_ptr<Looked> result) {
+    app.looking = false; app.looked = true;
+    app.look_error = wide(result->error);
+    app.update_error.clear();
+    if (result->error.empty()) app.newest.reset(); // Otherwise what was found before still holds.
+    if (result->newest && result->newest->version > parse_version(CHEEKY_VERSION)) app.newest = std::move(result->newest);
+    if (result->test_versions != app.test_versions) look_for_update(); // Changed meanwhile.
+    app.redraw();
+}
+void set_test_versions(bool on) {
+    const DWORD value = on;
+    RegSetKeyValueW(HKEY_CURRENT_USER, app_key, L"TestVersions", REG_DWORD, &value, sizeof(value));
+    app.test_versions = on;
+    look_for_update();
+}
+void skip_update(const FileVersion& version) {
+    const auto text = version_name(version);
+    RegSetKeyValueW(HKEY_CURRENT_USER, app_key, L"SkippedVersion", REG_SZ, text.c_str(), static_cast<DWORD>((text.size() + 1) * sizeof(wchar_t)));
+    app.skipped = version;
+    app.redraw();
+}
+bool game_running() { return std::any_of(app.games.begin(), app.games.end(), [](const Game& game) { return game.pid != 0; }); }
+void start_update() {
+    if (app.update || !app.newest) return;
+    app.update_error.clear();
+    if (game_running()) { app.update_error = L"Close your VR game first."; app.redraw(); return; }
+    app.update = std::make_shared<Download>();
+    app.redraw();
+    std::thread([release = *app.newest, state = app.update, window = app.window] {
+        auto result = std::make_unique<Updated>();
+        try {
+            result->installer = download_update(release, state->cancel, [&, shown = 0U](std::uint32_t done) mutable {
+                state->done = done;
+                if (const auto percent = static_cast<unsigned>(std::uint64_t{done} * 100 / release.size); percent != shown) { shown = percent; PostMessageW(window, progress_message, 0, 0); }
+            });
+        } catch (const DownloadCancelled&) {}
+        catch (const std::exception& problem) { result->error = problem.what(); }
+        if (PostMessageW(window, update_message, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
+    }).detach();
+}
+// The installer replaces this program, so it closes. The new one starts afterwards.
+void receive_download(std::unique_ptr<Updated> result) {
+    const bool cancelled = app.update && app.update->cancel;
+    app.update.reset();
+    app.redraw();
+    if (cancelled) return;
+    if (!result->error.empty()) { app.update_error = wide(result->error); return; }
+    if (game_running()) { app.update_error = L"Close your VR game, then update again."; return; }
+    const auto problem = start_installer(result->installer, app.window);
+    if (problem == ERROR_SUCCESS) DestroyWindow(app.window);
+    else if (problem != ERROR_CANCELLED) app.update_error = L"The installer did not start (error " + std::to_wstring(problem) + L").";
+}
+
 // ---- Pages ----
-bool uses_dlss(const Details& details) { return details.dlss.state == GameDlss::found || details.seen_running || app.status.game_dlss == "active"; }
+struct Entry { const char* id; std::wstring label; bool primary, enabled; std::function<void()> click; };
+// Side by side while they fit.
+std::vector<Rect> place_buttons(std::span<const Entry> entries, float x, float y, float right) {
+    std::vector<Rect> places;
+    float bx = x;
+    for (const auto& entry : entries) {
+        const float w = app.button_width(entry.label);
+        if (bx > x && bx + w > right) { bx = x; y += t::control_height + 10; }
+        places.push_back({bx, y, w, t::control_height});
+        bx += w + 10;
+    }
+    return places;
+}
+void draw_buttons(std::span<const Entry> entries, std::span<const Rect> places) {
+    for (std::size_t i = 0; i < places.size(); ++i) app.button(entries[i].id, places[i], entries[i].label, entries[i].primary, entries[i].click, true, entries[i].enabled);
+}
 std::wstring megabytes(std::uint32_t bytes) { return std::to_wstring((bytes + 500000) / 1000000); }
+// Only when there is a newer version. A skipped one shows on Diagnostics alone.
+float draw_update(float x, float y, float width) {
+    if (!app.newest) return y;
+    const auto& release = *app.newest;
+    const bool skipped = release.version == app.skipped, failed = !app.update_error.empty(), busy = app.update != nullptr;
+    if (skipped && app.open_page != Page::diagnostics && !busy) return y;
+    const auto name = version_name(release.version), size = megabytes(release.size) + L" MB";
+    const bool uevr = std::any_of(app.games.begin(), app.games.end(), [](const Game& game) { return !game.uevr.empty(); });
+    const std::wstring title = busy ? L"Downloading Cheeky " + name : L"Cheeky " + name + L" is available";
+    const std::wstring text = busy ? (app.update->done >= release.size ? std::wstring(L"Checking it...") : megabytes(app.update->done) + L" of " + size)
+        : failed ? app.update_error : L"You have " + wide(CHEEKY_VERSION) + L". Cheeky Companion closes for the update and comes back by itself." +
+            (uevr ? L" UEVR games also need the new UEVR package, from the release page." : L"");
+    std::vector<Entry> entries;
+    if (busy) entries = {{"update-cancel", L"Cancel", false, true, [state = app.update] { state->cancel = true; }}};
+    else entries = {{"update", L"Update (" + size + L")", true, true, start_update},
+        {"update-page", L"What's new", false, true, [page = wide(release.page)] { ShellExecuteW(app.window, L"open", page.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }},
+        {"update-skip", width < 720 ? L"Skip" : L"Skip this version", false, true, [version = release.version] { skip_update(version); }}};
+    if (skipped && !busy) entries.pop_back();
+    auto& canvas = app.canvas;
+    float buttons_w{};
+    for (const auto& entry : entries) buttons_w += app.button_width(entry.label) + 10;
+    const bool one_line = width >= 720; // The buttons are then beside the text.
+    const float room = width - 40 - (one_line ? buttons_w + 10 : 0), text_h = canvas.measure_height(text, t::detail, room), bar_h = busy ? 18.F : 0, text_bottom = y + 36 + text_h + bar_h + 14;
+    const auto places = one_line ? place_buttons(entries, x + width - 10 - buttons_w, (y + text_bottom - t::control_height) / 2, x + width) : place_buttons(entries, x + 20, text_bottom - 2, x + width - 16);
+    const Rect card{x, y, width, (one_line ? text_bottom : places.back().bottom() + 14) - y};
+    app.panel(card);
+    canvas.text(title, t::strong, {x + 20, y + 12, room, 22}, t::text);
+    canvas.text(text, t::detail, {x + 20, y + 36, room, text_h + 4}, failed && !busy ? t::danger : t::muted, Align::leading, true);
+    if (busy) {
+        const Rect bar{x + 20, y + 46 + text_h, room, 6};
+        canvas.fill(bar, t::switch_off, 3);
+        canvas.fill({bar.x, bar.y, std::max(6.F, bar.w * app.update->done / release.size), bar.h}, t::accent, 3);
+    }
+    draw_buttons(entries, places);
+    return card.bottom() + 14;
+}
+float draw_updates(float x, float y, float width) {
+    auto& canvas = app.canvas;
+    y = draw_update(x, app.draw_title(L"Updates", x, y, width), width);
+    const std::wstring state = app.looking ? L"Checking..." : !app.look_error.empty() ? L"Could not check. " + app.look_error : app.newest ? L"The installed version" : app.looked ? L"The newest version" : L"";
+    const std::wstring check = L"Check for updates", test = L"Include test versions";
+    const float w = app.button_width(check), room = width - w - 56, state_h = canvas.measure_height(state, t::detail, room), top_h = std::max(62.F, state_h + 48);
+    app.panel({x, y, width, top_h + 46});
+    canvas.text(L"Cheeky " + wide(CHEEKY_VERSION), t::strong, {x + 20, y + 11, room, 22}, t::text);
+    canvas.text(state, t::detail, {x + 20, y + 34, room, state_h + 4}, t::muted, Align::leading, true);
+    app.button("look", {x + width - w - 18, y + (top_h - t::control_height) / 2, w, t::control_height}, check, false, look_for_update, true, !app.looking && !app.update);
+    const Rect row{x, y + top_h, width, 46};
+    canvas.line(x + 20, row.y, x + width - 20, row.y, t::line, 1);
+    canvas.text(test, t::detail, {x + 20, row.y, width - 100, row.h}, t::text);
+    app.switch_control("test-versions", x + width - 20, row.y + row.h / 2, app.test_versions, row, [] { set_test_versions(!app.test_versions); });
+    return row.bottom() + 18;
+}
+bool uses_dlss(const Details& details) { return details.dlss.state == GameDlss::found || details.seen_running || app.status.game_dlss == "active"; }
 // The file that the open page needs: DLSS 5, or DLSS-G for frame generation. A
 // card while there is something to do, then one quiet line.
 float draw_file_card(float x, float y, float width) {
@@ -643,7 +788,6 @@ void open_game_folder(const std::filesystem::path& program) {
     const auto real = std::filesystem::canonical(program, error);
     show_in_folder(error ? program : real);
 }
-struct Entry { const char* id; std::wstring label; bool primary, enabled; std::function<void()> click; };
 float draw_help(const Game& game, float x, float y, float width) {
     auto& canvas = app.canvas;
     y = app.draw_title(L"Get help", x, y, width);
@@ -656,18 +800,12 @@ float draw_help(const Game& game, float x, float y, float width) {
         {"report-issue", L"Report an issue...", false, !app.reporting, [] { create_report(true); }},
         {"folder", L"Open settings folder", false, true, [file = settings_file(game.executable)] { show_in_folder(file); }},
         {"game-folder", L"Open game folder", false, !game.path.empty(), [program = game.path] { open_game_folder(program); }}};
-    std::vector<Rect> places;
-    float bx = x + 20, by = y + 28 + text_h;
-    for (const auto& entry : entries) {
-        const float w = app.button_width(entry.label);
-        if (bx > x + 20 && bx + w > x + width - 16) { bx = x + 20; by += t::control_height + 10; }
-        places.push_back({bx, by, w, t::control_height});
-        bx += w + 10;
-    }
-    app.panel({x, y, width, by + t::control_height + 18 - y});
+    const auto places = place_buttons(entries, x + 20, y + 28 + text_h, x + width - 16);
+    const float bottom = places.back().bottom();
+    app.panel({x, y, width, bottom + 18 - y});
     canvas.text(text, t::detail, {x + 20, y + 14, room, text_h + 4}, failed ? t::danger : t::muted, Align::leading, true);
-    for (std::size_t i = 0; i < places.size(); ++i) app.button(entries[i].id, places[i], entries[i].label, entries[i].primary, entries[i].click, true, entries[i].enabled);
-    return by + t::control_height + 36;
+    draw_buttons(entries, places);
+    return bottom + 36;
 }
 
 float draw_diagnostics(const Game& game, float x, float y, float width) {
@@ -683,13 +821,14 @@ float draw_diagnostics(const Game& game, float x, float y, float width) {
     const float right_x = side_by_side ? x + left_w + 24 : x;
     float right = draw_problems(right_x, side_by_side ? y : left + 8, right_w);
     right = draw_help(game, right_x, right, right_w);
-    right = app.draw_restore(right_x, right, right_w);
+    right = draw_updates(right_x, app.draw_restore(right_x, right, right_w), right_w);
     if (!side_by_side) return right - 18;
     return app.draw_details(x, std::max(left, app.draw_details_switch(right_x, right, right_w)), width) - 18;
 }
 float draw_overview(const Game& game, float x, float y, float width) {
     const bool side_by_side = width >= 720;
     const float left = side_by_side ? std::min(330.F, width * .36F) : width;
+    y = draw_update(x, y, width);
     float bottom = draw_game(game, x, y, left);
     if (side_by_side) bottom = app.draw_focus_card(x, bottom + 16, left);
     const float right_x = side_by_side ? x + left + 24 : x, right_w = side_by_side ? width - left - 24 : width;
@@ -700,6 +839,7 @@ float draw_overview(const Game& game, float x, float y, float width) {
     return std::max(bottom, at - 10);
 }
 float draw_welcome(float x, float y, float width) {
+    y = draw_update(x, y, std::min(width, 720.F));
     const Rect card{x, y, std::min(width, 720.F), 250};
     app.badge(card, t::maroon);
     if (card.w >= 660) app.canvas.logo({card.right() - 226, y + 25, 200, 200});
@@ -960,6 +1100,8 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
     case download_message: downloaded(static_cast<NvidiaFileId>(wparam), std::unique_ptr<std::string>(reinterpret_cast<std::string*>(lparam))); return 0;
     case progress_message: app.redraw(); return 0;
     case license_message: app.download_errors[wparam] = wide(*std::unique_ptr<std::string>(reinterpret_cast<std::string*>(lparam))); app.redraw(); return 0;
+    case look_message: receive_look(std::unique_ptr<Looked>(reinterpret_cast<Looked*>(lparam))); return 0;
+    case update_message: receive_download(std::unique_ptr<Updated>(reinterpret_cast<Updated*>(lparam))); return 0;
     case launch_message: launch_result(std::unique_ptr<std::wstring>(reinterpret_cast<std::wstring*>(lparam))); return 0;
     case finding_message: receive_finding(std::unique_ptr<Finding>(reinterpret_cast<Finding*>(lparam))); return 0;
     case check_message: receive_check(std::unique_ptr<Checked>(reinterpret_cast<Checked*>(lparam))); return 0;
@@ -1007,6 +1149,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     app.inspector = std::make_unique<Inspector>(app.window, finding_message);
     app.worker = std::make_unique<Worker>(app.window, worker_message);
     ShowWindow(app.window, show);
+    look_for_update();
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) { TranslateMessage(&message); DispatchMessageW(&message); }
     if (SUCCEEDED(initialized)) CoUninitialize();
