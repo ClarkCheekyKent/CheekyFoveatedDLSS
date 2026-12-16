@@ -37,13 +37,13 @@ struct TypeStyle {
     float tracking = 0;
 };
 inline constexpr TypeStyle
-    brand{22, 28, 400, Family::alfa_slab, false, true, .05F}, hero{29, 33, 400, Family::alfa_slab, false, true, .01F}, hero_small{21, 25, 400, Family::alfa_slab, false, true, .01F},
+    brand{15, 20, 400, Family::alfa_slab, false, true, .04F}, hero{29, 33, 400, Family::alfa_slab, false, true, .01F}, hero_small{21, 25, 400, Family::alfa_slab, false, true, .01F},
     title{28, 36, 400, Family::alfa_slab}, heading{17, 22, 700, Family::jost},
     tab{13, 18, 800, Family::jost, false, true, .08F}, section{13, 18, 800, Family::jost, false, true, .1F},
     launch{15, 20, 800, Family::jost, false, true, .06F}, rail_code{22, 25, 400, Family::alfa_slab}, rail_name{11, 14, 500},
     number{30, 36, 400, Family::alfa_slab, true},
     body{14, 20, 400}, strong{14, 20, 600}, detail{12.5F, 17, 400}, value{13, 18, 600, Family::dm_sans, true}, badge{12, 16, 600};
 
-inline constexpr float radius = 6, control_radius = 5, control_height = 34, rail_width = 134, topbar_height = 66, rail_head = 156,
+inline constexpr float radius = 6, control_radius = 5, control_height = 34, rail_width = 134, topbar_height = 66, rail_head = topbar_height,
     switch_width = 44, switch_height = 24;
 }

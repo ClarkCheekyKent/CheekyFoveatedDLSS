@@ -141,11 +141,12 @@ inline std::filesystem::path layer_directory() {
             return manifest.parent_path();
     }
 }
-inline std::filesystem::path installed_nr() {
-    const auto directory = layer_directory();
+// The file a game loads, in the order load_nr_runtime_module searches: beside
+// the host, beside the game's program, beside the layer. Either may be empty.
+inline std::filesystem::path find_nr(const std::filesystem::path& layer, const std::filesystem::path& program) {
     std::error_code error;
-    for (const auto& file : {directory / nr_file, directory / L"Host" / nr_file})
-        if (!directory.empty() && std::filesystem::is_regular_file(file, error)) return file;
+    for (const auto& directory : {layer.empty() ? layer : layer / L"Host", program.parent_path(), layer})
+        if (!directory.empty() && std::filesystem::is_regular_file(directory / nr_file, error)) return directory / nr_file;
     return {};
 }
 inline bool is_64_bit_dll(const std::filesystem::path& file) {

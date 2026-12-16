@@ -85,7 +85,8 @@ struct App {
     Values values, shown; // As saved, and as Cheeky applies them in this game.
     bool game_dlss{true};  // Offer what needs the game's own DLSS.
     std::string message;
-    bool failed{}, nr_installed{}, loaded{}, installing{};
+    bool failed{}, loaded{}, installing{};
+    std::filesystem::path nr_path; // The DLSS 5 file the selected game loads; empty: none.
     std::uint64_t last_edit{};
     std::deque<std::pair<float, float>> rates; // Game and headset FPS, one a second.
     std::uint64_t last_rate{}, launched{};     // Tick counts.
@@ -251,6 +252,11 @@ void open_folder(const std::filesystem::path& folder) {
     std::filesystem::create_directories(folder, ignored);
     ShellExecuteW(app.window, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
+// Such a copy works, but only in this game.
+bool nr_beside_game() {
+    const auto* game = current_game();
+    return game && !app.nr_path.empty() && app.nr_path.parent_path() == game->path.parent_path();
+}
 // Copying into Program Files needs an administrator, so a second copy of this
 // program does only that (see wWinMain).
 void locate_nr() {
@@ -260,7 +266,7 @@ void locate_nr() {
         MessageBoxW(app.window, L"Install Cheeky OpenXR Support first. The file goes into its folder.", L"Cheeky Companion", MB_ICONINFORMATION);
         return;
     }
-    const auto source = choose_file(L"Locate nvngx_dlssnr.dll", L"DLSS 5 runtime (nvngx_dlssnr.dll)\0nvngx_dlssnr.dll\0DLL files (*.dll)\0*.dll\0", nr_file);
+    const auto source = choose_file(L"Locate nvngx_dlssnr.dll", L"DLSS 5 runtime (nvngx_dlssnr.dll)\0nvngx_dlssnr.dll\0DLL files (*.dll)\0*.dll\0", nr_beside_game() ? app.nr_path.wstring() : nr_file);
     if (source.empty()) return;
     if (!is_64_bit_dll(source)) { MessageBoxW(app.window, L"This is not a 64-bit DLL.", L"Cheeky Companion", MB_ICONWARNING); return; }
     if (!signed_by_nvidia(source) && MessageBoxW(app.window,
@@ -537,14 +543,18 @@ float draw_rows(const std::vector<Row>& rows, std::uint32_t color, float x, floa
     return y;
 }
 float draw_nr_card(float x, float y, float width) {
-    const std::wstring label = app.installing ? L"Installing..." : app.nr_installed ? L"Replace..." : L"Locate nvngx_dlssnr.dll...";
+    const bool found = !app.nr_path.empty(), beside_game = nr_beside_game();
+    const std::wstring label = app.installing ? L"Installing..." : beside_game ? L"Use in all games..." : found ? L"Replace..." : L"Locate nvngx_dlssnr.dll...";
     const float button_w = button_width(label), room = width - button_w - 60;
-    const std::wstring help = app.nr_installed ? L"Every OpenXR game you turn on can use it." : L"Choose your copy of NVIDIA's file. Cheeky copies it to its own folder for every OpenXR game.";
-    const float height = std::max(76.F, app.canvas.measure_height(help, t::detail, room) + 54);
-    panel({x, y, width, height}, app.nr_installed ? t::live_surface : t::warning_surface);
-    app.canvas.text(app.nr_installed ? L"DLSS 5 file installed" : L"DLSS 5 file not installed", t::strong, {x + 20, y + 14, room, 22}, app.nr_installed ? t::live : t::warning);
+    const std::wstring help = beside_game ? L"Next to this game's program, so only this game uses it." : found ? L"In Cheeky's folder, so every OpenXR game you turn on can use it."
+        : L"Choose your copy of NVIDIA's file. Cheeky copies it to its own folder for every OpenXR game.";
+    const float help_h = app.canvas.measure_height(help, t::detail, room);
+    const float height = std::max(76.F, help_h + (found ? app.canvas.measure_height(app.nr_path.wstring(), t::detail, room) + 4 : 0) + 54);
+    panel({x, y, width, height}, found ? t::live_surface : t::warning_surface);
+    app.canvas.text(found ? L"DLSS 5 file found" : L"DLSS 5 file not found", t::strong, {x + 20, y + 14, room, 22}, found ? t::live : t::warning);
+    if (found) app.canvas.text(app.nr_path.wstring(), t::detail, {x + 20, y + 42 + help_h, room, height}, t::muted, Align::leading, true);
     app.canvas.text(help, t::detail, {x + 20, y + 38, room, height}, t::text, Align::leading, true);
-    button("nr-locate", {x + width - button_w - 20, y + (height - t::control_height) / 2, button_w, t::control_height}, label, !app.nr_installed, locate_nr, true);
+    button("nr-locate", {x + width - button_w - 20, y + (height - t::control_height) / 2, button_w, t::control_height}, label, !found, locate_nr, true);
     return y + height + 14;
 }
 
@@ -710,7 +720,7 @@ std::vector<Tile> tiles(Page page) {
             {L"Periphery", is_on(v, "FgFoveated") ? chosen("FgPeripheralMethod", choices::fg_periphery) + scale("FgPeripheralPercent") : std::wstring(L"Same as the center"), L"Periphery"}};
     }
     case Page::dlss5: return {
-        app.nr_installed ? Tile{L"Applied to", chosen("NrProcessingOrder", choices::nr_location), L""}
+        !app.nr_path.empty() ? Tile{L"Applied to", chosen("NrProcessingOrder", choices::nr_location), L""}
             : Tile{L"File needed", L"Choose your copy of nvngx_dlssnr.dll", L"", true, locate_nr},
         {L"Look", chosen("NrStyle", choices::nr_style) + L" style\nIntensity " + percent(value_of(v, "NrIntensity")), L"Look"},
         {L"Speed", L"Working scale " + percent(value_of(v, "NrWorkingScale")) + (is_on(v, "NrFoveated") ? L"\nOnly where you look" : L"\nWhole image"), L"Speed"}};
@@ -793,10 +803,11 @@ void draw_rail(float height) {
     canvas.fill({0, 0, t::rail_width, height}, t::rail);
     canvas.wear({0, 0, t::rail_width, height}, .16F, t::cream);
     canvas.fill({t::rail_width - 1, 0, 1, height}, {t::cream, .35F});
-    constexpr float logo = 92;
-    canvas.logo({(t::rail_width - 1 - logo) / 2, 12, logo, logo});
-    canvas.text(L"Cheeky", t::brand, {0, 106, t::rail_width - 1, 28}, t::cream, Align::center);
-    canvas.text(L"Companion " + wide(CHEEKY_VERSION), t::rail_name, {0, 134, t::rail_width - 1, 14}, t::muted, Align::center);
+    canvas.fill({0, t::rail_head - 4, t::rail_width - 1, 1}, {t::cream, .18F}); // Continues the top bar's lines.
+    canvas.fill({0, t::rail_head - 1, t::rail_width - 1, 1}, {t::cream, .4F});
+    canvas.logo({8, 11, 40, 40});
+    canvas.text(L"Cheeky", t::brand, {54, 13, t::rail_width - 54, 20}, t::cream);
+    canvas.text(L"v" + wide(CHEEKY_VERSION), t::rail_name, {54, 34, t::rail_width - 54, 14}, t::muted);
     const Rect list{0, t::rail_head, t::rail_width, height - t::rail_head - 62};
     constexpr float row = 84;
     app.rail_scroll_max = std::max(0.F, row * app.games.size() - list.h);
@@ -1025,12 +1036,12 @@ void receive_update() {
     Update update;
     if (!app.worker->take(update)) return;
     app.games = std::move(update.games);
-    app.nr_installed = update.nr_installed;
     for (const auto& game : app.games) if (game.pid && game.executable == app.launching) app.launching.clear();
     redraw();
     inspect_games();
     if (app.selected.empty() && !app.games.empty()) { select_game(app.games.front().executable); return; }
     if (update.executable != app.selected) return;
+    app.nr_path = std::move(update.nr_path);
     app.status = std::move(update.status);
     // The game itself knows better than its files.
     if (auto& details = app.details[app.selected]; app.status.game_dlss == "active" && details.no_dlss()) {

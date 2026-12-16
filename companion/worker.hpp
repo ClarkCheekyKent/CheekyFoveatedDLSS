@@ -14,7 +14,8 @@ struct Update {
     Status status;
     Values values;
     std::string message; // Why something failed.
-    bool failed{}, nr_installed{};
+    bool failed{};
+    std::filesystem::path nr_path; // The DLSS 5 file that game loads.
     std::uint64_t edits{}; // Edits included in values.
 };
 
@@ -68,7 +69,8 @@ private:
                 next.games = list_games(kept);
                 kept.clear();
                 for (const auto& game : next.games) kept.push_back(game.executable);
-                next.nr_installed = !installed_nr().empty();
+                const auto selected = std::find_if(next.games.begin(), next.games.end(), [&](const Game& game) { return game.executable == next.executable; });
+                next.nr_path = find_nr(layer_directory(), selected == next.games.end() ? std::filesystem::path{} : selected->path);
                 load(next);
                 if (const auto found = refused.find(next.executable); found != refused.end() && !next.failed) { next.failed = true; next.message = found->second; }
             } catch (const std::exception& error) { next.failed = true; next.message = error.what(); }

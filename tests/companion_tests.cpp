@@ -99,6 +99,17 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
     }
     require(read(installed) == read(library), "A failed copy keeps the installed file");
 
+    // As load_nr_runtime_module: the host's folder, the game's, then the layer's.
+    const auto layer = root / "nr_layer", nr_game = root / "nr_game";
+    fs::create_directories(layer / "Host");
+    fs::create_directories(nr_game);
+    require(find_nr(layer, nr_game / "a.exe").empty() && find_nr({}, {}).empty(), "No DLSS 5 file");
+    for (const auto& directory : {layer, nr_game, layer / "Host"}) {
+        write(directory / nr_file, "");
+        require(find_nr(layer, nr_game / "a.exe") == directory / nr_file, "The DLSS 5 file the game loads is shown");
+    }
+    require(find_nr({}, nr_game / "a.exe") == nr_game / nr_file && find_nr(layer, {}) == layer / "Host" / nr_file, "Either folder can be unknown");
+
     const auto steam_library = root / "steam_library" / "SteamApps", game = steam_library / "common" / "Some Rally" / "Game" / "Binaries";
     fs::create_directories(game);
     write(game / "Rally.exe", "");
