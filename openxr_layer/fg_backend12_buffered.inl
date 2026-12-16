@@ -623,7 +623,10 @@ struct BufferedBackend12 final : FrameBackend {
         worker.shared_center_flow={};worker.shared_peripheral_flow={};
         for(auto& eye:worker.focus.borrowed_optical)for(auto& session:eye)session=nullptr;
         CheekyNrUniversalOptionsV1 options;
-        if(!UniversalNr12::options(options)){universal_was_active=false;return;}
+        const bool requested=UniversalNr12::options(options);
+        // Before this pair's first DLSS 5 work reaches the GPU.
+        owner.runtime_holds_context11.store(requested&&!owner.native_nr_only,std::memory_order_release);
+        if(!requested){universal_was_active=false;return;}
         CheekyNrUniversalStatusV1 status;
         if(owner.native_nr_only){options.share_optical=0;options.center_from_fg=0;}
         const bool previous_nr=previous&&previous->universal_nr;

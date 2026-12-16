@@ -69,12 +69,20 @@ struct Presenter {
     }
     // NGX can bypass the D3D11 API's per-call protection. Serialize complete
     // driver submissions without holding ID3D11Multithread across a runtime
-    // call (the runtime may use its own helper threads).
+    // call (the runtime may use its own helper threads). The exception is
+    // runtime_holds_context11.
     template<class Submit> auto runtime_dispatch(Submit&& submit) {
         std::unique_lock<std::recursive_mutex> lock;
         if(auto* gate=dispatch_mutex11())lock=std::unique_lock(*gate);
+        if(interop11&&runtime_holds_context11.load(std::memory_order_acquire)){
+            D3D11Bridge::ContextGuard held(interop11->protection.Get());return submit();}
         return submit();
     }
+    // Frame generation with DLSS 5 on the D3D11 bridge: the game's rendering
+    // must not interleave with the runtime's own commands on its immediate
+    // context. Zero Caliber 2 on Pimax lost its D3D11 device within seconds
+    // otherwise, with the gate alone too. Neither feature needs this by itself.
+    std::atomic<bool> runtime_holds_context11{};
     // Runtime calls from presenter threads on a D3D11 session, where the
     // runtime may use the game's immediate context: never overlap them with
     // the game thread's captures, releases or NGX evaluation. Same rule as

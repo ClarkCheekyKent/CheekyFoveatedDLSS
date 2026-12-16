@@ -298,10 +298,24 @@ inline void fg_backend11_dispatch_gate(){
     auto backend=std::move(presenter->native11);
     presenter->interop11=std::make_shared<D3D11Bridge>();presenter->interop11->dispatch_mutex=&gate;
     const bool bridged=presenter->dispatch_mutex11()==&gate;
+    // With DLSS 5 and FG on the bridge, the game's D3D11 calls also wait for
+    // the runtime call; otherwise they proceed during it.
+    ComPtr<ID3D11Multithread> protection;context.As(&protection);protection->SetMultithreadProtected(TRUE);
+    presenter->interop11->protection=protection;
+    const auto game_waits=[&]{
+        std::future<void> game;bool waited{};
+        presenter->runtime_dispatch([&]{game=std::async(std::launch::async,[&]{protection->Enter();protection->Leave();});
+            waited=game.wait_for(std::chrono::milliseconds(50))==std::future_status::timeout;return XR_SUCCESS;});
+        game.get();return waited;
+    };
+    const bool open=!game_waits();presenter->runtime_holds_context11=true;
+    const bool held=game_waits();presenter->runtime_holds_context11=false;
+    presenter->interop11->protection.Reset();
     presenter->interop11.reset();presenter->native11=std::move(backend);
     {std::lock_guard lock(state_mutex);sessions.erase(session);}
     auto* inactive_ticket=CheekyQuad_AcquireD3D11V1(context.Get());
     const bool inactive=inactive_ticket==nullptr;CheekyQuad_ReleaseD3D11V1(inactive_ticket);
+    check(open&&held,"DLSS 5 with FG on the D3D11 bridge holds the game's context across runtime calls; otherwise it stays free");
     check(admitted&&excluded&&completed&&bridged&&inactive,
         "Stereo NGX excludes native GPU/runtime and bridge submissions; inactive sessions remain ungated");
 }
