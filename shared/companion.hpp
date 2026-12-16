@@ -53,8 +53,47 @@ inline std::wstring lower(std::wstring text) {
 }
 
 // ---- Switch for the whole OpenXR layer ----
-// Off: the layer only passes calls on, in every OpenXR game. Read when a game
-// starts OpenXR, so a running game keeps what it started with.
+// Windows lists the layers of every OpenXR game here: 0 is on, anything else is
+// off. Pimax Play and layer tools show the same list. Changing it needs an administrator.
+inline const HKEY layers_root = HKEY_LOCAL_MACHINE;
+inline constexpr wchar_t layers_key[] = L"SOFTWARE\\Khronos\\OpenXR\\1\\ApiLayers\\Implicit";
+struct LayerEntry { std::filesystem::path manifest; bool enabled{}; };
+inline bool is_cheeky_layer(const std::filesystem::path& manifest) { return lower(manifest.filename().wstring()) == L"xr_apilayer_cheeky_foveated_dlss.json"; }
+// In the order the OpenXR loader starts them.
+inline std::vector<LayerEntry> listed_layers(HKEY root = layers_root) {
+    std::vector<LayerEntry> layers;
+    Key key;
+    if (RegOpenKeyExW(root, layers_key, 0, KEY_READ | KEY_WOW64_64KEY, &key.value) != ERROR_SUCCESS) return layers;
+    std::vector<wchar_t> name(16384);
+    for (DWORD i = 0;; ++i) {
+        DWORD length = static_cast<DWORD>(name.size()), value{}, bytes = sizeof(value), type{};
+        const auto result = RegEnumValueW(key.value, i, name.data(), &length, nullptr, &type, reinterpret_cast<BYTE*>(&value), &bytes);
+        if (result != ERROR_SUCCESS && result != ERROR_MORE_DATA) return layers;
+        layers.push_back({name.data(), result == ERROR_SUCCESS && type == REG_DWORD && value == 0});
+    }
+}
+enum class LayerState { missing, off, on };
+inline LayerState windows_layer() {
+    auto state = LayerState::missing;
+    for (const auto& layer : listed_layers()) if (is_cheeky_layer(layer.manifest)) state = std::max(state, layer.enabled ? LayerState::on : LayerState::off);
+    return state;
+}
+// Only ever changes entries that setup made.
+inline DWORD set_windows_layer(bool on) {
+    const auto wanted = on ? LayerState::on : LayerState::off, state = windows_layer();
+    if (state == LayerState::missing) return ERROR_FILE_NOT_FOUND;
+    if (state == wanted) return ERROR_SUCCESS;
+    Key key;
+    if (const auto result = RegOpenKeyExW(layers_root, layers_key, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key.value)) return static_cast<DWORD>(result);
+    const DWORD value = on ? 0 : 1;
+    for (const auto& layer : listed_layers())
+        if (is_cheeky_layer(layer.manifest))
+            if (const auto result = RegSetValueExW(key.value, layer.manifest.c_str(), 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value))) return static_cast<DWORD>(result);
+    return ERROR_SUCCESS;
+}
+// The same for this user alone, which needs no administrator: the layer then
+// loads but only passes calls on. Read when a game starts OpenXR, so a running
+// game keeps what it started with.
 inline constexpr wchar_t layer_off_value[] = L"LayerOff";
 inline bool layer_off() {
     DWORD value{}, bytes = sizeof(value);

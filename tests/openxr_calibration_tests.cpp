@@ -1,3 +1,4 @@
+#include "registry_scratch.hpp"
 #include "eye_calibration.hpp"
 #include "eye_calibration_d3d12.hpp"
 #include "settings.hpp"
@@ -172,8 +173,11 @@ struct XRLayer {
         request.structType = XR_LOADER_INTERFACE_STRUCT_API_LAYER_REQUEST;
         request.structVersion = XR_API_LAYER_INFO_STRUCT_VERSION;
         request.structSize = sizeof(request);
-        require(negotiate(&loader, "XR_APILAYER_CHEEKY_foveated_dlss", &request) == XR_SUCCESS,
-                "Layer negotiation failed");
+        {
+            const RegistryScratch user(HKEY_CURRENT_USER); // Whatever the user's own layer switch says.
+            require(negotiate(&loader, "XR_APILAYER_CHEEKY_foveated_dlss", &request) == XR_SUCCESS,
+                    "Layer negotiation failed");
+        }
         get = request.getInstanceProcAddr;
         XrApiLayerNextInfo next_info{};
         next_info.nextGetInstanceProcAddr = next;

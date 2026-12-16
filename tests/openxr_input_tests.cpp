@@ -1,4 +1,5 @@
 #include <Windows.h>
+#include "registry_scratch.hpp"
 #include "../third_party/openxr/include/openxr/openxr.h"
 #include "../third_party/openxr/include/openxr/openxr_loader_negotiation.h"
 #include "cheeky_gaze_abi.h"
@@ -164,7 +165,10 @@ struct Layer {
         XrNegotiateApiLayerRequest request{};
         request.structType = XR_LOADER_INTERFACE_STRUCT_API_LAYER_REQUEST; request.structVersion = XR_API_LAYER_INFO_STRUCT_VERSION;
         request.structSize = sizeof(request);
-        require(negotiate && negotiate(&loader, "XR_APILAYER_CHEEKY_foveated_dlss", &request) == XR_SUCCESS, "Negotiation failed");
+        {
+            const RegistryScratch user(HKEY_CURRENT_USER); // Whatever the user's own layer switch says.
+            require(negotiate && negotiate(&loader, "XR_APILAYER_CHEEKY_foveated_dlss", &request) == XR_SUCCESS, "Negotiation failed");
+        }
         get = request.getInstanceProcAddr;
         XrApiLayerNextInfo next{}; next.nextGetInstanceProcAddr = Runtime::get; next.nextCreateApiLayerInstance = Runtime::create;
         XrApiLayerCreateInfo layer{}; layer.nextInfo = &next;

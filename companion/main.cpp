@@ -28,7 +28,7 @@ namespace t = cheeky::companion::ui::tokens;
 
 constexpr wchar_t window_class[] = L"CheekyCompanion";
 constexpr UINT worker_message = WM_APP + 1, install_message = WM_APP + 2, show_message = WM_APP + 3, launch_message = WM_APP + 4,
-    finding_message = WM_APP + 5, check_message = WM_APP + 6, report_message = WM_APP + 7;
+    finding_message = WM_APP + 5, check_message = WM_APP + 6, report_message = WM_APP + 7, layer_message = WM_APP + 8;
 
 // What a game's files say about it.
 struct Details {
@@ -53,7 +53,9 @@ struct App : View {
     std::vector<Game> games;
     std::wstring selected;
     bool loaded{}, installing{};
-    bool layer_off{}, layer_found{true};
+    bool layer_off{}, layer_busy{}; // By the user's own switch; being changed in Windows.
+    LayerState windows_layer{LayerState::on};
+    bool layer_on() const { return !layer_off && windows_layer == LayerState::on; }
     std::filesystem::path nr_path; // The DLSS 5 file the selected game loads; empty: none.
     std::uint64_t last_edit{};
     std::uint64_t launched{}; // Tick count.
@@ -167,15 +169,49 @@ void toggle_game(const Game& game) {
     app.worker->refresh();
     app.redraw();
 }
+// Runs this program again as an administrator for one fixed task (see wWinMain)
+// and waits for it. Not for the window's thread.
+DWORD run_elevated(const std::wstring& arguments, HWND window) {
+    const auto program = module_file();
+    DWORD result = ERROR_GEN_FAILURE;
+    SHELLEXECUTEINFOW run{sizeof(run)};
+    run.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC; run.hwnd = window; run.lpVerb = L"runas";
+    run.lpFile = program.c_str(); run.lpParameters = arguments.c_str(); run.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&run)) return GetLastError();
+    if (const Handle process(run.hProcess); process) {
+        WaitForSingleObject(process.value, INFINITE);
+        GetExitCodeProcess(process.value, &result);
+    }
+    return result;
+}
+void read_layer() { app.layer_off = layer_off(); app.windows_layer = windows_layer(); }
+// First for this user, which always works, then in Windows, where other tools
+// see it too. If permission is refused there, off still holds in every game.
 void set_layer(bool on) {
-    if (!set_layer_off(!on)) fail("Could not change the OpenXR layer");
-    app.layer_off = layer_off();
+    if (app.layer_busy) return;
+    read_layer();
+    if (app.windows_layer == LayerState::missing) { app.go(Page::diagnostics); return; }
+    if (!set_layer_off(!on)) { fail("Could not change the OpenXR layer"); return; }
+    read_layer();
+    app.layer_busy = true;
+    app.redraw();
+    std::thread([on, window = app.window] {
+        auto result = set_windows_layer(on);
+        if (result == ERROR_ACCESS_DENIED) result = run_elevated(on ? L"--layer on" : L"--layer off", window);
+        PostMessageW(window, layer_message, result, 0);
+    }).detach();
+}
+void layer_result(DWORD result) {
+    app.layer_busy = false;
+    read_layer();
     app.checked_at = 0;
     check_setup();
     app.redraw();
+    if (result != ERROR_SUCCESS && result != ERROR_CANCELLED)
+        MessageBoxW(app.window, (L"Windows could not change the OpenXR layer (error " + std::to_wstring(result) + L").").c_str(), L"Cheeky Companion", MB_ICONWARNING);
 }
 // UEVR starts Cheeky without the layer.
-bool held_off(const Game& game) { return app.layer_off && game.uevr.empty(); }
+bool held_off(const Game& game) { return !app.layer_on() && game.uevr.empty(); }
 std::filesystem::path choose_file(const wchar_t* title, const wchar_t* filter, const std::wstring& name = {}) {
     std::vector<wchar_t> path(32768);
     std::copy(name.begin(), name.end(), path.begin());
@@ -267,18 +303,7 @@ void App::locate_nr() {
         DWORD result = ERROR_GEN_FAILURE;
         try {
             result = install_nr(source, directory);
-            if (result == ERROR_ACCESS_DENIED && shared) {
-                const auto program = module_file();
-                const auto arguments = L"--install-nr \"" + source.wstring() + L"\"";
-                SHELLEXECUTEINFOW run{sizeof(run)};
-                run.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC; run.hwnd = window; run.lpVerb = L"runas";
-                run.lpFile = program.c_str(); run.lpParameters = arguments.c_str(); run.nShow = SW_HIDE;
-                if (!ShellExecuteExW(&run)) result = GetLastError();
-                else if (const Handle process(run.hProcess); process) {
-                    WaitForSingleObject(process.value, INFINITE);
-                    GetExitCodeProcess(process.value, &result);
-                }
-            }
+            if (result == ERROR_ACCESS_DENIED && shared) result = run_elevated(L"--install-nr \"" + source.wstring() + L"\"", window);
         } catch (...) {}
         PostMessageW(window, install_message, result, 0);
     }).detach();
@@ -324,6 +349,7 @@ float draw_hint(const Game& game, float x, float y, float width) {
     const std::wstring text = live ? std::wstring(L"Live. Changes reach the game as you make them.") + (held ? L" The OpenXR layer is off from the next start." : L"")
         : game.pid ? (app.status.detached ? L"The game is running, but Cheeky is off in UEVR's menu." : L"The game is running, but Cheeky in it is not answering yet.")
         : starting(game.executable) ? (uevr ? L"Starting the game. Inject UEVR once it runs, and this page connects by itself." : L"Starting the game. This can take a minute.")
+        : held && app.windows_layer == LayerState::missing ? L"Cheeky's OpenXR layer is not installed. Run CheekyOpenXRSetup.exe again."
         : held ? L"The OpenXR layer is off, so Cheeky does not start in any OpenXR game. Turn it on at the bottom left."
         : game.enabled && uevr ? L"You're set. Press Launch, then inject UEVR as usual. This page connects by itself. Changes save as you make them."
         : game.enabled ? L"You're set. Press Launch, or start the game as usual. Changes save as you make them."
@@ -453,6 +479,7 @@ void repair(const Problem& problem) {
     switch (problem.fix) {
     case Fix::turn_on: if (!game->enabled) toggle_game(*game); break;
     case Fix::layer_on: set_layer(true); return;
+    case Fix::layer_off: set_layer(false); return;
     case Fix::locate_nr: app.locate_nr(); break;
     case Fix::use_uevr:
         remember_uevr(game->executable, problem.files.front());
@@ -493,7 +520,7 @@ float draw_problems(float x, float y, float width) {
     for (std::size_t i = 0; i < all.size(); ++i) {
         const auto& problem = all[i];
         if (problem.harmless && (!i || !all[i - 1].harmless)) y = app.draw_title(L"Good to know", x, y + 8, width);
-        const wchar_t* label = problem.fix == Fix::turn_on || problem.fix == Fix::layer_on ? L"Turn on" : problem.fix == Fix::move_files ? L"Move to backup..." : problem.fix == Fix::use_uevr ? L"Let UEVR do it"
+        const wchar_t* label = problem.fix == Fix::turn_on || problem.fix == Fix::layer_on ? L"Turn on" : problem.fix == Fix::layer_off ? L"Turn off in Windows" : problem.fix == Fix::move_files ? L"Move to backup..." : problem.fix == Fix::use_uevr ? L"Let UEVR do it"
             : problem.fix == Fix::locate_nr ? L"Locate nvngx_dlssnr.dll..." : nullptr;
         const float title_h = canvas.measure_height(problem.title, t::strong, room), text_h = canvas.measure_height(problem.text, t::detail, room),
             height = 12 + title_h + 4 + text_h + (label ? t::control_height + 12 : 0) + 16;
@@ -579,15 +606,17 @@ float draw_welcome(float x, float y, float width) {
 // The whole layer, for all games.
 void draw_layer_switch(const Rect& r) {
     auto& canvas = app.canvas;
-    const bool on = !app.layer_off, missing = on && !app.layer_found;
+    const bool on = app.layer_on(), missing = app.windows_layer == LayerState::missing;
+    const wchar_t* const note = app.layer_busy ? L"Asking Windows..." : missing ? L"See Diagnostics" : on || app.layer_off == (app.windows_layer == LayerState::off) ? L"For new game starts"
+        : app.layer_off ? L"Windows: still on" : L"Off in Windows";
     canvas.fill(r, app.over(r) ? t::surface : t::rail);
     if (!on) canvas.fill(r, t::warning_surface);
     canvas.wear(r, .16F, t::cream);
     canvas.fill({r.x, r.y, r.w, 1}, {t::cream, .55F});
     canvas.fill({r.x, r.y + 3, r.w, 1}, {t::cream, .25F});
     canvas.text(L"OpenXR layer", t::strong, {r.x + 13, r.y + 11, r.w - 20, 20}, t::text);
-    canvas.text(missing ? L"Problem" : on ? L"On" : L"Off", t::strong, {r.x + 13, r.y + 35, 62, 20}, missing || !on ? t::warning : t::live);
-    canvas.text(missing ? L"See Diagnostics" : L"For new game starts", t::rail_name, {r.x + 13, r.y + 60, r.w - 16, 14}, t::muted);
+    canvas.text(missing ? L"Missing" : on ? L"On" : L"Off", t::strong, {r.x + 13, r.y + 35, 62, 20}, !on ? t::warning : t::live);
+    canvas.text(note, t::rail_name, {r.x + 13, r.y + 60, r.w - 16, 14}, t::muted);
     const auto tint = std::exchange(app.tint, t::accent);
     app.switch_control("layer", r.right() - 13, r.y + 45, on, r, [on] { set_layer(!on); }, false);
     app.tint = tint;
@@ -707,8 +736,7 @@ void receive_update() {
     Update update;
     if (!app.worker->take(update)) return;
     app.games = std::move(update.games);
-    app.layer_found = update.layer_found;
-    app.layer_off = layer_off(); // cheeky-ctl can change it too.
+    read_layer(); // Other tools can change it too.
     for (const auto& game : app.games) if (game.pid && game.executable == app.launching) app.launching.clear();
     app.redraw();
     inspect_games();
@@ -785,6 +813,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
     case WM_KEYDOWN: if (app.key_down(wparam, GetKeyState(VK_SHIFT) < 0)) return 0; break;
     case WM_KILLFOCUS: app.popup = {}; app.redraw(); return 0;
     case worker_message: if (app.worker) receive_update(); return 0;
+    case layer_message: layer_result(static_cast<DWORD>(wparam)); return 0;
     case install_message: installed_nr_result(static_cast<DWORD>(wparam)); return 0;
     case launch_message: launch_result(std::unique_ptr<std::wstring>(reinterpret_cast<std::wstring*>(lparam))); return 0;
     case finding_message: receive_finding(std::unique_ptr<Finding>(reinterpret_cast<Finding*>(lparam))); return 0;
@@ -801,12 +830,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     int count{};
     auto** arguments = CommandLineToArgvW(GetCommandLineW(), &count);
     const bool install = arguments && count == 3 && !wcscmp(arguments[1], L"--install-nr");
+    const bool layer = arguments && count == 3 && !wcscmp(arguments[1], L"--layer"), layer_on = layer && !wcscmp(arguments[2], L"on");
     const std::filesystem::path source = install ? arguments[2] : L"";
     if (arguments) LocalFree(arguments);
     // The target is found here, never passed in: the administrator's copy of
     // this program writes one fixed file into the installed layer's folder.
     if (install) {
         try { return static_cast<int>(install_nr(source, layer_directory())); } catch (...) { return ERROR_GEN_FAILURE; }
+    }
+    if (layer) {
+        try { return static_cast<int>(set_windows_layer(layer_on)); } catch (...) { return ERROR_GEN_FAILURE; }
     }
     const Handle single(CreateMutexW(nullptr, TRUE, L"Local\\CheekyCompanion"));
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -832,7 +865,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     DwmSetWindowAttribute(app.window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
     DwmSetWindowAttribute(app.window, DWMWA_CAPTION_COLOR, &caption, sizeof(caption)); // Windows 11; ignored before.
     load_details();
-    app.layer_off = layer_off();
+    read_layer();
     app.inspector = std::make_unique<Inspector>(app.window, finding_message);
     app.worker = std::make_unique<Worker>(app.window, worker_message);
     ShowWindow(app.window, show);

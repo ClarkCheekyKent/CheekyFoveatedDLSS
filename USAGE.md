@@ -113,9 +113,11 @@ with Cheeky's UEVR plugin. They can be changed while the game runs or before it 
   the text files. Look through the ZIP before you share it.
 
 **OpenXR layer**, at the bottom left, turns Cheeky off for all OpenXR games at once and
-keeps each game's own switch as it is. While it is off, the layer loads nothing and only
-passes the game's calls on. A change applies when a game next starts; a running game
-keeps what it started with. Games with Cheeky's UEVR plugin, a game-folder loader or
+keeps each game's own switch as it is. It changes the layer in Windows, so Pimax Play and
+OpenXR layer tools show the same, and Windows asks for permission. If you refuse, off
+still holds in every game, but those tools keep showing the layer as on. A change applies
+when a game next starts; a running game keeps what it started with. Updating Cheeky does
+not turn the layer back on. Games with Cheeky's UEVR plugin, a game-folder loader or
 ReShade still start Cheeky, but without eye tracking and Frame Gen from the layer.
 
 Some games are started by a small launcher, such as the Xbox app's `gamelaunchhelper.exe`

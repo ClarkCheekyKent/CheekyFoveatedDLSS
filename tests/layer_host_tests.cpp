@@ -14,6 +14,7 @@
 #include "../openxr_layer/layer_host.hpp"
 #include "../companion/worker.hpp"
 #include "host_api.hpp"
+#include "registry_scratch.hpp"
 #include <array>
 #include <cstring>
 #include <filesystem>
@@ -86,18 +87,7 @@ void run_layer_off_test(const std::filesystem::path& bin, const std::filesystem:
         std::filesystem::copy_file(bin / "CheekyFoveatedDLSS" / name, root / "Host" / name);
     std::filesystem::copy_file(bin / "CheekyOpenXRLayer.dll", file);
     namespace companion = cheeky::companion;
-    static constexpr wchar_t scratch[] = L"Software\\CheekyFoveatedDLSS\\LayerTest";
-    struct Redirect {
-        HKEY key{};
-        Redirect() {
-            require(RegCreateKeyExW(HKEY_CURRENT_USER, scratch, 0, nullptr, REG_OPTION_VOLATILE, KEY_ALL_ACCESS, nullptr, &key, nullptr) == ERROR_SUCCESS &&
-                RegOverridePredefKey(HKEY_CURRENT_USER, key) == ERROR_SUCCESS, "Redirect the registry");
-        }
-        ~Redirect() { RegOverridePredefKey(HKEY_CURRENT_USER, nullptr); RegCloseKey(key); RegDeleteTreeW(HKEY_CURRENT_USER, scratch); }
-    } redirect;
-    // A volatile key takes only volatile keys below it.
-    companion::Key parent;
-    require(RegCreateKeyExW(HKEY_CURRENT_USER, companion::games_key, 0, nullptr, REG_OPTION_VOLATILE, KEY_WRITE, nullptr, &parent.value, nullptr) == ERROR_SUCCESS, "Scratch keys");
+    const RegistryScratch user(HKEY_CURRENT_USER);
     const auto name = cheeky::layer_host::module_path(nullptr).filename().wstring();
     require(!companion::layer_off() && companion::set_layer_off(false) && !companion::layer_off(), "The layer is on by default");
     require(companion::set_opted_in(name, true) && companion::opted_in(name) && companion::set_layer_off(true) && companion::layer_off(), "Turn the layer off, the game stays on");
@@ -168,7 +158,10 @@ void run_layer_host_test(const std::filesystem::path& bin, const std::filesystem
     XrNegotiateApiLayerRequest request{};
     request.structType = XR_LOADER_INTERFACE_STRUCT_API_LAYER_REQUEST; request.structVersion = XR_API_LAYER_INFO_STRUCT_VERSION;
     request.structSize = sizeof(request);
-    require(negotiate && negotiate(&loader, "XR_APILAYER_CHEEKY_foveated_dlss", &request) == XR_SUCCESS, "Negotiate layer");
+    {   // The layer reads its own switch here, once.
+        const RegistryScratch user(HKEY_CURRENT_USER);
+        require(negotiate && negotiate(&loader, "XR_APILAYER_CHEEKY_foveated_dlss", &request) == XR_SUCCESS, "Negotiate layer");
+    }
     const auto create_instance = [&] {
         XrApiLayerNextInfo next{}; next.nextGetInstanceProcAddr = mock_get; next.nextCreateApiLayerInstance = mock_create;
         XrApiLayerCreateInfo create{}; create.nextInfo = &next;

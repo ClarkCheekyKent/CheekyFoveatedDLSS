@@ -1,6 +1,7 @@
 // The companion app without its window: its setting tables, the status it
 // reads, and the DLSS 5 file copy. The live connection is covered by the
 // layer-dx11 and layer-dx12 modes.
+#include "registry_scratch.hpp"
 #include "../companion/launch.hpp"
 #include "../companion/snapshot.hpp"
 #include "../companion/support.hpp"
@@ -324,8 +325,20 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         {
             auto off = setup; off.layer_off = true;
             const auto found = find_problems(off, fine);
-            require(found.size() == 2 && found[0].fix == Fix::layer_on && !found[0].harmless, "The layer's own switch is a problem the app can fix");
-            require(find_problems(off, {{fine[0].manifest, L"", false, true}}).front().fix == Fix::none, "Not while something else turned it off");
+            require(found.size() == 3 && found[0].fix == Fix::layer_on && !found[0].harmless && found[1].fix == Fix::layer_off && found[1].harmless, "The layer's own switch is a problem the app can fix");
+            require(find_problems(off, {{fine[0].manifest, L"", false, true}}).front().fix == Fix::layer_on, "Also when Windows has it off");
+        }
+        {
+            const RegistryScratch machine(HKEY_LOCAL_MACHINE), user(HKEY_CURRENT_USER);
+            const std::wstring manifest = L"C:\\Cheeky\\XR_APILAYER_CHEEKY_foveated_dlss.json", other = L"C:\\other.json";
+            const auto value = [](const std::wstring& name) { DWORD number = 99, bytes = sizeof(number); RegGetValueW(HKEY_LOCAL_MACHINE, layers_key, name.c_str(), RRF_RT_REG_DWORD, nullptr, &number, &bytes); return number; };
+            require(windows_layer() == LayerState::missing && set_windows_layer(true) == ERROR_FILE_NOT_FOUND && value(manifest) == 99, "A layer that is not installed is not added");
+            const DWORD on = 0;
+            for (const auto& name : {other, manifest}) require(RegSetKeyValueW(HKEY_LOCAL_MACHINE, layers_key, name.c_str(), REG_DWORD, &on, sizeof(on)) == ERROR_SUCCESS, "List the layers");
+            require(windows_layer() == LayerState::on && layer_directory() == L"C:\\Cheeky", "Installed and on");
+            require(set_windows_layer(false) == ERROR_SUCCESS && windows_layer() == LayerState::off && value(manifest) == 1 && value(other) == 0, "Off in Windows, other layers stay");
+            require(layer_directory() == L"C:\\Cheeky" && openxr_layers().size() == 2 && !openxr_layers()[1].enabled, "Its folder is still known");
+            require(set_windows_layer(true) == ERROR_SUCCESS && windows_layer() == LayerState::on && value(manifest) == 0 && value(other) == 0, "And on again");
         }
         write(folder / "version.dll", "xx" + mark);
         write(folder / "CheekyFoveatedDLSS.asi", "");

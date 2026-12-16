@@ -59,8 +59,9 @@ Source: "..\third_party\nvof\LICENSE.txt"; DestDir: "{app}"; DestName: "NVIDIA-O
 Name: "{autoprograms}\Cheeky Companion"; Filename: "{app}\CheekyCompanion.exe"
 
 [Registry]
-; Remove only our manifest value on uninstall, never the shared OpenXR key.
-Root: HKLM64; Subkey: "SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit"; ValueType: dword; ValueName: "{app}\XR_APILAYER_CHEEKY_foveated_dlss.json"; ValueData: "0"; Flags: uninsdeletevalue
+; Remove only our manifest value on uninstall, never the shared OpenXR key. An update keeps
+; the layer off if the user turned it off in Cheeky Companion or an OpenXR layer tool.
+Root: HKLM64; Subkey: "SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit"; ValueType: dword; ValueName: "{app}\XR_APILAYER_CHEEKY_foveated_dlss.json"; ValueData: "0"; Flags: createvalueifdoesntexist uninsdeletevalue
 
 [Messages]
 WelcomeLabel2=This installs shared OpenXR support for Cheeky Foveated DLSS: DLSS frame generation, automatic stereo alignment, eye calibration and eye tracking.%n%nClose your OpenXR games before installing or updating.%n%nInstall the Cheeky standalone loader, ReShade add-on or UEVR plugin separately for each game, or turn a game on in Cheeky Companion, which this adds to the Start menu.

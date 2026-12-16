@@ -150,19 +150,16 @@ inline std::vector<Game> list_games(const std::vector<std::wstring>& kept) {
 
 // ---- nvngx_dlssnr.dll ----
 inline constexpr wchar_t nr_file[] = L"nvngx_dlssnr.dll";
-// The folder of the layer that games load, which is where its host looks.
+// The folder of the layer that games load, which is where its host looks. Also
+// while it is turned off, unless another copy is on.
 inline std::filesystem::path layer_directory() {
-    Key key;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\OpenXR\\1\\ApiLayers\\Implicit", 0, KEY_READ | KEY_WOW64_64KEY, &key.value) != ERROR_SUCCESS) return {};
-    for (DWORD i = 0;; ++i) {
-        wchar_t name[4096]{};
-        DWORD length = 4096, value{}, bytes = sizeof(value), type{};
-        const auto result = RegEnumValueW(key.value, i, name, &length, nullptr, &type, reinterpret_cast<BYTE*>(&value), &bytes);
-        if (result == ERROR_NO_MORE_ITEMS) return {};
-        const std::filesystem::path manifest(name);
-        if (result == ERROR_SUCCESS && type == REG_DWORD && value == 0 && lower(manifest.filename().wstring()) == L"xr_apilayer_cheeky_foveated_dlss.json")
-            return manifest.parent_path();
+    std::filesystem::path found;
+    for (const auto& layer : listed_layers()) {
+        if (!is_cheeky_layer(layer.manifest)) continue;
+        if (layer.enabled) return layer.manifest.parent_path();
+        if (found.empty()) found = layer.manifest.parent_path();
     }
+    return found;
 }
 // The file a game loads, in the order load_nr_runtime_module searches: beside
 // the host, beside the game's program, beside the layer. Any may be empty.

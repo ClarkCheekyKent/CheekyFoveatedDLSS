@@ -70,7 +70,8 @@ Add `-Disable` to turn it off again. Restart the game after either change.
 The setting is the DWORD value `<executable name>` = 1 under
 `HKCU\Software\CheekyFoveatedDLSS\OpenXR\Games`. The same key under `HKLM` enables
 a game for all users; a value in `HKCU` takes priority. The DWORD value `LayerOff` = 1
-under `HKCU\Software\CheekyFoveatedDLSS\OpenXR` turns the layer off in every game.
+under `HKCU\Software\CheekyFoveatedDLSS\OpenXR` turns the layer off in every game of
+that user. `cheeky-ctl layer off` also turns it off in Windows if run as administrator.
 
 #### Cheeky Companion
 

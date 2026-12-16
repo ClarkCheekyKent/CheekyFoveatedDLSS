@@ -41,7 +41,7 @@ int wmain(int argc, wchar_t** argv) {
         SetConsoleOutputCP(CP_UTF8);
         const std::wstring verb = argc > 1 ? argv[1] : L"", target = argc > 2 ? argv[2] : L"";
         if (verb == L"list" && argc == 2) {
-            if (layer_off()) std::puts("layer    off for all games");
+            if (layer_off() || windows_layer() != LayerState::on) std::puts("layer    off for all games");
             const auto running = running_games();
             for (const auto& game : running)
                 std::printf("running  %-32s pid=%lu settings=%s\n", utf8(game.executable.filename().wstring()).c_str(), game.pid, utf8(game.config.wstring()).c_str());
@@ -55,8 +55,11 @@ int wmain(int argc, wchar_t** argv) {
             return finish(ok, ok ? "Takes effect when the game next starts" : "Could not change it; give the executable name, such as Game.exe");
         }
         if (verb == L"layer" && argc == 3 && (target == L"on" || target == L"off")) {
-            const bool ok = set_layer_off(target == L"off");
-            return finish(ok, ok ? "Takes effect when a game next starts" : "Could not change it");
+            const bool on = target == L"on", changed = set_layer_off(!on);
+            const auto windows = set_windows_layer(on);
+            if (windows == ERROR_FILE_NOT_FOUND) return finish(false, "The OpenXR layer is not installed");
+            if (!changed || (on && windows)) return finish(false, "Could not turn it on in Windows; run this as administrator");
+            return finish(true, windows ? "Off when a game next starts. Run this as administrator to show it as off in other tools too" : "Takes effect when a game next starts");
         }
         std::string message;
         if (verb == L"launch" && argc == 3) {

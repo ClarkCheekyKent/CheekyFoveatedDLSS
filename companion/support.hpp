@@ -111,16 +111,8 @@ struct Layer {
 inline std::vector<Layer> openxr_layers() {
     std::vector<Layer> layers;
     for (const auto root : {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER}) {
-        Key key;
-        if (RegOpenKeyExW(root, L"SOFTWARE\\Khronos\\OpenXR\\1\\ApiLayers\\Implicit", 0, KEY_READ | KEY_WOW64_64KEY, &key.value) != ERROR_SUCCESS) continue;
-        std::vector<wchar_t> name(16384);
-        for (DWORD i = 0;; ++i) {
-            DWORD length = static_cast<DWORD>(name.size()), value{}, bytes = sizeof(value), type{};
-            const auto result = RegEnumValueW(key.value, i, name.data(), &length, nullptr, &type, reinterpret_cast<BYTE*>(&value), &bytes);
-            if (result == ERROR_NO_MORE_ITEMS) break;
-            if (result != ERROR_SUCCESS && result != ERROR_MORE_DATA) break;
-            Layer layer{name.data(), {}, result == ERROR_SUCCESS && type == REG_DWORD && value == 0};
-            layer.cheeky = lower(layer.manifest.filename().wstring()) == L"xr_apilayer_cheeky_foveated_dlss.json";
+        for (const auto& entry : listed_layers(root)) {
+            Layer layer{entry.manifest, {}, entry.enabled, is_cheeky_layer(entry.manifest)};
             // The first "name" in the file is the layer's own.
             const auto text = file_tail(layer.manifest, 1U << 20);
             auto at = text.find("\"name\"");
@@ -142,7 +134,7 @@ inline std::filesystem::path uevr_folder(const std::wstring& executable) {
 }
 
 // ---- Problems ----
-enum class Fix { none, turn_on, layer_on, move_files, locate_nr, use_uevr };
+enum class Fix { none, turn_on, layer_on, layer_off, move_files, locate_nr, use_uevr };
 struct Problem {
     std::wstring title, text;
     Fix fix{};
@@ -167,19 +159,22 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
     const auto layer_problems = problems.size();
     if (cheeky == layers.end()) problems.push_back({L"Cheeky's OpenXR layer is not installed", L"No game can load Cheeky without it. Run CheekyOpenXRSetup.exe again."});
     else if (std::none_of(layers.begin(), layers.end(), [](const Layer& layer) { return layer.cheeky && layer.enabled; }))
-        problems.push_back({L"Cheeky's OpenXR layer is turned off", L"Another program or an OpenXR layer tool turned it off. Run CheekyOpenXRSetup.exe again, or turn it on in that tool."});
+        problems.push_back({L"Cheeky's OpenXR layer is turned off", (game.layer_off ? std::wstring(L"The switch at the bottom left is off") : std::wstring(L"Another program or an OpenXR layer tool turned it off")) + L", so Cheeky does not start in any OpenXR game. Turn it on, then start the game again.", Fix::layer_on});
     else if (!std::filesystem::is_regular_file(cheeky->manifest.parent_path() / L"CheekyOpenXRLayer.dll", error))
         problems.push_back({L"Cheeky's OpenXR layer is incomplete", L"Its file is missing. Run CheekyOpenXRSetup.exe again."});
     else if (GetEnvironmentVariableW(L"CHEEKY_OPENXR_LAYER_DISABLE", nullptr, 0))
         problems.push_back({L"Cheeky is turned off in Windows", L"The environment variable CHEEKY_OPENXR_LAYER_DISABLE is set. Remove it and sign in to Windows again."});
     else if (game.layer_off)
         problems.push_back({L"Cheeky's OpenXR layer is turned off", L"The switch at the bottom left is off, so Cheeky does not start in any OpenXR game. Turn it on, then start the game again.", Fix::layer_on});
+    const bool only_here = game.layer_off && problems.size() > layer_problems && problems.back().fix == Fix::layer_on &&
+        std::any_of(layers.begin(), layers.end(), [](const Layer& layer) { return layer.cheeky && layer.enabled; });
     // UEVR starts Cheeky itself. The layer only adds to it, in OpenXR.
     if (uevr && problems.size() > layer_problems) {
         auto& problem = problems.back();
         problem.harmless = true;
         problem.text = L"Cheeky works without it in UEVR. Eye tracking, eye alignment and the performance overlay in OpenXR need it." + std::wstring(problem.fix == Fix::layer_on ? L"" : L" To add it, run CheekyOpenXRSetup.exe.");
     }
+    if (only_here) problems.push_back({L"Windows still lists the layer as on", L"It does nothing in games, but Pimax Play and OpenXR layer tools show it as on. Windows asks for permission to change that.", Fix::layer_off, {}, true});
     const bool missing = !game.path.empty() && !std::filesystem::is_regular_file(game.path, error);
     if (missing) problems.push_back({L"The game's program is gone", L"It was moved or uninstalled: " + game.path.wstring()});
     if (!game.enabled) problems.push_back({L"Cheeky is off for this game", L"Turn it on, then start the game again.", Fix::turn_on});
