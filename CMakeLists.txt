@@ -290,7 +290,7 @@ add_executable(CheekyCtl tools/cheeky-ctl/main.cpp uevr/settings_io.cpp src/sett
 target_compile_features(CheekyCtl PRIVATE cxx_std_20)
 target_compile_definitions(CheekyCtl PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_include_directories(CheekyCtl PRIVATE src shared uevr)
-target_link_libraries(CheekyCtl PRIVATE advapi32 crypt32 ole32 shell32 version wintrust)
+target_link_libraries(CheekyCtl PRIVATE advapi32 ole32 shell32 version)
 set_target_properties(CheekyCtl PROPERTIES OUTPUT_NAME cheeky-ctl CXX_EXTENSIONS OFF
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
@@ -299,7 +299,7 @@ add_executable(CheekyCompanion WIN32 companion/main.cpp companion/ui/canvas.cpp 
 target_compile_features(CheekyCompanion PRIVATE cxx_std_20)
 target_compile_definitions(CheekyCompanion PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_include_directories(CheekyCompanion PRIVATE src shared uevr)
-target_link_libraries(CheekyCompanion PRIVATE advapi32 comdlg32 crypt32 d2d1 dwmapi dwrite gdi32 ole32 shell32 user32 version wintrust)
+target_link_libraries(CheekyCompanion PRIVATE advapi32 bcrypt comdlg32 d2d1 dwmapi dwrite gdi32 ole32 shell32 user32 version winhttp)
 set_target_properties(CheekyCompanion PROPERTIES CXX_EXTENSIONS OFF
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 

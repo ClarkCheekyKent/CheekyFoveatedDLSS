@@ -36,8 +36,8 @@ SetupMutex=CheekyOpenXREyeTrackingSetup
 [Files]
 Source: "{#SourceDir}\CheekyOpenXRLayer.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\XR_APILAYER_CHEEKY_foveated_dlss.json"; DestDir: "{app}"; Flags: ignoreversion
-; Used only by games turned on in Cheeky Companion or cheeky-openxr-game.ps1. Users may add
-; their own nvngx_dlssnr.dll to {app} or {app}\Host; setup never installs or removes it.
+; Used only by games turned on in Cheeky Companion or cheeky-openxr-game.ps1. Cheeky
+; Companion downloads nvngx_dlssnr.dll for each user; setup never installs or removes it.
 Source: "{#SourceDir}\CheekyFoveatedDLSS\CheekyFoveatedDLSSHost.dll"; DestDir: "{app}\Host"; Flags: ignoreversion
 Source: "{#SourceDir}\CheekyFoveatedDLSS\CheekyFoveatedDLSSRuntime.dll"; DestDir: "{app}\Host"; Flags: ignoreversion
 Source: "..\scripts\cheeky-openxr-game.ps1"; DestDir: "{app}"; Flags: ignoreversion

@@ -134,7 +134,7 @@ inline std::filesystem::path uevr_folder(const std::wstring& executable) {
 }
 
 // ---- Problems ----
-enum class Fix { none, turn_on, layer_on, layer_off, move_files, locate_nr, use_uevr };
+enum class Fix { none, turn_on, layer_on, layer_off, move_files, download_nr, use_uevr };
 struct Problem {
     std::wstring title, text;
     Fix fix{};
@@ -195,7 +195,7 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
         } else if (!files.empty())
             problems.push_back({L"Files left from an older Cheeky", L"The CheekyFoveatedDLSS folder beside the game does nothing without its loader. You can leave it or move it to a backup folder.", Fix::move_files, files, true});
     }
-    if (game.nr_on && game.nr_path.empty()) problems.push_back({L"The DLSS 5 file is missing", L"DLSS 5 is on, but it needs nvngx_dlssnr.dll. Choose your copy of the file.", Fix::locate_nr});
+    if (game.nr_on && game.nr_path.empty()) problems.push_back({L"The DLSS 5 file is missing", L"DLSS 5 is on, but it needs a file from NVIDIA. Download it once for all games.", Fix::download_nr});
     std::wstring others;
     int number{};
     bool any{};

@@ -1,8 +1,9 @@
 // The companion app without its window: its setting tables, the status it
-// reads, and the DLSS 5 file copy. The live connection is covered by the
+// reads, and the DLSS 5 file without the download. The live connection is covered by the
 // layer-dx11 and layer-dx12 modes.
 #include "registry_scratch.hpp"
 #include "../companion/launch.hpp"
+#include "../companion/nr_download.hpp"
 #include "../companion/snapshot.hpp"
 #include "../companion/support.hpp"
 #include <cmath>
@@ -212,35 +213,68 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
     }
     for (std::size_t length = 0; length < text.size(); ++length) read_status(std::string_view(text).substr(0, length)); // A cut reply is harmless.
 
-    const auto target = root / "installed";
-    const auto installed = target / nr_file, library = bin / "CheekyOpenXRLayer.dll";
-    require(install_nr(library, target) == ERROR_PATH_NOT_FOUND, "A missing layer folder is reported");
-    fs::create_directories(target);
-    write(root / "text.dll", "not a library");
-    require(install_nr(root / "text.dll", target) == ERROR_BAD_EXE_FORMAT && install_nr(bin / "cheeky-ctl.exe", target) == ERROR_BAD_EXE_FORMAT &&
-        fs::is_empty(target), "Only a 64-bit DLL is installed");
-    require(!signed_by_nvidia(library), "A file without NVIDIA's signature is recognized");
-    require(install_nr(library, target) == ERROR_SUCCESS && read(installed) == read(library), "The DLL is copied under its fixed name");
-    require(install_nr(installed, target) == ERROR_SUCCESS && fs::exists(installed), "Choosing the installed file keeps it");
-    write(installed, "previous");
-    require(install_nr(library, target) == ERROR_SUCCESS && read(installed) == read(library) && read(target / "nvngx_dlssnr.dll.bak") == "previous",
-        "A replaced file is kept as a backup");
-    {
-        const Handle in_use(CreateFileW(installed.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
-        require(in_use && install_nr(library, target) != ERROR_SUCCESS && !fs::exists(target / "nvngx_dlssnr.dll.new"), "A file in use is left alone");
-    }
-    require(read(installed) == read(library), "A failed copy keeps the installed file");
+    {   // Made by liblzma; repeats, literals after a match and far distances.
+        const std::vector<BYTE> packed{0xe0, 0x01, 0x02, 0x00, 0x4c, 0x5d, 0x00, 0x21, 0x9a, 0x08, 0xb8, 0x6b, 0x3e, 0x50, 0xab, 0xad, 0xd8, 0xec, 0xb4, 0xb8, 0x15, 0x87, 0xea, 0x07, 0xa3, 0xc7, 0xec, 0x16, 0x28, 0x21, 0xc3, 0xd1, 0xc4, 0xb8, 0xf8, 0x04, 0x72, 0x01, 0x2d, 0xed, 0x82, 0x28, 0x24, 0x60, 0xc7, 0x94, 0x36, 0xf1, 0x89, 0x9d, 0x80, 0x09, 0x7b, 0x85, 0xb0, 0x3a, 0xa8, 0x0d, 0xf5, 0x33, 0x68, 0xf3, 0x20, 0x1b, 0xdd, 0x1d, 0x82, 0x9a, 0x08, 0x13, 0x76, 0xea, 0xf1, 0x78, 0x8b, 0x4a, 0x02, 0xe0, 0x7f, 0xc7, 0x4b, 0xd3, 0x00, 0x00
+};
+        std::string repeated;
+        for (int i = 0; i < 9; ++i) repeated += "abcabcabcabcabcd";
+        std::string bytes;
+        for (char c = 0; c < 40; ++c) bytes += c;
+        const auto expected = "Cheeky Cheeky Cheeky foveated " + repeated + bytes + "foveated Cheekyfoveated Cheekyfoveated Cheeky";
+        std::vector<BYTE> out(expected.size());
+        Lzma2::unpack(packed, out);
+        require(std::string(out.begin(), out.end()) == expected, "LZMA2 data is unpacked");
+        const auto refused = [&](const std::vector<BYTE>& data, std::size_t size) {
+            std::vector<BYTE> ignored(size);
+            try { Lzma2::unpack(data, ignored); return false; } catch (const std::runtime_error&) { return true; }
+        };
+        for (std::size_t length = 0; length < packed.size(); ++length) require(refused({packed.begin(), packed.begin() + length}, expected.size()), "Cut data is refused");
+        require(refused(packed, expected.size() - 1) && refused(packed, expected.size() + 1) && refused({2, 0, 0, 65, 0}, 1), "So is data of another size");
+        for (std::size_t i = 0; i < packed.size(); ++i) { auto damaged = packed; damaged[i] ^= 0x55; refused(damaged, expected.size()); } // Never writes outside.
+        const std::vector<BYTE> stored{1, 0, 2, 'a', 'b', 'c', 0};
+        PackedFile file{0, 7, 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"};
+        require(unpack(file, stored) == std::vector<BYTE>{'a', 'b', 'c'}, "The expected file is accepted");
+        file.sha256 = nr_package::library.sha256;
+        bool kept = true;
+        try { unpack(file, stored); } catch (const std::runtime_error&) { kept = false; }
+        require(!kept, "Any other file is refused");
 
-    // As load_nr_runtime_module: the host's folder, the game's, then the layer's.
-    const auto layer = root / "nr_layer", nr_game = root / "nr_game";
+        const auto target = root / "shared" / "NGX" / nr_file;
+        const std::vector<BYTE> first{'1'}, second{'2'}, third{'3'};
+        save_shared(target, first);
+        require(read(target) == "1", "The shared folder is made when needed");
+        save_shared(target, second);
+        const auto only = [&] { return std::distance(fs::directory_iterator(target.parent_path()), fs::directory_iterator()) == 1; };
+        require(read(target) == "2" && only(), "An update leaves nothing behind");
+        {
+            const Handle in_use(CreateFileW(target.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+            bool saved = true;
+            try { save_shared(target, third); } catch (const std::runtime_error&) { saved = false; }
+            require(in_use && !saved, "A file that cannot be moved is reported");
+        }
+        require(read(target) == "2" && only(), "And stays as it was");
+        fs::copy_file(bin / "CheekyOpenXRLayer.dll", target, fs::copy_options::overwrite_existing);
+        const auto loaded = LoadLibraryExW(target.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
+        save_shared(target, third);
+        require(loaded && read(target) == "3", "A game that has it loaded does not block an update");
+        FreeLibrary(loaded);
+        save_shared(target, first);
+        require(only(), "Its old file goes the next time");
+        require(version_name({310, 9, 16, 0}) == L"310.9.16" && version_name({1, 2, 3, 4}) == L"1.2.3.4" && FileVersion{310, 8, 0, 0} < nr_package::version &&
+            file_version(root / "gone.dll") == FileVersion{} && file_version(L"C:\\Windows\\System32\\kernel32.dll")[0] >= 6, "File versions are read and compared");
+    }
+
+    // As load_nr_runtime_module: the shared folder, the host's, the layer's, then the game's.
+    const auto layer = root / "nr_layer", nr_game = root / "nr_game", nr_shared = root / "nr_shared";
     fs::create_directories(layer / "Host");
     fs::create_directories(nr_game);
-    require(find_nr(layer, nr_game / "a.exe").empty() && find_nr({}, {}).empty(), "No DLSS 5 file");
-    for (const auto& directory : {layer, nr_game, layer / "Host"}) {
+    fs::create_directories(nr_shared);
+    require(find_nr(nr_shared, layer, nr_game / "a.exe").empty() && find_nr({}, {}, {}).empty(), "No DLSS 5 file");
+    for (const auto& directory : {nr_game, layer, layer / "Host", nr_shared}) {
         write(directory / nr_file, "");
-        require(find_nr(layer, nr_game / "a.exe") == directory / nr_file, "The DLSS 5 file the game loads is shown");
+        require(find_nr(nr_shared, layer, nr_game / "a.exe") == directory / nr_file, "The DLSS 5 file the game loads is shown");
     }
-    require(find_nr({}, nr_game / "a.exe") == nr_game / nr_file && find_nr(layer, {}) == layer / "Host" / nr_file, "Either folder can be unknown");
+    require(find_nr({}, {}, nr_game / "a.exe") == nr_game / nr_file && find_nr({}, layer, {}) == layer / "Host" / nr_file, "Either folder can be unknown");
 
     const auto steam_library = root / "steam_library" / "SteamApps", game = steam_library / "common" / "Some Rally" / "Game" / "Binaries";
     fs::create_directories(game);
@@ -346,7 +380,7 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         auto layers = fine; layers[1].enabled = true;
         problems = find_problems(setup, layers);
         require(problems.size() == 4 && problems[0].fix == Fix::turn_on && problems[1].fix == Fix::move_files && !problems[1].harmless && problems[1].files.size() == 3 &&
-            problems[2].fix == Fix::locate_nr && problems[3].harmless && problems[3].text.find(L"1. Cheeky, 2. other") != std::wstring::npos, "Problems come first, then what is good to know");
+            problems[2].fix == Fix::download_nr && problems[3].harmless && problems[3].text.find(L"1. Cheeky, 2. other") != std::wstring::npos, "Problems come first, then what is good to know");
 
         auto files = problems[1].files, gone = files;
         gone.push_back(folder / "gone.dll");
@@ -382,7 +416,7 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
             ~Restore() {
                 SetEnvironmentVariableW(L"LOCALAPPDATA", before.c_str());
                 for (const auto* name : {L"cheekytestlauncher.exe", L"cheekytest-win64-shipping.exe"}) {
-                    for (const auto* key : {games_key, paths_key, launchers_key}) RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name);
+                    for (const auto* key : {games_key, paths_key, launchers_key, removed_key}) RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name);
                     RegDeleteTreeW(HKEY_CURRENT_USER, dlss_subkey(name).c_str());
                 }
             }
@@ -421,6 +455,12 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         write(settings_file(from), "other");
         require(set_opted_in(from, false) && set_opted_in(to, false) && replace_launcher(starter, real).empty() && !opted_in(to), "A launcher that is off turns nothing on");
         require(read(settings_file(to)).find("Width=0.7") != std::string::npos && read(fs::path(settings_file(from).wstring() + L".bak")) == "other" && !names().contains(from), "The program's own settings stay, the launcher's are kept aside");
+        require(set_opted_in(to, true) && remove_game(to) && !opted_in(to) && !names().contains(to) && fs::exists(settings_file(to)), "A removed game is off and not listed; its settings stay");
+        require(list_games({to}).size() == list_games({}).size(), "Also when it was listed before");
+        require(set_opted_in(to, true) && names().contains(to) && !is_removed(to), "Turned on again, it is back");
+        require(remove_game(to), "Remove it again");
+        set_removed(to, false);
+        require(names().contains(to) && read(settings_file(to)).find("Width=0.7") != std::string::npos, "Added again, with its settings");
         fs::remove(starter);
         require(launcher_of(real).empty() && launch_command(real).target == real.wstring(), "Without its launcher, the program starts directly");
         require(launch_command(folder / "Content" / "Real.exe").target == (folder / "Content" / "gamelaunchhelper.exe").wstring(), "An Xbox game always starts through its helper");
@@ -472,11 +512,13 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
             return std::any_of(problems.begin(), problems.end(), [&](const Problem& found) { return found.title == title && found.harmless == harmless; });
         };
         require(problem(L"Cheeky's UEVR plugin is missing", false) && problem(L"Cheeky's OpenXR layer is not installed", true), "UEVR needs the plugin, not the layer");
+        require(set_uevr_enabled(game_profile, true) && remove_game(name) && !uevr_enabled(game_profile) && listed().executable.empty(), "A UEVR game is removed the same way");
+        require(set_uevr_enabled(game_profile, true) && listed().enabled && set_uevr_enabled(game_profile, false), "And comes back when UEVR's menu turns it on");
         const auto plugin = vr / "UEVR" / "plugins" / "CheekyFoveatedDLSS";
         fs::create_directories(plugin); write(plugin / "CheekyFoveatedDLSSRuntime.dll", "");
         require(uevr_runtime_directory(game_profile) == plugin && !problem(L"Cheeky's UEVR plugin is missing", false), "The plugin can be installed for every game");
         write(plugin / nr_file, "");
-        require(find_nr(layer, nr_game / "a.exe", plugin) == plugin / nr_file, "The plugin looks for the DLSS 5 file beside itself first");
+        require(find_nr({}, layer, nr_game / "a.exe", plugin) == plugin / nr_file && find_nr(nr_shared, layer, nr_game / "a.exe", plugin) == nr_shared / nr_file, "The plugin looks beside itself after the shared folder");
         const auto zip = create_support_zip({name, {}, {}, true, false, false, game_profile}, {}, root / "temp");
         require(zip.file.parent_path() == game_profile / "support" && zip.file.filename().wstring().starts_with(L"Cheeky-UEVR-") && zip.summary.find("(UEVR)") != std::string::npos, "Its support ZIP names UEVR");
         require(read_status(R"({"protocol":1,"attached":false})").detached && !read_status(R"({"protocol":1,"attached":false})").reachable && read_status(R"({"protocol":1,"attached":true})").reachable,
@@ -484,5 +526,5 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         remember_uevr(root / name, {});
         require(uevr_profile(name).empty() && listed().executable.empty(), "Started another way, it is an ordinary game again");
     }
-    std::puts("PASS: companion setting tables, status, DLSS 5 file copy, game launch, problems, support ZIP, UEVR games");
+    std::puts("PASS: companion setting tables, status, DLSS 5 file, game launch, problems, support ZIP, UEVR games");
 }

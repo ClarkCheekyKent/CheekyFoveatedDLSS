@@ -2,6 +2,7 @@
 #include <Windows.h>
 #include <array>
 #include <cwchar>
+#include <iterator>
 
 namespace cheeky::foveated_dlss {
 struct RuntimeLibrarySearch {
@@ -9,13 +10,25 @@ struct RuntimeLibrarySearch {
     DWORD error{ERROR_MOD_NOT_FOUND};
     std::array<wchar_t, 32768> path{};
 };
-// Absolute module directories only; never consult the process working directory.
+// Where Cheeky Companion keeps NVIDIA's DLSS 5 file, one copy for every game of
+// this user. Empty when unknown.
+inline std::array<wchar_t, 32768> shared_runtime_directory() noexcept {
+    constexpr wchar_t folder[] = L"\\CheekyFoveatedDLSS\\NGX";
+    std::array<wchar_t, 32768> path{};
+    const auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", path.data(), static_cast<DWORD>(path.size()));
+    if (!length || length + std::size(folder) > path.size()) path[0] = L'\0';
+    else wcscat_s(path.data(), path.size(), folder);
+    return path;
+}
+// In this order: the shared copy, beside Cheeky, the OpenXR install folder and
+// last the game's own. Absolute module directories only; never consult the process working directory.
 inline RuntimeLibrarySearch load_runtime_library(const wchar_t* filename,
     const wchar_t* primary, const wchar_t* executable,
     void (*report)(const wchar_t*, DWORD) = nullptr,
-    const wchar_t* layer = nullptr, const wchar_t* layer_host = nullptr) noexcept {
+    const wchar_t* layer = nullptr, const wchar_t* layer_host = nullptr,
+    const wchar_t* shared = nullptr) noexcept {
     RuntimeLibrarySearch result;
-    const wchar_t* directories[]{primary, executable, layer, layer_host};
+    const wchar_t* directories[]{shared, primary, layer, layer_host, executable};
     for (unsigned i = 0; i < std::size(directories); ++i) {
         const auto directory = directories[i];
         if (!directory || !*directory) continue;

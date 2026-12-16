@@ -154,7 +154,7 @@ controls in UEVR's own menu stay as they are.
 
 DLSS-NR support is experimental. It is not expected to work correctly in every game, and some of the exposed tuning sliders may have little or no effect depending on the title and the data it supplies.
 
-The required NVIDIA and Streamline runtimes are **not distributed with this project**. You must supply compatible Streamline DLLs yourself, together with a signed `nvngx_dlssnr.dll`. Place `nvngx_dlssnr.dll` beside `CheekyFoveatedDLSS.addon64`; keep the Streamline components in the locations expected by the target game. Runtime versions must be mutually compatible.
+The required NVIDIA and Streamline runtimes are **not distributed with this project**. You must supply compatible Streamline DLLs yourself, together with a signed `nvngx_dlssnr.dll`. Cheeky Companion can download `nvngx_dlssnr.dll` once for all games, on its DLSS 5 tab. Otherwise place it beside `CheekyFoveatedDLSS.addon64`; keep the Streamline components in the locations expected by the target game. Runtime versions must be mutually compatible.
 
 Additional notes:
 
@@ -165,7 +165,7 @@ Additional notes:
 - **Model passes** (1–3, Direct3D 12 and DX12 Transport) runs the model again on its own output inside the same region. Each pass keeps its own temporal history, and the picture is decoded once, so the colour transform and fovea feather are not applied repeatedly. **Pass 2 settings** and **Pass 3 settings** each have a **Same as pass 1** checkbox, on by default. Untick it to give that pass its own style, intensity, local structure and local tone; game-input settings under **Additional settings** always follow pass 1. Each extra pass costs about one more NR evaluation. If a pass cannot start, NR runs the passes that are ready; if one fails during a frame, that frame keeps the game image.
 - **Skin structure** appears when **Automatic mask** is enabled. **Paper white** appears only when NR receives HDR input. These controls do not affect the picture outside those conditions.
 - In Direct3D 11 games, DLSS-NR at the game's DLSS uses **DX12 Transport**, which turns on by itself.
-- If DLSS-NR could not start, for example because its file was missing, turn it off and on to try again. Choosing the file in the Companion app does this too.
+- If DLSS-NR could not start, for example because its file was missing, turn it off and on to try again. Downloading the file in the Companion app does this too.
 - DLSS-NR uses the shared gaze and stereo alignment settings even with SR foveation disabled. Its fovea width, height, roundness, and transition can be adjusted independently or linked to DLSS-SR, with a green alignment border for checking the region.
 - A DLSS-NR failure leaves the composited DLSS-SR result intact.
 - RDR 2 currently does not work well with DLSS-NR.

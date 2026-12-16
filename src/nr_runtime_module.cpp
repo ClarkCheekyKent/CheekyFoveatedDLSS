@@ -161,12 +161,13 @@ NrRuntimeModule load_nr_runtime_module() noexcept {
     const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
     auto* slash = length && length < executable.size() ? std::wcsrchr(executable.data(), L'\\') : nullptr;
     if (slash) *slash = L'\0'; else executable[0] = L'\0';
-    static LayerDirectories shared;
-    shared.refresh();
+    static LayerDirectories installed;
+    installed.refresh();
+    static const auto shared = shared_runtime_directory();
     const auto loaded = load_runtime_library(L"nvngx_dlssnr.dll", cached.directory.data(), executable.data(),
         [](const wchar_t* path, DWORD error) {
             trace_event("DLSS-NR runtime search path=%ls error=%lu", path, static_cast<unsigned long>(error));
-        }, shared.layer.data(), shared.host.data());
+        }, installed.layer.data(), installed.host.data(), shared.data());
     if (data_directory[0]) cached.directory = data_directory;
     cached.module = loaded.module;
     if (cached.module == nullptr) {

@@ -18,6 +18,7 @@ struct Update {
     std::string message; // Why something failed.
     bool failed{};
     std::filesystem::path nr_path; // The DLSS 5 file that game loads.
+    FileVersion nr_version{};
     std::uint64_t edits{}; // Edits included in values.
     std::vector<std::pair<std::wstring, std::wstring>> replaced; // Launchers, and the games that took their place.
 };
@@ -104,7 +105,7 @@ private:
                 kept.clear();
                 for (const auto& game : next.games) kept.push_back(game.executable);
                 const auto selected = std::find_if(next.games.begin(), next.games.end(), [&](const Game& game) { return game.executable == next.executable; });
-                if (selected != next.games.end()) next.nr_path = find_nr(layer_directory(), selected->path, uevr_runtime_directory(selected->uevr));
+                if (selected != next.games.end() && !(next.nr_path = find_nr(shared_nr_directory(), layer_directory(), selected->path, uevr_runtime_directory(selected->uevr))).empty()) next.nr_version = file_version(next.nr_path);
                 load(next, watching_);
                 if (const auto found = refused.find(next.executable); found != refused.end() && !next.failed) { next.failed = true; next.message = found->second; }
             } catch (const std::exception& error) { next.failed = true; next.message = error.what(); }

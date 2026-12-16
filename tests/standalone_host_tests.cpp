@@ -359,6 +359,7 @@ int main(int argc,char** argv) {
         const unsigned host=argc>2 && std::string(argv[2])=="optiscaler" ? 2U : 1U;
         wchar_t executable[32768]{}; GetModuleFileNameW(nullptr,executable,32768);
         const auto bin=std::filesystem::path(executable).parent_path();
+        SetEnvironmentVariableW(L"LOCALAPPDATA",(bin/"test-local-app-data").c_str()); // Not the DLSS 5 file that the user downloaded.
         const auto root=bin/"standalone-host-tests"/(mode+"-"+std::to_string(host)+"-"+std::to_string(GetCurrentProcessId()));
         std::filesystem::remove_all(root); // Windows uses process numbers again.
         std::filesystem::create_directories(root);

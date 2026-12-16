@@ -27,8 +27,8 @@ scratch registry key, so the real switch is never touched.
 
 `CheekyStandaloneHostTests.exe companion` checks the desktop app without its
 window: every offered value is one the game stores unchanged, status parsing, and
-the `nvngx_dlssnr.dll` copy into a test folder. The two `layer-` modes cover the
-app's live connection. The window, the file picker and the administrator prompt
+unpacking and saving the DLSS 5 file without the download. The two `layer-` modes cover the
+app's live connection. The window, the download and the administrator prompt
 need a manual check.
 
 # Shader FG without a D3D12 bridge

@@ -1248,7 +1248,7 @@ uevr.lua.add_script_panel("Cheeky Foveated DLSS", function()
                 for number = 2, draft.NrPasses or 1 do nr_extra_pass(number) end
             end
             if imgui.button("Reset NR history / retry") then send("reset_nr") end
-            text("nvngx_dlssnr.dll: beside the runtime DLL, or beside the running game executable.")
+            text("nvngx_dlssnr.dll: download it in Cheeky Companion, or put it beside the runtime DLL or the game executable.")
             text("After adding the DLL, use Reset NR history / retry. The log lists paths and loader errors.")
         end
         reset_group("Reset DLSS-NR defaults", "nr")

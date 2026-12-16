@@ -5,6 +5,7 @@
 #include "ui/canvas.hpp"
 #include "ui/view.hpp"
 #include "inspect.hpp"
+#include "nr_download.hpp"
 #include "worker.hpp"
 #include "launch.hpp"
 #include "support.hpp"
@@ -27,8 +28,9 @@ using namespace cheeky::companion::ui;
 namespace t = cheeky::companion::ui::tokens;
 
 constexpr wchar_t window_class[] = L"CheekyCompanion";
-constexpr UINT worker_message = WM_APP + 1, install_message = WM_APP + 2, show_message = WM_APP + 3, launch_message = WM_APP + 4,
-    finding_message = WM_APP + 5, check_message = WM_APP + 6, report_message = WM_APP + 7, layer_message = WM_APP + 8;
+constexpr UINT worker_message = WM_APP + 1, download_message = WM_APP + 2, show_message = WM_APP + 3, launch_message = WM_APP + 4,
+    finding_message = WM_APP + 5, check_message = WM_APP + 6, report_message = WM_APP + 7, layer_message = WM_APP + 8,
+    progress_message = WM_APP + 9, license_message = WM_APP + 10;
 
 // What a game's files say about it.
 struct Details {
@@ -42,6 +44,7 @@ struct Details {
 
 // What was wrong with a game's setup, and what it was then.
 struct Checked { SetupCheck setup; std::vector<Problem> problems; };
+struct Download { std::atomic<std::uint32_t> done; std::atomic<bool> cancel; };
 struct Report { bool issue{}, uevr{}; SupportZip zip; std::string error; };
 
 struct App : View {
@@ -52,11 +55,14 @@ struct App : View {
     std::map<std::wstring, Details> details; // By executable name.
     std::vector<Game> games;
     std::wstring selected;
-    bool loaded{}, installing{};
+    bool loaded{};
+    std::shared_ptr<Download> download; // While the DLSS 5 file is on its way.
+    std::wstring download_error;
     bool layer_off{}, layer_busy{}; // By the user's own switch; being changed in Windows.
     LayerState windows_layer{LayerState::on};
     bool layer_on() const { return !layer_off && windows_layer == LayerState::on; }
     std::filesystem::path nr_path; // The DLSS 5 file the selected game loads; empty: none.
+    FileVersion nr_version{};
     std::uint64_t last_edit{};
     std::uint64_t launched{}; // Tick count.
     std::wstring launching;   // A game being started.
@@ -72,7 +78,6 @@ struct App : View {
     void send(const std::string& command, const std::string& payload = {}) override;
     void go(Page, const wchar_t* heading = L"") override;
     bool nr_found() const override { return !nr_path.empty(); }
-    void locate_nr() override;
     void set_details(bool on) override;
 } app;
 
@@ -230,6 +235,7 @@ void include_game(const std::filesystem::path& chosen) {
     if (const auto folder = uevr_folder(name); !opted_in(name) && uevr_enabled(folder) && !uevr_runtime_directory(folder).empty()) remember_uevr(name, folder);
     const auto profile = uevr_profile(name);
     if (!(profile.empty() ? set_opted_in(name, true) : set_uevr_enabled(profile, true))) { fail("Could not add this program"); return; }
+    set_removed(name, false);
     remember_path(path);
     const auto listed = std::find_if(app.games.begin(), app.games.end(), [&](const Game& game) { return game.executable == name; });
     if (listed == app.games.end()) app.games.push_back({name, display_name(name), true, 0, path, profile});
@@ -237,6 +243,22 @@ void include_game(const std::filesystem::path& chosen) {
     select_game(name);
     inspect_games();
     app.worker->refresh();
+}
+// Off and out of the list. Everything the user set stays for the next time.
+void ask_to_remove(const std::wstring& executable) {
+    const auto listed = std::find_if(app.games.begin(), app.games.end(), [&](const Game& game) { return game.executable == executable; });
+    if (listed == app.games.end()) return;
+    const auto text = L"Remove " + listed->name + L" from the list?\n\nCheeky turns off for this game. Its settings are kept, so adding it again brings them back." +
+        (listed->pid ? L"\n\nThe game is running, and keeps Cheeky until you close it." : L"");
+    if (MessageBoxW(app.window, text.c_str(), L"Cheeky Companion", MB_ICONQUESTION | MB_YESNO) != IDYES) return;
+    if (!remove_game(executable)) { fail("Could not remove this game"); return; }
+    // The question let updates in, so look again.
+    std::size_t at = 0;
+    while (at < app.games.size() && app.games[at].executable != executable) ++at;
+    if (at < app.games.size()) app.games.erase(app.games.begin() + at);
+    if (app.selected == executable) select_game(app.games.empty() ? std::wstring{} : app.games[std::min(at, app.games.size() - 1)].executable);
+    app.worker->refresh();
+    app.redraw();
 }
 void add_game() {
     const auto path = choose_file(L"Choose the game's program", L"Programs (*.exe)\0*.exe\0");
@@ -275,70 +297,85 @@ void open_folder(const std::filesystem::path& folder) {
     std::filesystem::create_directories(folder, ignored);
     ShellExecuteW(app.window, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
-// Such a copy works, but only in this game.
-bool nr_beside_game() {
-    const auto* game = current_game();
-    return game && !app.nr_path.empty() && app.nr_path.parent_path() == game->path.parent_path();
-}
-// Copying into Program Files needs an administrator, so a second copy of this
-// program does only that (see wWinMain).
-void App::locate_nr() {
-    if (app.installing) return;
-    const auto* game = current_game();
-    const auto plugin = uevr_runtime_directory(game ? game->uevr : std::filesystem::path{});
-    const auto directory = plugin.empty() ? layer_directory() : plugin;
-    if (directory.empty()) {
-        MessageBoxW(app.window, L"Install Cheeky OpenXR Support first. The file goes into its folder.", L"Cheeky Companion", MB_ICONINFORMATION);
-        return;
-    }
-    const auto source = choose_file(L"Locate nvngx_dlssnr.dll", L"DLSS 5 runtime (nvngx_dlssnr.dll)\0nvngx_dlssnr.dll\0DLL files (*.dll)\0*.dll\0", nr_beside_game() ? app.nr_path.wstring() : nr_file);
-    if (source.empty()) return;
-    if (!is_64_bit_dll(source)) { MessageBoxW(app.window, L"This is not a 64-bit DLL.", L"Cheeky Companion", MB_ICONWARNING); return; }
-    if (!signed_by_nvidia(source) && MessageBoxW(app.window,
-            L"This file has no valid NVIDIA signature. Every game you enable could load it.\n\nInstall it only if you know where it came from. Install it anyway?",
-            L"Cheeky Companion", MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
-    app.installing = true;
+// ---- The DLSS 5 file ----
+void download_dlss5() {
+    if (app.download) return;
+    app.download = std::make_shared<Download>();
+    app.download_error.clear();
     app.redraw();
-    std::thread([source, directory, shared = plugin.empty(), window = app.window] {
-        DWORD result = ERROR_GEN_FAILURE;
+    std::thread([download = app.download, window = app.window] {
+        std::string error;
         try {
-            result = install_nr(source, directory);
-            if (result == ERROR_ACCESS_DENIED && shared) result = run_elevated(L"--install-nr \"" + source.wstring() + L"\"", window);
-        } catch (...) {}
-        PostMessageW(window, install_message, result, 0);
+            download_nr(download->cancel, [&, shown = 0U](std::uint32_t done) mutable {
+                download->done = done;
+                if (const auto percent = static_cast<unsigned>(std::uint64_t{done} * 100 / nr_package::library.packed); percent != shown) { shown = percent; PostMessageW(window, progress_message, 0, 0); }
+            });
+        } catch (const DownloadCancelled&) { error = "cancelled"; }
+        catch (const std::exception& problem) { error = problem.what(); }
+        auto result = std::make_unique<std::string>(std::move(error));
+        if (PostMessageW(window, download_message, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
     }).detach();
 }
-void installed_nr_result(DWORD result) {
-    app.installing = false;
+void downloaded(std::unique_ptr<std::string> error) {
+    const bool cancelled = app.download && app.download->cancel;
+    app.download.reset();
+    if (!error->empty() && !cancelled) app.download_error = wide(*error);
     // A game that looked for the file earlier looks again.
-    if (result == ERROR_SUCCESS) for (const auto& game : app.games) if (game.pid) app.worker->command(game.executable, "retry_nr");
+    if (error->empty()) for (const auto& game : app.games) if (game.pid) app.worker->command(game.executable, "retry_nr");
     app.worker->refresh();
     app.redraw();
-    if (result == ERROR_SUCCESS || result == ERROR_CANCELLED) return;
-    const bool in_use = result == ERROR_SHARING_VIOLATION || result == ERROR_ACCESS_DENIED || result == ERROR_USER_MAPPED_FILE ||
-        result == ERROR_UNABLE_TO_REMOVE_REPLACED;
-    const auto text = in_use ? std::wstring(L"The file is in use. Close your VR games and try again.")
-        : L"Could not copy the file (error " + std::to_wstring(result) + L").";
-    MessageBoxW(app.window, text.c_str(), L"Cheeky Companion", MB_ICONWARNING);
 }
-
+void show_nr_license() {
+    std::thread([window = app.window] {
+        auto error = std::make_unique<std::string>();
+        try { ShellExecuteW(window, L"open", get_nr_license().c_str(), nullptr, nullptr, SW_SHOWNORMAL); return; }
+        catch (const std::exception& problem) { *error = problem.what(); }
+        if (PostMessageW(window, license_message, 0, reinterpret_cast<LPARAM>(error.get()))) error.release();
+    }).detach();
+}
 
 
 // ---- Pages ----
 float draw_nr_card(float x, float y, float width) {
     const auto* game = current_game();
-    const bool found = !app.nr_path.empty(), beside_game = nr_beside_game(), uevr = game && !game->uevr.empty();
-    const std::wstring label = app.installing ? L"Installing..." : beside_game ? L"Use in all games..." : found ? L"Replace..." : L"Locate nvngx_dlssnr.dll...";
-    const float button_w = app.button_width(label), room = width - button_w - 60;
-    const std::wstring help = beside_game ? L"Next to this game's program, so only this game uses it." : found && uevr ? L"In the folder of Cheeky's UEVR plugin." : found ? L"In Cheeky's folder, so every OpenXR game you turn on can use it."
-        : uevr ? L"Choose your copy of NVIDIA's file. Cheeky copies it to the folder of its UEVR plugin." : L"Choose your copy of NVIDIA's file. Cheeky copies it to its own folder for every OpenXR game.";
-    const float help_h = app.canvas.measure_height(help, t::detail, room);
-    const float height = std::max(76.F, help_h + (found ? app.canvas.measure_height(app.nr_path.wstring(), t::detail, room) + 4 : 0) + 54);
-    app.panel({x, y, width, height}, found ? t::live_surface : t::warning_surface);
-    app.canvas.text(found ? L"DLSS 5 file found" : L"DLSS 5 file not found", t::strong, {x + 20, y + 14, room, 22}, found ? t::live : t::warning);
-    if (found) app.canvas.text(app.nr_path.wstring(), t::detail, {x + 20, y + 42 + help_h, room, height}, t::muted, Align::leading, true);
-    app.canvas.text(help, t::detail, {x + 20, y + 38, room, height}, t::text, Align::leading, true);
-    app.button("nr-locate", {x + width - button_w - 20, y + (height - t::control_height) / 2, button_w, t::control_height}, label, !found, [] { app.locate_nr(); }, true);
+    const bool found = !app.nr_path.empty(), shared = found && app.nr_path.parent_path() == shared_nr_directory(), busy = app.download != nullptr;
+    const bool old = found && app.nr_version < nr_package::version, offer = !shared || old;
+    const auto newest = version_name(nr_package::version);
+    const auto megabytes = [](std::uint32_t bytes) { return std::to_wstring((bytes + 500000) / 1000000); };
+    const auto size = megabytes(nr_package::library.packed) + L" MB";
+    const std::wstring title = busy ? L"Downloading DLSS 5" : !found ? L"DLSS 5 needs a file from NVIDIA" : shared && old ? L"A newer DLSS 5 file is available" : L"DLSS 5 file ready";
+    const std::wstring where = shared ? L"for all your games" : game && app.nr_path.parent_path() == game->path.parent_path() ? L"from this game's folder" : L"from Cheeky's folder";
+    const bool unpacking = busy && app.download->done >= nr_package::library.packed;
+    const std::wstring help = unpacking ? L"Unpacking and checking it..." : busy ? megabytes(app.download->done) + L" of " + size
+        : !found ? L"Download it once and all your games can use it. Version " + newest + L", " + size + L". By downloading it you accept NVIDIA's license."
+        : L"Version " + version_name(app.nr_version) + L", " + where + (!offer ? L"." : shared ? L". The newest is " + newest + L"."
+            : L". You can download " + (old ? L"the newer " + newest : std::wstring(L"one copy")) + L" for all games instead, and this game then uses that.");
+    struct Choice { const char* id; std::wstring label; bool primary; void (*click)(); };
+    std::vector<Choice> choices;
+    if (busy) { if (!unpacking) choices.push_back({"nr-cancel", L"Cancel", false, [] { if (app.download) app.download->cancel = true; }}); }
+    else if (offer) choices = {{"nr-download", (shared ? L"Update (" : L"Download (") + size + L")", !found || old, download_dlss5}, {"nr-license", L"NVIDIA's license", false, show_nr_license}};
+    const bool failed = !busy && !app.download_error.empty();
+    const float room = width - 40, help_h = app.canvas.measure_height(help, t::detail, room), error_h = failed ? app.canvas.measure_height(app.download_error, t::detail, room) + 6 : 0;
+    const float height = 44 + help_h + error_h + (busy ? 20 : 0) + (choices.empty() ? 0 : t::control_height + 12) + 14;
+    const bool good = found && !old && !busy;
+    app.panel({x, y, width, height}, good ? t::live_surface : found || busy ? t::surface : t::warning_surface);
+    app.canvas.text(title, t::strong, {x + 20, y + 14, room, 22}, good ? t::live : busy ? t::text : t::warning);
+    float at = y + 40;
+    app.canvas.text(help, t::detail, {x + 20, at, room, help_h + 4}, t::text, Align::leading, true);
+    at += help_h + 6;
+    if (failed) { app.canvas.text(app.download_error, t::detail, {x + 20, at, room, error_h}, t::danger, Align::leading, true); at += error_h; }
+    if (busy) {
+        const Rect bar{x + 20, at + 4, room, 6};
+        app.canvas.fill(bar, t::switch_off, 3);
+        app.canvas.fill({bar.x, bar.y, std::max(6.F, bar.w * app.download->done / nr_package::library.packed), bar.h}, t::accent, 3);
+        at += 20;
+    }
+    float bx = x + 20;
+    for (const auto& choice : choices) {
+        const float w = app.button_width(choice.label);
+        app.button(choice.id, {bx, at + 8, w, t::control_height}, choice.label, choice.primary, choice.click, true);
+        bx += w + 10;
+    }
     return y + height + 14;
 }
 
@@ -480,7 +517,7 @@ void repair(const Problem& problem) {
     case Fix::turn_on: if (!game->enabled) toggle_game(*game); break;
     case Fix::layer_on: set_layer(true); return;
     case Fix::layer_off: set_layer(false); return;
-    case Fix::locate_nr: app.locate_nr(); break;
+    case Fix::download_nr: app.go(Page::dlss5); download_dlss5(); return;
     case Fix::use_uevr:
         remember_uevr(game->executable, problem.files.front());
         if (!set_opted_in(game->executable, false)) fail("Could not change this game");
@@ -521,7 +558,7 @@ float draw_problems(float x, float y, float width) {
         const auto& problem = all[i];
         if (problem.harmless && (!i || !all[i - 1].harmless)) y = app.draw_title(L"Good to know", x, y + 8, width);
         const wchar_t* label = problem.fix == Fix::turn_on || problem.fix == Fix::layer_on ? L"Turn on" : problem.fix == Fix::layer_off ? L"Turn off in Windows" : problem.fix == Fix::move_files ? L"Move to backup..." : problem.fix == Fix::use_uevr ? L"Let UEVR do it"
-            : problem.fix == Fix::locate_nr ? L"Locate nvngx_dlssnr.dll..." : nullptr;
+            : problem.fix == Fix::download_nr ? L"Download" : nullptr;
         const float title_h = canvas.measure_height(problem.title, t::strong, room), text_h = canvas.measure_height(problem.text, t::detail, room),
             height = 12 + title_h + 4 + text_h + (label ? t::control_height + 12 : 0) + 16;
         app.panel({x, y, width, height}, problem.harmless ? t::surface : t::warning_surface);
@@ -661,15 +698,42 @@ void draw_rail(float height) {
         if (icon) app.draw_icon(icon, {16, r.y + 9, 36, 36}, active ? 1 : .5F);
         else canvas.text(short_code(game.name), t::rail_code, {16, r.y + 14, r.w - 20, 28}, active ? t::text : t::muted);
         canvas.text(game.name, t::rail_name, {16, r.y + 48, r.w - 26, 28}, chosen ? t::cream : t::muted, Align::leading, true);
-        if (game.pid) canvas.circle(r.w - 17, r.y + 20, 4.5F, chosen ? t::text : t::live);
+        const Rect cross{r.w - 32, r.y + 5, 26, 26};
+        const bool hovered = app.over(r) && list.contains(app.mouse_x, app.mouse_y), removable = hovered || (chosen && !game.pid);
+        if (removable) {
+            const bool aimed = hovered && cross.contains(app.mouse_x, app.mouse_y);
+            if (aimed) canvas.fill(cross, t::raised_hover, 4);
+            const float cx = cross.x + 13, cy = cross.y + 13;
+            for (const float side : {-1.F, 1.F}) canvas.line(cx - 4, cy - 4 * side, cx + 4, cy + 4 * side, aimed || chosen ? t::cream : t::muted, 1.6F);
+        } else if (game.pid) canvas.circle(r.w - 17, r.y + 20, 4.5F, chosen ? t::text : t::live);
         Rect visible = r;
         visible.y = std::max(r.y, list.y);
         visible.h = std::min(r.bottom(), list.bottom()) - visible.y;
         app.add_hit({visible, "game-" + std::to_string(i), [name = game.executable] { select_game(name); }}, 0);
+        if (removable && cross.y >= list.y && cross.bottom() <= list.bottom()) app.add_hit({cross, "", [name = game.executable] { ask_to_remove(name); }}, 0);
     }
     canvas.pop_clip();
     app.button("add", {12, height - layer_h - 48, t::rail_width - 24, t::control_height + 4}, L"+  Add game", false, add_game);
     draw_layer_switch({0, height - layer_h, t::rail_width - 1, layer_h});
+}
+// The game under the pointer, or the one the keyboard is on.
+std::wstring listed_game(const Hit* hit) {
+    if (!hit || !hit->id.starts_with("game-")) return {};
+    const auto at = static_cast<std::size_t>(std::stoul(hit->id.substr(5)));
+    return at < app.games.size() ? app.games[at].executable : std::wstring{};
+}
+void game_menu() {
+    const Hit* under{};
+    for (const auto& hit : app.hits) if (hit.id.starts_with("game-") && hit.area.contains(app.mouse_x, app.mouse_y)) under = &hit;
+    const auto name = listed_game(under);
+    if (name.empty()) return;
+    const auto menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, 1, L"Remove from the list...");
+    POINT at{};
+    GetCursorPos(&at);
+    const bool chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, app.window, nullptr) == 1;
+    DestroyMenu(menu);
+    if (chosen) ask_to_remove(name);
 }
 void draw_topbar(float width) {
     auto& canvas = app.canvas;
@@ -744,6 +808,7 @@ void receive_update() {
     if (app.selected.empty() && !app.games.empty()) { select_game(app.games.front().executable); return; }
     if (update.executable != app.selected) return;
     app.nr_path = std::move(update.nr_path);
+    app.nr_version = update.nr_version;
     app.status = std::move(update.status);
     // The game itself knows better than its files.
     if (auto& details = app.details[app.selected]; app.status.game_dlss == "active" && details.no_dlss()) {
@@ -810,11 +875,16 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
         if (LOWORD(lparam) != HTCLIENT) break;
         SetCursor(LoadCursorW(nullptr, app.popup.row || app.hit_at(app.mouse_x, app.mouse_y) ? IDC_HAND : IDC_ARROW));
         return TRUE;
-    case WM_KEYDOWN: if (app.key_down(wparam, GetKeyState(VK_SHIFT) < 0)) return 0; break;
+    case WM_RBUTTONUP: position(); app.popup = {}; game_menu(); app.redraw(); return 0;
+    case WM_KEYDOWN:
+        if (wparam == VK_DELETE) if (const auto name = listed_game(app.focused_hit()); !name.empty()) { ask_to_remove(name); return 0; }
+        if (app.key_down(wparam, GetKeyState(VK_SHIFT) < 0)) return 0; break;
     case WM_KILLFOCUS: app.popup = {}; app.redraw(); return 0;
     case worker_message: if (app.worker) receive_update(); return 0;
     case layer_message: layer_result(static_cast<DWORD>(wparam)); return 0;
-    case install_message: installed_nr_result(static_cast<DWORD>(wparam)); return 0;
+    case download_message: downloaded(std::unique_ptr<std::string>(reinterpret_cast<std::string*>(lparam))); return 0;
+    case progress_message: app.redraw(); return 0;
+    case license_message: app.download_error = wide(*std::unique_ptr<std::string>(reinterpret_cast<std::string*>(lparam))); app.redraw(); return 0;
     case launch_message: launch_result(std::unique_ptr<std::wstring>(reinterpret_cast<std::wstring*>(lparam))); return 0;
     case finding_message: receive_finding(std::unique_ptr<Finding>(reinterpret_cast<Finding*>(lparam))); return 0;
     case check_message: receive_check(std::unique_ptr<Checked>(reinterpret_cast<Checked*>(lparam))); return 0;
@@ -829,16 +899,9 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     int count{};
     auto** arguments = CommandLineToArgvW(GetCommandLineW(), &count);
-    const bool install = arguments && count == 3 && !wcscmp(arguments[1], L"--install-nr");
     const bool layer = arguments && count == 3 && !wcscmp(arguments[1], L"--layer"), layer_on = layer && !wcscmp(arguments[2], L"on");
-    const std::filesystem::path source = install ? arguments[2] : L"";
     if (arguments) LocalFree(arguments);
-    // The target is found here, never passed in: the administrator's copy of
-    // this program writes one fixed file into the installed layer's folder.
-    if (install) {
-        try { return static_cast<int>(install_nr(source, layer_directory())); } catch (...) { return ERROR_GEN_FAILURE; }
-    }
-    if (layer) {
+    if (layer) { // The administrator's copy of this program changes only this.
         try { return static_cast<int>(set_windows_layer(layer_on)); } catch (...) { return ERROR_GEN_FAILURE; }
     }
     const Handle single(CreateMutexW(nullptr, TRUE, L"Local\\CheekyCompanion"));

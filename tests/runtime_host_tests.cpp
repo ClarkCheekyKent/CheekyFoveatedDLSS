@@ -597,6 +597,8 @@ void verify_transport(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn ge
 
 int main(int argc, char** argv) {
     try {
+        wchar_t own_path[MAX_PATH]{}; GetModuleFileNameW(nullptr, own_path, MAX_PATH);
+        SetEnvironmentVariableW(L"LOCALAPPDATA", (std::filesystem::path(own_path).parent_path() / "test-local-app-data").c_str()); // Not the DLSS 5 file that the user downloaded.
         bool ota_transport{}, ota_only{};
         bool uevr{}, dx11{}, conflict{}, optiscaler{}, transport{}, forwarded_transport{},depth24{},backpressure{},init_failure{},release_drain{};
         unsigned openvr_version{}, libovr_mode{};

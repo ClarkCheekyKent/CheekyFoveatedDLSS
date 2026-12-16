@@ -111,7 +111,6 @@ struct View {
     virtual void send(const std::string& command, const std::string& payload = {}) = 0; // See CheekyRuntime_Command.
     virtual void go(Page, const wchar_t* heading = L"") = 0;
     virtual bool nr_found() const { return true; }
-    virtual void locate_nr() {}
     virtual void set_details(bool on) = 0; // Keeps the choice for the next time.
 
     void update_shown(const GameFacts& facts) {
@@ -603,7 +602,7 @@ struct View {
         }
         case Page::dlss5: return {
             nr_found() ? Tile{L"Applied to", chosen("NrProcessingOrder", choices::nr_location), L""}
-                : Tile{L"File needed", L"Choose your copy of nvngx_dlssnr.dll", L"", true, [this] { locate_nr(); }},
+                : Tile{L"File needed", L"Download it once for all games", L"", true, [this] { go(Page::dlss5); }},
             {L"Look", chosen("NrStyle", choices::nr_style) + L" style\nIntensity " + percent(value_of(v, "NrIntensity")), L"Look"},
             {L"Speed", L"Working scale " + percent(value_of(v, "NrWorkingScale")) + (is_on(v, "NrFoveated") ? L"\nOnly where you look" : L"\nWhole image"), L"Speed"}};
         default: return {

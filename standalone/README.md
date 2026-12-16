@@ -62,9 +62,9 @@ Add `-Disable` to turn it off again. Restart the game after either change.
   `%LOCALAPPDATA%\CheekyFoveatedDLSS\<executable name without .exe>`.
 - Frame generation and Universal DLSS 5 also start in games that show no desktop
   window. The F8 menu still needs a desktop window, including in the headset.
-- For DLSS-NR, one `nvngx_dlssnr.dll` in
-  `C:\Program Files\CheekyFoveatedDLSS\OpenXR` serves every OpenXR game. Cheeky
-  looks beside its runtime DLL first, then beside the game executable, then there.
+- For DLSS-NR, the copy of `nvngx_dlssnr.dll` that Cheeky Companion downloads serves
+  every game. Without it, Cheeky looks beside its runtime DLL, then in
+  `C:\Program Files\CheekyFoveatedDLSS\OpenXR`, then beside the game executable.
 - The `LAYER-HOST` line in `%TEMP%\CheekyOpenXR-*.log` says whether it started and why not.
 
 The setting is the DWORD value `<executable name>` = 1 under
@@ -80,10 +80,11 @@ The desktop app lists games that are on, running, or have saved settings. Use
 
 - **Settings** change a running game at once. Otherwise they are saved for its
   next launch. The F8 menu in the game has the same pages.
-- **Locate nvngx_dlssnr.dll** copies your own DLSS 5 file into the OpenXR support
-  folder, where every game turned on here finds it. Windows asks for permission.
-  The app warns if the file has no valid NVIDIA signature. A different file
-  already there is kept as `nvngx_dlssnr.dll.bak`.
+- **Download** on the DLSS 5 tab gets `nvngx_dlssnr.dll` from NVIDIA's package and
+  keeps it, with NVIDIA's license, in `%LOCALAPPDATA%\CheekyFoveatedDLSS\NGX` for
+  every game. Only the one expected file is accepted, by its SHA-256.
+- The cross on a game in the list, a right-click or the Delete key removes the game:
+  Cheeky is turned off for it, and its settings stay for when it is added again.
 - Games that Cheeky's UEVR plugin runs in appear after their first start. See
   [Games with UEVR](../USAGE.md#games-with-uevr).
 - Games that start Cheeky another way (`dxgi.dll`, ASI or ReShade) are not
@@ -221,7 +222,7 @@ ReShade's FPS counter. GPU-time savings are a separate comparison. SR and NR
 GPU timings, resolutions, and crop pixel percentages live in their respective tabs.
 
 DLSS-NR is experimental and off by default. Its compatible NVIDIA and Streamline
-runtimes are supplied separately. For these packages, put `nvngx_dlssnr.dll`
+runtimes are supplied separately. Download `nvngx_dlssnr.dll` in Cheeky Companion, or put it
 beside the nested `CheekyFoveatedDLSSRuntime.dll` or the game executable; keep Streamline components in
 the locations expected by the game. D3D11 requires **DX12 Transport** for NR.
 See the [NR settings reference](https://github.com/ClarkCheekyKent/CheekyFoveatedDLSS/blob/master/USAGE.md#experimental-dlss-nr-support)

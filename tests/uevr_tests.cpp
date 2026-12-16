@@ -371,6 +371,7 @@ int main(int argc, char** argv) {
         }
         wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
         const auto bin = std::filesystem::path(exe).parent_path();
+        SetEnvironmentVariableW(L"LOCALAPPDATA", (bin / "test-local-app-data").c_str()); // Not the DLSS 5 file that the user downloaded.
         if (argc > 1 && std::string(argv[1]) == "--menu") return run_uevr_menu_tests(bin);
         // The runtime lists this program as a game that UEVR starts.
         const struct Unlist {
@@ -405,22 +406,24 @@ int main(int argc, char** argv) {
             FreeLibrary(loaded.module);
             loaded = load_runtime_library(L"cheeky-missing-test.dll", primary.c_str(), executable.c_str());
             require(!loaded.module && loaded.error != 0, "Missing optional runtime reports loader failure");
-            const auto layer = root / "layer", layer_host = layer / "Host";
-            std::filesystem::create_directories(layer_host);
+            const auto layer = root / "layer", layer_host = layer / "Host", shared = root / "shared";
+            std::filesystem::create_directories(layer_host); std::filesystem::create_directories(shared);
             const auto search = [&] {
                 loaded = load_runtime_library(L"cheeky-shared-test.dll", primary.c_str(), executable.c_str(), nullptr,
-                    layer.c_str(), layer_host.c_str());
+                    layer.c_str(), layer_host.c_str(), shared.c_str());
                 const auto found = std::filesystem::path(loaded.path.data()).parent_path();
-                require(loaded.module != nullptr, "Optional runtime loads from the OpenXR install folder");
+                require(loaded.module != nullptr, "Optional runtime loads from a shared folder");
                 FreeLibrary(loaded.module);
                 return found;
             };
+            std::filesystem::copy_file(fixture, executable / "cheeky-shared-test.dll");
+            require(search() == executable, "A game's own copy is searched last");
             std::filesystem::copy_file(fixture, layer_host / "cheeky-shared-test.dll");
-            require(search() == layer_host, "OpenXR Host subfolder is searched last");
+            require(search() == layer_host, "The OpenXR Host subfolder precedes it");
             std::filesystem::copy_file(fixture, layer / "cheeky-shared-test.dll");
             require(search() == layer, "OpenXR folder precedes its Host subfolder");
-            std::filesystem::copy_file(fixture, executable / "cheeky-shared-test.dll");
-            require(search() == executable, "A game's own copy precedes the shared one");
+            std::filesystem::copy_file(fixture, shared / "cheeky-shared-test.dll");
+            require(search() == shared, "The copy that the companion downloads comes first");
             FrameCadence cadence;
             for (unsigned i = 0; i <= 100; ++i) cadence.sample(10 + i * 0.01, true);
             require(std::abs(cadence.average_ms - 10) < 0.001, "Present cadence averages real intervals");

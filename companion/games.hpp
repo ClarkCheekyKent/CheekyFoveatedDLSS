@@ -1,12 +1,8 @@
 #pragma once
-// The companion's game list, and NVIDIA's DLSS 5 file in the install folder.
+// The companion's game list, and where games find NVIDIA's DLSS 5 file.
 #include "client.hpp"
-#include <Softpub.h>
-#include <wintrust.h>
-#include <wincrypt.h>
+#include "../src/runtime_search.hpp"
 #pragma comment(lib, "version.lib")
-#pragma comment(lib, "wintrust.lib")
-#pragma comment(lib, "crypt32.lib")
 
 namespace cheeky::companion {
 struct Game {
@@ -34,6 +30,21 @@ inline std::wstring version_text(const std::filesystem::path& file, const wchar_
     result.erase(0, result.find_first_not_of(L' '));
     result.erase(result.find_last_not_of(L' ') + 1);
     return result;
+}
+using FileVersion = std::array<unsigned, 4>; // All 0: unknown.
+inline FileVersion file_version(const std::filesystem::path& file) {
+    DWORD ignored{};
+    const auto size = GetFileVersionInfoSizeW(file.c_str(), &ignored);
+    std::vector<BYTE> data(size);
+    VS_FIXEDFILEINFO* info{};
+    UINT length{};
+    if (!size || !GetFileVersionInfoW(file.c_str(), 0, size, data.data()) || !VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&info), &length) || length < sizeof(*info)) return {};
+    return {HIWORD(info->dwFileVersionMS), LOWORD(info->dwFileVersionMS), HIWORD(info->dwFileVersionLS), LOWORD(info->dwFileVersionLS)};
+}
+// "310.9.16"
+inline std::wstring version_name(const FileVersion& version) {
+    auto text = std::to_wstring(version[0]) + L"." + std::to_wstring(version[1]) + L"." + std::to_wstring(version[2]);
+    return version[3] ? text + L"." + std::to_wstring(version[3]) : text;
 }
 // "AssettoCorsaRally-Win64-Shipping" -> "Assetto Corsa Rally"
 inline std::wstring readable_name(std::wstring stem) {
@@ -119,6 +130,23 @@ inline std::vector<std::wstring> uevr_games() {
         if (const std::wstring game(name.data(), length); valid_executable_name(game) && !uevr_profile(game).empty()) games.push_back(game);
     }
 }
+// Taken off the list by the user. Their settings stay.
+inline constexpr wchar_t removed_key[] = L"Software\\CheekyFoveatedDLSS\\Companion\\Removed";
+inline bool is_removed(const std::wstring& executable) {
+    return RegGetValueW(HKEY_CURRENT_USER, removed_key, lower(executable).c_str(), RRF_RT_REG_DWORD, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
+}
+inline void set_removed(const std::wstring& executable, bool removed) {
+    const DWORD value = 1;
+    if (removed) RegSetKeyValueW(HKEY_CURRENT_USER, removed_key, lower(executable).c_str(), REG_DWORD, &value, sizeof(value));
+    else RegDeleteKeyValueW(HKEY_CURRENT_USER, removed_key, lower(executable).c_str());
+}
+// Off first, so a game that stays on also stays on the list.
+inline bool remove_game(const std::wstring& executable) {
+    const auto profile = uevr_profile(executable);
+    if (!set_opted_in(executable, false) || (uevr_enabled(profile) && !set_uevr_enabled(profile, false))) return false;
+    set_removed(executable, true);
+    return is_removed(executable);
+}
 // Enabled and running games, and any with saved settings. `kept` adds those
 // listed earlier in this session, so turning a game off does not remove it.
 inline std::vector<Game> list_games(const std::vector<std::wstring>& kept) {
@@ -142,6 +170,11 @@ inline std::vector<Game> list_games(const std::vector<std::wstring>& kept) {
     for (const auto& name : enabled_games()) add(name);
     for (const auto& name : uevr_games()) add(name);
     for (const auto& name : kept) add(name);
+    std::erase_if(games, [](const Game& game) {
+        if (!is_removed(game.executable)) return false;
+        if (game.enabled) set_removed(game.executable, false); // Turned on again elsewhere, as in UEVR's menu.
+        return !game.enabled;
+    });
     std::sort(games.begin(), games.end(), [](const Game& a, const Game& b) {
         return (a.pid != 0) != (b.pid != 0) ? a.pid != 0 : CompareStringOrdinal(a.name.c_str(), -1, b.name.c_str(), -1, TRUE) == CSTR_LESS_THAN;
     });
@@ -161,59 +194,15 @@ inline std::filesystem::path layer_directory() {
     }
     return found;
 }
-// The file a game loads, in the order load_nr_runtime_module searches: beside
-// the host, beside the game's program, beside the layer. Any may be empty.
-inline std::filesystem::path find_nr(const std::filesystem::path& layer, const std::filesystem::path& program, const std::filesystem::path& plugin = {}) {
+// One copy for all games, which the app downloads.
+inline std::filesystem::path shared_nr_directory() { return foveated_dlss::shared_runtime_directory().data(); }
+// The file a game loads, in the order load_nr_runtime_module searches. Beside
+// Cheeky is the host's folder, or the UEVR plugin's. Any may be empty.
+inline std::filesystem::path find_nr(const std::filesystem::path& shared, const std::filesystem::path& layer, const std::filesystem::path& program, const std::filesystem::path& plugin = {}) {
     std::error_code error;
     const auto host = layer.empty() ? layer : layer / L"Host";
-    for (const auto& directory : plugin.empty() ? std::vector{host, program.parent_path(), layer} : std::vector{plugin, program.parent_path(), layer, host})
+    for (const auto& directory : {shared, plugin.empty() ? host : plugin, layer, host, program.parent_path()})
         if (!directory.empty() && std::filesystem::is_regular_file(directory / nr_file, error)) return directory / nr_file;
     return {};
-}
-inline bool is_64_bit_dll(const std::filesystem::path& file) {
-    const Handle handle(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr));
-    IMAGE_DOS_HEADER dos{};
-    IMAGE_NT_HEADERS64 nt{};
-    DWORD bytes{};
-    return handle && ReadFile(handle.value, &dos, sizeof(dos), &bytes, nullptr) && bytes == sizeof(dos) && dos.e_magic == IMAGE_DOS_SIGNATURE &&
-        SetFilePointerEx(handle.value, {.QuadPart = dos.e_lfanew}, nullptr, FILE_BEGIN) && ReadFile(handle.value, &nt, sizeof(nt), &bytes, nullptr) &&
-        bytes == sizeof(nt) && nt.Signature == IMAGE_NT_SIGNATURE && nt.FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 && (nt.FileHeader.Characteristics & IMAGE_FILE_DLL);
-}
-// A valid Windows signature whose signer is NVIDIA.
-inline bool signed_by_nvidia(const std::filesystem::path& file) {
-    WINTRUST_FILE_INFO info{sizeof(info)};
-    info.pcwszFilePath = file.c_str();
-    WINTRUST_DATA data{sizeof(data)};
-    data.dwUIChoice = WTD_UI_NONE; data.fdwRevocationChecks = WTD_REVOKE_NONE; data.dwUnionChoice = WTD_CHOICE_FILE;
-    data.pFile = &info; data.dwStateAction = WTD_STATEACTION_VERIFY; data.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
-    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    const auto none = static_cast<HWND>(INVALID_HANDLE_VALUE);
-    bool nvidia{};
-    if (WinVerifyTrust(none, &action, &data) == ERROR_SUCCESS)
-        if (auto* const provider = WTHelperProvDataFromStateData(data.hWVTStateData))
-            if (auto* const signer = WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0))
-                if (auto* const certificate = WTHelperGetProvCertFromChain(signer, 0)) {
-                    wchar_t name[256]{};
-                    CertGetNameStringW(certificate->pCert, CERT_NAME_ATTR_TYPE, 0, const_cast<char*>(szOID_ORGANIZATION_NAME), name, 256);
-                    nvidia = lower(name).starts_with(L"nvidia");
-                }
-    data.dwStateAction = WTD_STATEACTION_CLOSE;
-    WinVerifyTrust(none, &action, &data);
-    return nvidia;
-}
-// Copies beside the layer. An existing different file is kept as .bak.
-inline DWORD install_nr(const std::filesystem::path& source, const std::filesystem::path& directory) {
-    std::error_code error;
-    const auto target = directory / nr_file, temporary = directory / L"nvngx_dlssnr.dll.new", backup = directory / L"nvngx_dlssnr.dll.bak";
-    if (directory.empty() || !std::filesystem::is_directory(directory, error)) return ERROR_PATH_NOT_FOUND;
-    if (std::filesystem::equivalent(source, target, error)) return ERROR_SUCCESS;
-    if (!is_64_bit_dll(source)) return ERROR_BAD_EXE_FORMAT;
-    if (!CopyFileW(source.c_str(), temporary.c_str(), FALSE)) return GetLastError();
-    const bool replaced = std::filesystem::exists(target, error)
-        ? ReplaceFileW(target.c_str(), temporary.c_str(), backup.c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr) != FALSE
-        : MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE;
-    const auto result = replaced ? ERROR_SUCCESS : GetLastError();
-    if (!replaced) DeleteFileW(temporary.c_str());
-    return result;
 }
 }

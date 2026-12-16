@@ -313,7 +313,7 @@ inline const std::vector<Row>& frame_gen() {
 inline const std::vector<Row>& dlss5() {
     using namespace parts;
     static const std::vector<Row> rows{
-        toggle("NrEnabled", L"DLSS 5 neural rendering", L"Needs NVIDIA's nvngx_dlssnr.dll, which Cheeky does not include."),
+        toggle("NrEnabled", L"DLSS 5 neural rendering", L"Needs a file from NVIDIA, which Cheeky Companion downloads."),
         choice("NrProcessingOrder", L"Apply to", choices::nr_location, L"The headset image works in games without DLSS."),
         choice("NrUniversalMotion", L"Motion", choices::nr_motion, L"", shown::universal),
         toggle("NrOpticalShare", L"Share Frame Gen's optical flow", L"Saves GPU work. Its quality is then set on the Frame Gen page.", shown::nr_can_share),
