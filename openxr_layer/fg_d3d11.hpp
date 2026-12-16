@@ -62,6 +62,7 @@ struct D3D11Bridge {
         if (FAILED(device12->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue))) ||
             FAILED(device12->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence12))) ||
             FAILED(device12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&completion)))) return false;
+        queue->SetName(L"FG bridge queue");
         HANDLE handle{};
         auto hr = device12->CreateSharedHandle(fence12.Get(), nullptr, GENERIC_ALL, nullptr, &handle);
         if (SUCCEEDED(hr)) hr = device11->OpenSharedFence(handle, IID_PPV_ARGS(&fence11));

@@ -44,6 +44,7 @@ struct Transport {
         std::uint64_t frame{};
         bool closes_frame{},profile_pending{};
     };
+    const wchar_t* label{L"FG transport list"}; // Names this transport in a GPU hang report.
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12Fence> fence;
@@ -114,6 +115,7 @@ struct Transport {
                 if(FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&c.allocator)))||
                    FAILED(device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,c.allocator.Get(),nullptr,IID_PPV_ARGS(&c.list))))return nullptr;
                 if(FAILED(c.list->Close()))return nullptr;
+                c.list->SetName(label);
             }
             if(SUCCEEDED(c.allocator->Reset())&&SUCCEEDED(c.list->Reset(c.allocator.Get(),nullptr))) {
                 c.frame=frame;c.closes_frame=closes_frame;c.profile_pending=false;c.color_ready.reset();c.bindings.used=0;

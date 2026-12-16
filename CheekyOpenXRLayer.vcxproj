@@ -69,5 +69,8 @@
   <ItemDefinitionGroup Condition="'$(CheekyFgLifetimeDiagnostics)'=='true'">
     <ClCompile><PreprocessorDefinitions>CHEEKY_FG_LIFETIME_DIAGNOSTICS;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(CheekyGpuHangDiagnostics)'=='true'">
+    <ClCompile><PreprocessorDefinitions>CHEEKY_GPU_HANG_DIAGNOSTICS;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+  </ItemDefinitionGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

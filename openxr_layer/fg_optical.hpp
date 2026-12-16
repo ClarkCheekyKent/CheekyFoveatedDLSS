@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <vector>
 #include <memory>
+#include "fg_hang_log.hpp"
 namespace cheeky::fg {
 namespace optical {
 using Microsoft::WRL::ComPtr;
@@ -376,6 +377,7 @@ struct Session12 : Error {
     NV_OF_D3D12_API_FUNCTION_LIST api{};NvOFHandle handle{};
     ComPtr<ID3D12Device> device;ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12CommandAllocator> allocator;ComPtr<ID3D12GraphicsCommandList> list;
+    const wchar_t* label{L"flow input list"}; // Names this session in a GPU hang report.
     ComPtr<ID3D12Fence> fence;std::uint64_t serial{};HANDLE event{};
     ComPtr<ID3D12RootSignature> root;ComPtr<ID3D12PipelineState> prepare_shader,interpolate_shader,cache_shader,nr_shader;
     ComPtr<ID3D12DescriptorHeap> heap;unsigned stride{};
@@ -428,7 +430,7 @@ struct Session12 : Error {
         auto p=parameters(w,h,quality,cells);status=api.nvOFInit(handle,&p);if(status)return fail("session initialization",status);
         event=CreateEventW(nullptr,FALSE,FALSE,nullptr);
         if(!event||FAILED(dev->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence)))||FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&allocator)))||FAILED(dev->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,allocator.Get(),nullptr,IID_PPV_ARGS(&list))))return fail("command resources");
-        list->Close();
+        list->Close();hang::name(list.Get(),label);
         for(unsigned i=0;i<6;++i){
             const auto fmt=i<2?format:i<4?DXGI_FORMAT_R16G16_SINT:DXGI_FORMAT_R8_UINT;
             if(!texture(i<2?w:(w+cells-1)/cells,i<2?h:(h+cells-1)/cells,fmt,i<2,textures[i]))return fail("buffer allocation");

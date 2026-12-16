@@ -56,13 +56,19 @@ bool Worker::wait_idle(const char* site) noexcept {
 }
 bool Worker::wait_fence(std::uint64_t value,const char* site) noexcept {
     if(!device||!fence||!value)return true;
-    if(fence->GetCompletedValue()>=value)return SUCCEEDED(device->GetDeviceRemovedReason());
-    const auto started=std::chrono::steady_clock::now();
+    const auto alive=[&]{if(SUCCEEDED(device->GetDeviceRemovedReason()))return true;hang::dump(device.Get(),trace);return false;};
+    if(fence->GetCompletedValue()>=value)return alive();
+    const auto started=std::chrono::steady_clock::now();bool stalled{};
     while(fence->GetCompletedValue()<value) {
-        if(FAILED(device->GetDeviceRemovedReason()))return false;
+        if(FAILED(device->GetDeviceRemovedReason()))break;
+        // Windows resets the GPU after about two seconds without progress.
+        if(!stalled&&std::chrono::steady_clock::now()-started>std::chrono::milliseconds(700)){
+            stalled=true;if(on_stall)on_stall(stall_context);}
         if(event&&SUCCEEDED(fence->SetEventOnCompletion(value,event)))WaitForSingleObject(event,100);
         else Sleep(1);
     }
+    // Removal also completes every fence, so check it after the loop.
+    if(!alive())return false;
     const double waited=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
     (std::strcmp(site,"generation complete")==0?worker_wait_complete_ms:worker_wait_before_ms)+=waited;
     if(waited>5.&&trace&&(++long_cpu_waits<=30||long_cpu_waits%50==0)){char message[160]{};
@@ -188,6 +194,7 @@ bool Worker::initialize(ID3D12Device* dev,ID3D12CommandQueue* q,unsigned w,unsig
        FAILED(dev->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence)))){reset();return false;}
     event=CreateEventW(nullptr,FALSE,FALSE,nullptr);
     if(!event){reset();return false;}
+    hang::name(list.Get(),L"FG first generation list");
     // Bootstrap record is closed; subsequent calls Reset it after the last submission retires.
     if(FAILED(list->Close())){reset();return false;}
     // Mode comes from the UEVR Lua settings attached to the guide pair.
@@ -349,7 +356,7 @@ bool Worker::generate(const CheekyFgPair& guides,const std::array<ID3D12Resource
                    FAILED(device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,optical_allocator.Get(),nullptr,IID_PPV_ARGS(&optical_list)))||
                    FAILED(optical_list->Close())))return false;
                 if(!wait_fence(serial,"optical list reuse (previous generation on GPU)")||FAILED(optical_allocator->Reset())||FAILED(optical_list->Reset(optical_allocator.Get(),nullptr)))return false;
-                latency.begin(optical_list.Get());phase_timing.begin(optical_list.Get());
+                hang::name(optical_list.Get(),L"FG flow timing list");latency.begin(optical_list.Get());phase_timing.begin(optical_list.Get());
                 batch_timings.begin(device.Get(),optical_list.Get(),frame_count,optical_regions);
                 batch_timings.optical_prefix.begin(device.Get(),optical_list.Get());
                 if(FAILED(optical_list->Close()))return false;ID3D12CommandList* start[]{optical_list.Get()};queue->ExecuteCommandLists(1,start);
@@ -416,6 +423,8 @@ bool Worker::generate(const CheekyFgPair& guides,const std::array<ID3D12Resource
         if(!a&&(FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&a)))||
             FAILED(device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,a.Get(),nullptr,IID_PPV_ARGS(&l)))||FAILED(l->Close()))){a.Reset();l.Reset();return false;}
         if(FAILED(a->Reset())||FAILED(l->Reset(a.Get(),nullptr)))return false;
+        hang::name(l.Get(),eye?(pass?L"FG list after right periphery flow":L"FG list after right center flow"):
+            (pass?L"FG list after left periphery flow":L"FG list after left center flow"));
         commands=l.Get();
         if(!phase_focus.optical_session(eye,pass).prepare_vectors(commands,phase_focus.optical_constants[eye][pass]))return false;
         wait_timing.end(commands);return true;

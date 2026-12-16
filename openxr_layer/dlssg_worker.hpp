@@ -5,6 +5,7 @@
 #include "fg_timing.hpp"
 #include "fg_latency.hpp"
 #include "fg_ngx_fallback.hpp"
+#include "fg_hang_log.hpp"
 #include <Windows.h>
 #include <d3d12.h>
 #include "../third_party/ngx-sdk/include/nvsdk_ngx.h"
@@ -33,6 +34,9 @@ struct Worker {
     using Evaluate=decltype(&NVSDK_NGX_D3D12_EvaluateFeature);
     using Release=decltype(&NVSDK_NGX_D3D12_ReleaseFeature);
     Allocate allocate{};Destroy destroy{};Create create{};Evaluate evaluate{};Release release{};
+    // Once per long stall, while the GPU is still stuck: the owner logs every
+    // fence this generation depends on.
+    void(*on_stall)(void*) noexcept{};void* stall_context{};
     ComPtr<ID3D12Device> device;ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12CommandAllocator> allocator,second_allocator,optical_allocator;
     ComPtr<ID3D12GraphicsCommandList> list,second_list,optical_list;

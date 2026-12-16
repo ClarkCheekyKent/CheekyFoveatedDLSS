@@ -2698,6 +2698,10 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
         return XR_ERROR_INITIALIZATION_FAILED;
     }
 
+#ifdef CHEEKY_GPU_HANG_DIAGNOSTICS
+    // Before the host, the game or the runtime creates a D3D12 device.
+    log_startup("FG GPU-HANG diagnostic build: D3D12 breadcrumbs enabled=%u\n",unsigned(cheeky::fg::hang::enable()));
+#endif
     start_layer_host();
 
     const auto next_gipa = layer_info->nextInfo->nextGetInstanceProcAddr;

@@ -63,7 +63,9 @@ struct UniversalNr12 {
     ComPtr<ID3D12CommandAllocator> allocators[list_count];ComPtr<ID3D12GraphicsCommandList> lists[list_count];
     ID3D12GraphicsCommandList* list{}; // The list being recorded.
     ComPtr<ID3D12Fence> fence;HANDLE event{};std::uint64_t serial{};
-    UniversalNr12()=default;UniversalNr12(const UniversalNr12&)=delete;UniversalNr12& operator=(const UniversalNr12&)=delete;
+    UniversalNr12(){flow[0].label=L"NR left flow input list";flow[1].label=L"NR right flow input list";
+        periphery[0].label=L"NR-shared left periphery flow input list";periphery[1].label=L"NR-shared right periphery flow input list";}
+    UniversalNr12(const UniversalNr12&)=delete;UniversalNr12& operator=(const UniversalNr12&)=delete;
     ~UniversalNr12(){wait();if(event)CloseHandle(event);}
 
     static bool options(CheekyNrUniversalOptionsV1& out) noexcept {
@@ -122,6 +124,7 @@ struct UniversalNr12 {
         for(unsigned i=0;i<list_count;++i)if(!allocators[i]&&(FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&allocators[i])))||
            FAILED(dev->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,allocators[i].Get(),nullptr,IID_PPV_ARGS(&lists[i])))||
            FAILED(lists[i]->Close())))return false;
+        hang::name(lists[0].Get(),L"NR copy list");hang::name(lists[1].Get(),L"NR left eye list");hang::name(lists[2].Get(),L"NR right eye list");
         // Only this stage's previous lists must retire before their allocators
         // are reused; the next pair normally arrives long after.
         if(!wait())return false;

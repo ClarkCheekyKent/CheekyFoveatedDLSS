@@ -340,7 +340,44 @@ struct BufferedBackend12 final : FrameBackend {
     using CapturePlan=BufferedResources12::CapturePlan;using Slice=BufferedResources12::Slice;
     BufferedPresenter& owner;
     ApplicationTimer12 application_timer;
-    explicit BufferedBackend12(BufferedPresenter& host):owner(host){}
+    explicit BufferedBackend12(BufferedPresenter& host):owner(host){
+        owner.producer.label=L"FG capture list";owner.output.label=L"FG output list";owner.uploads.label=L"FG headset upload list";
+        auto& flow=owner.worker.focus.optical;
+        flow[0][0].label=L"FG left center flow input list";flow[0][1].label=L"FG left periphery flow input list";
+        flow[1][0].label=L"FG right center flow input list";flow[1][1].label=L"FG right periphery flow input list";
+        owner.worker.stall_context=this;
+        owner.worker.on_stall=+[](void* self) noexcept {static_cast<BufferedBackend12*>(self)->report_stall();};
+    }
+    ~BufferedBackend12(){owner.worker.on_stall=nullptr;owner.worker.stall_context=nullptr;}
+    // Generation worker, while its completion wait is stuck. "done" below
+    // "queued" is unfinished work; the first such step in submission order is
+    // what everything after it is waiting for. A flow session queues two
+    // values per pair: its 3D input pass, then the optical flow engine's job.
+    void report_stall() noexcept {
+        if(!owner.trace)return;
+        char line[640]{};int used{};
+        auto add=[&](const char* step,ID3D12Fence* fence,std::uint64_t queued){
+            if(!fence||used<0||used>560)return;
+            const auto done=fence->GetCompletedValue();
+            const int more=sprintf_s(line+used,sizeof(line)-used," %s=%llu/%llu%s",step,static_cast<unsigned long long>(done),
+                static_cast<unsigned long long>(queued),done<queued?"(!)":"");
+            if(more>0)used+=more;
+        };
+        used=sprintf_s(line,"FG GPU STALL fences done/queued:");
+        if(owner.interop11){add("game_dx11_copy",owner.interop11->fence12.Get(),owner.interop11->serial);
+            add("bridge_reads",owner.interop11->completion.Get(),owner.interop11->completion_serial);}
+        add("capture",owner.producer.fence.Get(),owner.producer.serial);add("upload",owner.uploads.fence.Get(),owner.uploads.serial);
+        add("nr",universal.fence.Get(),universal.serial);add("fg",owner.worker.fence.Get(),owner.worker.serial);
+        owner.trace(line);
+        used=sprintf_s(line,"FG GPU STALL optical flow done/queued:");
+        const char* names[2][2]{{"left_center","left_periphery"},{"right_center","right_periphery"}};
+        const char* nr_names[2][2]{{"nr_left","nr_left_periphery"},{"nr_right","nr_right_periphery"}};
+        for(unsigned eye=0;eye<2;++eye)for(unsigned pass=0;pass<2;++pass){
+            const auto& own=owner.worker.focus.optical[eye][pass];add(names[eye][pass],own.fence.Get(),own.serial);
+            const auto& nr=pass?universal.periphery[eye]:universal.flow[eye];add(nr_names[eye][pass],nr.fence.Get(),nr.serial);
+        }
+        owner.trace(line);
+    }
     bool ready(std::uint64_t ticket) const override {return owner.producer.completed(ticket);}
     void begin_application_frame(bool measure) override {application_timer.begin(owner.producer,measure);}
     ApplicationTiming application_timing() const override {return application_timer.sample();}
