@@ -300,7 +300,9 @@ std::string snapshot_locked(State& s) {
         << ",\"sample_age_ms\":" << (load.tick?GetTickCount64()-load.tick:0)
         << ",\"cpu_total_percent\":" << load.cpu_total << ",\"cpu_busiest_core_percent\":" << load.cpu_busiest_core
         << ",\"cpu_game_percent\":" << load.cpu_process << ",\"gpu_busy_percent\":" << load.gpu_busy
-        << ",\"gpu_game_percent\":" << load.gpu_game << ",\"gpu_encode_percent\":" << load.gpu_encode << ",\"gpu_engine\":\"" << json_escape(load.gpu_engine) << "\"}"
+        << ",\"gpu_game_percent\":" << load.gpu_game << ",\"gpu_encode_percent\":" << load.gpu_encode << ",\"gpu_engine\":\"" << json_escape(load.gpu_engine) << "\""
+        << ",\"gpu_3d_percent\":" << load.gpu_3d << ",\"gpu_graphics_percent\":" << load.gpu_graphics << ",\"gpu_compute_percent\":" << load.gpu_compute
+        << ",\"gpu_flow_percent\":" << load.gpu_flow << ",\"gpu_copy_percent\":" << load.gpu_copy << ",\"vram_used_bytes\":" << load.vram_used << "}"
         << ",\"fg\":{\"layer_present\":" << bool(fg.layer_present)
         << ",\"game_resolution_match\":{\"known\":" << s.resolution.known << ",\"match\":" << !s.resolution_mismatch
         << ",\"game_width\":" << s.resolution.game_width << ",\"game_height\":" << s.resolution.game_height
@@ -938,6 +940,25 @@ extern "C" __declspec(dllexport) bool CheekyUEVR_PublishRenderingMode(std::uint6
         return true;
     } catch (...) { return false; }
 }
+// The GPU time of the game's DLSS-SR calls, and of DLSS 5 inside them.
+static void overlay_passes(CheekyPerformanceOverlayLoadV1& out) {
+    const auto settings = configured_settings();
+    const auto d11 = diagnostic_snapshot(DiagnosticApi::d3d11), d12 = diagnostic_snapshot(DiagnosticApi::d3d12);
+    const bool on12 = d12.evaluate_calls > d11.evaluate_calls;
+    const auto& d = on12 ? d12 : d11;
+    out.sr_calls = d11.evaluate_calls + d12.evaluate_calls;
+    out.sr_foveated = settings.enabled ? 1U : 0U;
+    out.sr_focus_ms = settings.enabled ? d.foveated_dlss_gpu_ms : d.native_dlss_gpu_ms;
+    if (settings.enabled && settings.peripheral_dlaa_enabled)
+        out.sr_periphery_ms = !on12 && d.d3d11_execution_path == D3D11ExecutionPath::dx11_direct && d3d11_peripheral_dlaa_total_gpu_ms() > 0
+            ? d3d11_peripheral_dlaa_total_gpu_ms() : d.peripheral_dlaa_gpu_ms;
+    out.sr_periphery_view_ms = d.native_peripheral_dlss_gpu_ms;
+    if (!settings.nr_enabled || settings.nr_processing_order == NrProcessingOrder::universal) return;
+    out.nr_foveated = settings.nr_foveated ? 1U : 0U;
+    out.nr_ms = settings.nr_processing_order == NrProcessingOrder::before_upscaling
+        ? (settings.nr_foveated ? d.before_foveated_nr_gpu_ms : d.before_full_nr_gpu_ms)
+        : (settings.nr_foveated ? d.foveated_dlss_nr_gpu_ms : d.full_dlss_nr_gpu_ms);
+}
 extern "C" __declspec(dllexport) bool __cdecl CheekyPerformanceOverlay_GetOptionsV1(CheekyPerformanceOverlayOptionsV1* out) noexcept {
     if (!out || out->abi != 1 || out->size < sizeof(*out)) return false;
     const auto settings = configured_settings();
@@ -946,14 +967,21 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyPerformanceOverlay_GetOption
     return true;
 }
 extern "C" __declspec(dllexport) bool __cdecl CheekyPerformanceOverlay_GetLoadV1(CheekyPerformanceOverlayLoadV1* out) noexcept {
-    if (!out || out->abi != 1 || out->size < sizeof(*out)) return false;
+    if (!out || out->abi != 1 || out->size < performance_overlay_first_load_size) return false;
     try {
         auto& s = state();
         const auto load = system_load().latest();
-        out->cpu_valid = load.valid; out->gpu_valid = load.valid && load.gpu_valid;
-        out->cpu_total = load.cpu_total; out->cpu_busiest_core = load.cpu_busiest_core; out->gpu_busy = load.gpu_busy;
+        CheekyPerformanceOverlayLoadV1 now; now.size = out->size;
+        now.cpu_valid = load.valid; now.gpu_valid = load.valid && load.gpu_valid;
+        now.cpu_total = load.cpu_total; now.cpu_busiest_core = load.cpu_busiest_core; now.gpu_busy = load.gpu_busy;
+        now.gpu_3d = load.gpu_3d; now.gpu_graphics = load.gpu_graphics; now.gpu_compute = load.gpu_compute;
+        now.gpu_flow = load.gpu_flow; now.gpu_encode = load.gpu_encode; now.gpu_copy = load.gpu_copy;
+        now.vram_total_used = load.vram_used;
         std::lock_guard lock(s.mutex);
-        if (s.memory.local.valid) { out->vram_used = s.memory.local.usage; out->vram_budget = s.memory.local.budget; }
+        if (s.memory.local.valid) { now.vram_used = s.memory.local.usage; now.vram_budget = s.memory.local.budget; }
+        now.vram_capacity = s.memory.dedicated_capacity;
+        overlay_passes(now);
+        std::memcpy(out, &now, (std::min<std::size_t>)(out->size, sizeof(now)));
         return true;
     } catch (...) { return false; }
 }
@@ -997,8 +1025,9 @@ extern "C" __declspec(dllexport) void CheekyRuntime_Tick(std::uint64_t attachmen
             const auto load=system_load().latest();
             if(load.valid){
                 CheekyFgCadence fg_rates;fg_cadence(fg_rates);
-                trace_event("SYSTEM load cpu_total=%.0f%% cpu_busiest_core=%.0f%% cpu_game=%.0f%% gpu=%.0f%% (%s) gpu_game=%.0f%% gpu_encode=%.0f%% gpu_valid=%u vram_used_mb=%llu vram_budget_mb=%llu game_fps=%.1f native_fps=%.1f generated_fps=%.1f cadence_valid=%u pdh_collect_ms=%.2f pdh_collect_max_ms=%.2f",
+                trace_event("SYSTEM load cpu_total=%.0f%% cpu_busiest_core=%.0f%% cpu_game=%.0f%% gpu=%.0f%% (%s) gpu_game=%.0f%% gpu_encode=%.0f%% gpu_valid=%u gpu_3d=%.0f%% gpu_graphics=%.0f%% gpu_compute=%.0f%% gpu_flow=%.0f%% vram_total_used_mb=%llu vram_used_mb=%llu vram_budget_mb=%llu game_fps=%.1f native_fps=%.1f generated_fps=%.1f cadence_valid=%u pdh_collect_ms=%.2f pdh_collect_max_ms=%.2f",
                     load.cpu_total,load.cpu_busiest_core,load.cpu_process,load.gpu_busy,load.gpu_engine,load.gpu_game,load.gpu_encode,unsigned(load.gpu_valid),
+                    load.gpu_3d,load.gpu_graphics,load.gpu_compute,load.gpu_flow,load.vram_used>>20,
                     s.memory.local.usage>>20,s.memory.local.budget>>20,fg_rates.game_fps,fg_rates.native_fps,fg_rates.generated_fps,fg_rates.valid,
                     load.collect_ms,load.collect_max_ms);
             }

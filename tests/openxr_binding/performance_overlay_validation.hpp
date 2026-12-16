@@ -131,7 +131,7 @@ void headset(unsigned api) {
         options.mode = static_cast<std::uint32_t>(mode);
         for (int i = 0; i < 600; ++i) {
             const auto layers = frame(presenter);
-            if (state.performance_card.serial && state.performance_card.shown.width == static_cast<UINT>(cheeky::performance_card::card_size(mode).cx)) return layers;
+            if (state.performance_card.serial && state.performance_card.shown.height == static_cast<UINT>(cheeky::performance_card::card_size(mode).cy)) return layers;
             Sleep(10);
         }
         check(false, "The overlay appeared"); return 0U;
@@ -145,6 +145,7 @@ void headset(unsigned api) {
     check(show(PerformanceOverlayMode::full, true) == 0, "A presenter's game frame carries no card");
     presenter_end_frame_with_menu(session, &end);
     check(presenter_menu_layers == 1, "The presenter's frames carry the card");
+    check(show(PerformanceOverlayMode::detailed, false) == 1 && state.performance_card.shown.width == 960, "Full and Detailed differ in height alone, and still trade places");
     XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
     options.height = -20; options.side = 10; check(performance_overlay::update(state, d, quad), "Placement");
     check(quad.pose.position.x > .1F && quad.pose.position.y < -.3F && quad.pose.position.z < -1 && quad.space == state.calibration_local_space, "Low and to the right, as set");
@@ -177,9 +178,13 @@ void pictures(const std::filesystem::path& folder, const wchar_t* layer) {
     for (int i = 0; i < 400; ++i) frames.push_back(21.6F + 1.2F * std::sin(i * .31F) + (i % 7) * .12F + (i % 61 == 40 ? 13.F : i % 37 == 20 ? 3.1F : 0.F));
     auto n = summarize(frames, 22.2);
     n.headset_fps = 90; n.load.cpu_valid = n.load.gpu_valid = 1; n.load.cpu_total = 34; n.load.cpu_busiest_core = 81; n.load.gpu_busy = 88;
-    n.load.vram_used = 11ULL * 1073741824 + 400000000; n.load.vram_budget = 15ULL * 1073741824;
+    n.load.vram_used = 5ULL * 1073741824 + 300000000; n.load.vram_budget = 10ULL * 1073741824;
+    n.load.vram_total_used = 9ULL * 1073741824 + 700000000; n.load.vram_capacity = 12522094592ULL; n.cpu_ms = 7.8;
+    n.load.gpu_3d = 41; n.load.gpu_graphics = 58; n.load.gpu_compute = 16; n.load.gpu_flow = 8; n.load.gpu_copy = 1;
+    n.frame_gen = RunState::running;
+    n.passes = {{L"DLSS-SR", 3.4, 2.3, 1.1, true}, {L"FRAME GEN", 2.6, 1.2, .8, true}, {L"DLSS 5", 8.7, 8.7, 0, false, true}};
     auto none = summarize({}, 0);
-    n.dlss5 = Dlss5RunState::running; none.dlss5 = Dlss5RunState::waiting;
+    n.dlss5 = Dlss5RunState::running; none.dlss5 = Dlss5RunState::waiting; none.frame_gen = RunState::waiting;
     ComPtr<IWICImagingFactory> wic; check(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))), "WIC");
     const auto save = [&](const wchar_t* name, const Numbers& values, PerformanceOverlayMode mode) {
         Image image; check(painter.paint(values, mode, image), "Overlay picture");
@@ -191,9 +196,39 @@ void pictures(const std::filesystem::path& folder, const wchar_t* layer) {
             SUCCEEDED(encoder->CreateNewFrame(&out, nullptr)) && SUCCEEDED(out->Initialize(nullptr)) && SUCCEEDED(out->WriteSource(straight.Get(), nullptr)) &&
             SUCCEEDED(out->Commit()) && SUCCEEDED(encoder->Commit()), "Overlay picture file");
     };
+    save(L"detailed.png", n, PerformanceOverlayMode::detailed); save(L"detailed-empty.png", none, PerformanceOverlayMode::detailed);
     save(L"compact.png", n, PerformanceOverlayMode::compact); save(L"full.png", n, PerformanceOverlayMode::full); save(L"empty.png", none, PerformanceOverlayMode::full);
     n.headset_fps = 0; n.budget_ms = 11.1; n = [&] { auto m = summarize(frames, 11.1); m.load = n.load; return m; }(); n.load.gpu_busy = 99;
     save(L"behind.png", n, PerformanceOverlayMode::full);
 }
-void run() { numbers(); headset(11); headset(12); }
+void costs() {
+    CheekyPerformanceOverlayLoadV1 load; CheekyFgPerformance fg; CheekyFgBatchTimingsV2 batch;
+    check(performance_overlay::passes(load, 0, 45, false, false, fg, batch, false, 0, false).empty(), "Nothing in use, nothing shown");
+    load.sr_focus_ms = 1.5; load.sr_periphery_ms = .5; load.sr_foveated = 1;
+    fg.gpu_valid = 1; fg.foveated_eyes = 2; fg.total_ms = 2; fg.center_ms = 1; fg.periphery_ms = .5; batch.valid = 1; batch.generated_count = 2; batch.optical_ms = .6;
+    const auto all = performance_overlay::passes(load, 91, 45, false, true, fg, batch, true, 8, true);
+    const auto near_to = [](double a, double b) { return std::abs(a - b) < 1e-9; };
+    check(all.size() == 3 && near_to(all[0].total, 4) && near_to(all[0].focus, 3) && all[0].split, "DLSS-SR counts both eyes");
+    check(near_to(all[1].total, 4.6) && near_to(all[1].focus, 2) && near_to(all[1].periphery, 1) && all[1].split, "Frame generation counts every generated frame and the flow once");
+    check(near_to(all[2].total, 8) && all[2].focus_only && !all[2].split, "Universal DLSS 5 is measured for both eyes at once");
+    load.sr_periphery_ms = 0; load.sr_periphery_view_ms = .7;
+    const auto quad = performance_overlay::passes(load, 180, 45, true, false, fg, batch, false, 0, false);
+    check(near_to(quad[0].focus, 3) && near_to(quad[0].periphery, 1.4), "Quad views: two calls for the focus, two for the wide picture");
+    check(runtime_needs_context11("Pimax OpenXR") && !runtime_needs_context11("SteamVR/OpenXR") && !runtime_needs_context11("VirtualDesktopXR (Bundled)"), "Only Pimax gets the game's D3D11 context held");
+    // The CPU time of a thread that works for a while and waits for a while.
+    performance_overlay::shared().mode = static_cast<std::uint32_t>(PerformanceOverlayMode::full);
+    performance_overlay::shared().threads = {};
+    LARGE_INTEGER a{}, b{}, f{}; QueryPerformanceCounter(&a); QueryPerformanceFrequency(&f); const auto tsc = __rdtsc();
+    for (int i = 0; i < 11; ++i) {
+        performance_overlay::frame_call(0); if (i == 10) break;
+        const auto until = [&](double ms) { LARGE_INTEGER s{}, t{}; QueryPerformanceCounter(&s); do QueryPerformanceCounter(&t); while ((t.QuadPart - s.QuadPart) * 1000.0 / f.QuadPart < ms); };
+        until(5); Sleep(15);
+    }
+    QueryPerformanceCounter(&b);
+    const auto cpu = performance_overlay::cpu_time(performance_overlay::shared().threads, (__rdtsc() - tsc) / ((b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart));
+    performance_overlay::shared().mode = 0;
+    check(cpu > 3.5 && cpu < 7, "CPU time counts work, not waiting");
+    std::cout << "PASS performance overlay costs, cpu_ms=" << cpu << " for 5 ms of work\n";
+}
+void run() { numbers(); costs(); headset(11); headset(12); }
 }

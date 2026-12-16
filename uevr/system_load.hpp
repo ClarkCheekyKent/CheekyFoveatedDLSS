@@ -2,6 +2,9 @@
 #include <windows.h>
 #include <pdh.h>
 #include <pdhmsg.h>
+#include <dxgi1_4.h>
+#include <wrl/client.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -11,21 +14,60 @@
 #include <string>
 #include <vector>
 #pragma comment(lib, "pdh.lib")
+#pragma comment(lib, "dxgi.lib")
 
 namespace cheeky::foveated_dlss {
 // Whole-system and game-process CPU/GPU load, sampled once per second on a
 // background thread (PDH GPU engine enumeration can take several ms, so it
-// never runs on the game's frame tick). GPU numbers follow Task Manager: an
-// engine's busy time is the sum over processes, the GPU is its busiest engine.
+// never runs on the game's frame tick). An engine's busy time is the sum over
+// processes. Rendering, frame generation and DLSS 5 run on separate engines at
+// the same time, so the busiest one alone (Task Manager's figure) leaves out
+// much of the work. NVIDIA's own counter gives the whole GPU; elsewhere it is
+// estimated from the engines.
 struct SystemLoadSample {
     bool valid{},gpu_valid{};
     std::uint64_t tick{},samples{};
     double cpu_total{},cpu_busiest_core{},cpu_process{}; // Percent; process is of all logical cores.
-    double gpu_busy{},gpu_game{};                       // Percent of the busiest render/compute engine on the game's adapter.
+    double gpu_busy{},gpu_game{};                       // Percent of the game's adapter, and the game's share of it.
+    // Percent by kind of engine, as Windows names them. There is no counter
+    // for the tensor cores: their work shows up in the engine that runs it.
+    double gpu_3d{},gpu_graphics{},gpu_compute{},gpu_flow{},gpu_copy{};
+    std::uint64_t vram_used{};                          // Bytes of the adapter's own memory, by every program; 0: unknown.
     double gpu_encode{};                                // Video encode engine (Virtual Desktop streaming).
     char gpu_engine[16]{};                              // Engine type of the busiest render/compute engine.
     double collect_ms{},collect_max_ms{};               // Last and worst PDH collection time.
 };
+
+// The share of time at least one engine works, if they overlap by chance.
+inline double any_busy(const std::vector<double>& engines) noexcept {
+    double idle=1;for(const auto percent:engines)idle*=1-std::clamp(percent,0.,100.)/100;
+    return 100*(1-idle);
+}
+
+// How busy the PC's only NVIDIA GPU is, from the driver's nvml.dll.
+class NvidiaLoad {
+public:
+    NvidiaLoad() noexcept {
+        library=LoadLibraryExW(L"nvml.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        const auto init=find<int(*)()>("nvmlInit_v2");const auto count=find<int(*)(unsigned*)>("nvmlDeviceGetCount_v2");
+        const auto first=find<int(*)(unsigned,void**)>("nvmlDeviceGetHandleByIndex_v2");
+        rates=find<int(*)(void*,unsigned*)>("nvmlDeviceGetUtilizationRates");
+        if(!init||!count||!first||!rates||init())return;
+        started=true;unsigned devices{};
+        if(count(&devices)||devices!=1||first(0,&device))device=nullptr;
+    }
+    ~NvidiaLoad(){if(started)if(const auto shutdown=find<int(*)()>("nvmlShutdown"))shutdown();if(library)FreeLibrary(library);}
+    NvidiaLoad(const NvidiaLoad&)=delete;NvidiaLoad& operator=(const NvidiaLoad&)=delete;
+    bool busy(double& percent) const noexcept {unsigned value[2]{};if(!device||rates(device,value))return false;percent=value[0];return true;} // GPU, memory.
+private:
+    template<class F> F find(const char* name) const noexcept {return library?reinterpret_cast<F>(GetProcAddress(library,name)):nullptr;}
+    HMODULE library{};void* device{};int(*rates)(void*,unsigned*){};bool started{};
+};
+inline bool nvidia_adapter(LUID luid) noexcept {
+    Microsoft::WRL::ComPtr<IDXGIFactory4> factory;Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;DXGI_ADAPTER_DESC1 desc{};
+    return SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))&&SUCCEEDED(factory->EnumAdapterByLuid(luid,IID_PPV_ARGS(&adapter)))&&
+        SUCCEEDED(adapter->GetDesc1(&desc))&&desc.VendorId==0x10DE;
+}
 
 class SystemLoadSampler {
 public:
@@ -65,16 +107,18 @@ private:
         return PdhGetFormattedCounterArrayW(counter,PDH_FMT_DOUBLE|PDH_FMT_NOCAP100,&bytes,&count,items)==ERROR_SUCCESS;
     }
     void run() noexcept {
-        PDH_HQUERY query{};PDH_HCOUNTER cores{},engines{};
+        PDH_HQUERY query{};PDH_HCOUNTER cores{},engines{},memory{};
         if(PdhOpenQueryW(nullptr,0,&query)==ERROR_SUCCESS){
             if(PdhAddEnglishCounterW(query,L"\\Processor(*)\\% Processor Time",0,&cores)!=ERROR_SUCCESS)cores=nullptr;
             if(PdhAddEnglishCounterW(query,L"\\GPU Engine(*)\\Utilization Percentage",0,&engines)!=ERROR_SUCCESS)engines=nullptr;
+            if(PdhAddEnglishCounterW(query,L"\\GPU Adapter Memory(*)\\Dedicated Usage",0,&memory)!=ERROR_SUCCESS)memory=nullptr;
             PdhCollectQueryData(query);
         }
         FILETIME idle0{},kernel0{},user0{},created{},exited{},pkernel0{},puser0{};
         GetSystemTimes(&idle0,&kernel0,&user0);GetProcessTimes(GetCurrentProcess(),&created,&exited,&pkernel0,&puser0);
         wchar_t pid_tag[32]{};swprintf_s(pid_tag,L"pid_%lu_",GetCurrentProcessId());
         std::vector<unsigned char> storage;std::uint64_t samples{};
+        const NvidiaLoad nvidia;LUID checked{};bool on_nvidia{};
         double collect_max{};
         const auto ms_since=[](LARGE_INTEGER start){LARGE_INTEGER now{},freq{};QueryPerformanceCounter(&now);QueryPerformanceFrequency(&freq);
             return 1000.*double(now.QuadPart-start.QuadPart)/double(freq.QuadPart);};
@@ -103,9 +147,13 @@ private:
                 if(cores&&formatted(cores,storage,items,count))
                     for(DWORD i=0;i<count;++i)if(items[i].FmtValue.CStatus==ERROR_SUCCESS&&!std::wcsstr(items[i].szName,L"_Total"))
                         next.cpu_busiest_core=(std::max)(next.cpu_busiest_core,items[i].FmtValue.doubleValue);
+                LUID adapter{};{std::lock_guard lock(mutex);adapter=luid;}
+                wchar_t luid_tag[64]{};
+                if(adapter.LowPart||adapter.HighPart)swprintf_s(luid_tag,L"luid_0x%08lX_0x%08lX_",static_cast<unsigned long>(adapter.HighPart),adapter.LowPart);
+                if(memory&&luid_tag[0]&&formatted(memory,storage,items,count))
+                    for(DWORD i=0;i<count;++i)if(items[i].FmtValue.CStatus==ERROR_SUCCESS&&std::wcsstr(items[i].szName,luid_tag))
+                        next.vram_used+=static_cast<std::uint64_t>(items[i].FmtValue.doubleValue);
                 if(engines&&formatted(engines,storage,items,count)){
-                    wchar_t luid_tag[64]{};{std::lock_guard lock(mutex);
-                        if(luid.LowPart||luid.HighPart)swprintf_s(luid_tag,L"luid_0x%08lX_0x%08lX_",static_cast<unsigned long>(luid.HighPart),luid.LowPart);}
                     // Engine key: everything after "luid_", e.g. luid_..._phys_0_eng_0_engtype_3D.
                     std::map<std::wstring,std::pair<double,double>> per_engine; // total, game
                     for(DWORD i=0;i<count;++i){
@@ -117,18 +165,29 @@ private:
                         e.first+=items[i].FmtValue.doubleValue;
                         if(name.find(pid_tag)==0)e.second+=items[i].FmtValue.doubleValue;
                     }
+                    std::vector<double> rendering;double busiest{},game{},all{};
                     for(const auto& [engine,value]:per_engine){
-                        if(engine.find(L"engtype_VideoEncode")!=std::wstring::npos){next.gpu_encode=(std::max)(next.gpu_encode,value.first);continue;}
-                        if(engine.find(L"engtype_Video")!=std::wstring::npos)continue; // Decode/processing.
-                        if(value.first>next.gpu_busy){
-                            next.gpu_busy=value.first;
-                            const auto type=engine.find(L"engtype_");
-                            const auto label=type==std::wstring::npos?std::wstring{}:engine.substr(type+8);
-                            for(std::size_t k=0;k+1<sizeof(next.gpu_engine)&&k<label.size();++k)next.gpu_engine[k]=char(label[k]<128?label[k]:'?');
+                        const auto type=engine.find(L"engtype_");
+                        const auto label=type==std::wstring::npos?std::wstring{}:engine.substr(type+8);
+                        const auto is=[&](const wchar_t* kind){return label.rfind(kind,0)==0;};
+                        if(is(L"VideoEncode")){next.gpu_encode=(std::max)(next.gpu_encode,value.first);continue;}
+                        if(is(L"Copy")){next.gpu_copy=(std::max)(next.gpu_copy,value.first);continue;}
+                        if(is(L"OFA")){next.gpu_flow=(std::max)(next.gpu_flow,value.first);continue;}
+                        if(is(L"3D"))next.gpu_3d+=value.first;
+                        else if(is(L"Graphics"))next.gpu_graphics+=value.first;
+                        else if(is(L"Compute")||is(L"Cuda"))next.gpu_compute+=value.first;
+                        else continue; // Video decode and other fixed-function units.
+                        rendering.push_back(value.first);all+=value.first;game+=value.second;
+                        if(value.first>busiest){
+                            busiest=value.first;
+                            for(std::size_t k=0;k+1<sizeof(next.gpu_engine);++k)next.gpu_engine[k]=k>=label.size()?'\0':label[k]<128?char(label[k]):'?';
                         }
-                        next.gpu_game=(std::max)(next.gpu_game,value.second);
                     }
-                    next.gpu_busy=(std::min)(next.gpu_busy,100.);next.gpu_encode=(std::min)(next.gpu_encode,100.);next.gpu_game=(std::min)(next.gpu_game,100.);
+                    if(adapter.LowPart!=checked.LowPart||adapter.HighPart!=checked.HighPart){checked=adapter;on_nvidia=nvidia_adapter(adapter);}
+                    if(!on_nvidia||!nvidia.busy(next.gpu_busy))next.gpu_busy=any_busy(rendering);
+                    if(all>0)next.gpu_game=next.gpu_busy*(std::min)(game/all,1.);
+                    for(auto* percent:{&next.gpu_busy,&next.gpu_encode,&next.gpu_copy,&next.gpu_flow,&next.gpu_3d,&next.gpu_graphics,&next.gpu_compute})
+                        *percent=(std::min)(*percent,100.);
                     next.gpu_valid=!per_engine.empty();
                 }
             }

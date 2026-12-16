@@ -24,14 +24,25 @@
 namespace cheeky::performance_card {
 using Microsoft::WRL::ComPtr;
 
+enum class RunState { off, waiting, running };
+// GPU time per game frame for both eyes, in ms. `split`: focus and periphery
+// were measured apart; what is left of the total is preparation and flow.
+struct Pass {
+    const wchar_t* name{};
+    double total{}, focus{}, periphery{};
+    bool split{}, focus_only{}; // focus_only: the periphery is left as it is.
+};
 struct Numbers {
     double game_fps{}, headset_fps{};  // headset_fps is 0 without frame generation.
     double frame_ms{}, low_fps{};      // Average frame time, and the slowest 1% of frames as a rate.
     double budget_ms{};                // Time the headset gives each game frame; 0: unknown.
     double missed{-1};                 // Percent of frames that took longer; -1: unknown.
     std::vector<float> frames;         // Recent frame times in ms, oldest first.
+    double cpu_ms{};                   // CPU time of the game's busiest frame thread; 0: unknown.
     CheekyPerformanceOverlayLoadV1 load;
     Dlss5RunState dlss5{};
+    RunState frame_gen{};
+    std::vector<Pass> passes;          // Only those in use.
 };
 inline constexpr std::size_t shown_frames = 150;
 // A frame counts as late when it clearly missed its refresh, not for jitter.
@@ -58,7 +69,11 @@ inline Numbers summarize(const std::vector<float>& frames, double budget_ms) {
 }
 
 struct Image { UINT width{}, height{}; std::vector<std::uint32_t> pixels; }; // BGRA, premultiplied, sRGB.
-inline SIZE card_size(PerformanceOverlayMode mode) { return mode == PerformanceOverlayMode::full ? SIZE{960, 502} : SIZE{800, 150}; }
+inline SIZE card_size(PerformanceOverlayMode mode) {
+    return mode == PerformanceOverlayMode::detailed ? SIZE{960, 812} : mode == PerformanceOverlayMode::full ? SIZE{960, 558} : SIZE{800, 150};
+}
+// How long the GPU worked on one game frame, for whichever program.
+inline double gpu_time(const Numbers& n) { return n.load.gpu_valid ? n.frame_ms * n.load.gpu_busy / 100 : 0; }
 
 // One thread only, with COM initialized.
 class Painter {
@@ -86,7 +101,7 @@ public:
         target->Clear(D2D1::ColorF(0, 0));
         const float w = static_cast<float>(size.cx), h = static_cast<float>(size.cy);
         frame(w, h);
-        mode == PerformanceOverlayMode::full ? full(n, w) : tiles(n, 34, 26, w - 68, false);
+        mode == PerformanceOverlayMode::compact ? tiles(n, 34, 26, w - 68, false) : full(n, w, mode == PerformanceOverlayMode::detailed);
         const bool drawn = SUCCEEDED(target->EndDraw());
         target.Reset(); brush.Reset();
         out.width = size.cx; out.height = size.cy;
@@ -143,11 +158,12 @@ private:
     }
     static std::wstring number(const wchar_t* pattern, double value) { wchar_t out[48]{}; swprintf_s(out, pattern, value); return out; }
 
-    static std::wstring memory(const CheekyPerformanceOverlayLoadV1& load) {
+    static std::wstring memory(std::uint64_t used, std::uint64_t all) {
         wchar_t out[48]{};
-        swprintf_s(out, L"%.1f of %.1f GB", load.vram_used / 1073741824.0, load.vram_budget / 1073741824.0);
+        swprintf_s(out, L"VRAM %.1f/%.1f GB", used / 1073741824.0, all / 1073741824.0);
         return out;
     }
+    static std::wstring time(double ms) { return ms > 0 ? number(L"%.1f ms", ms) : L""; }
 
     // Navy paper with the badge's double ring.
     void frame(float w, float h) {
@@ -157,39 +173,52 @@ private:
         target->DrawRoundedRectangle(rounded(8, 18), ink(cream, .35F), 1.5F);
     }
 
-    // Four large numbers; the full card adds a line under each.
+    // Four large numbers; the full card adds lines under each.
     void tiles(const Numbers& n, float x, float y, float w, bool details) {
         const auto& load = n.load;
         const bool behind = n.budget_ms > 0 && n.frame_ms > n.budget_ms * 1.08;
-        struct Tile { const wchar_t* label; std::wstring value; const wchar_t* unit; std::wstring detail; UINT32 color; };
+        struct Tile { const wchar_t* label; std::wstring value; const wchar_t* unit; UINT32 color; std::array<std::wstring, 3> details; };
+        const bool total = load.vram_total_used && load.vram_capacity;
         const auto heat = [](double percent) { return percent >= 95 ? red : percent >= 85 ? mustard : text; };
         const std::array<Tile, 4> all{{
-            {n.dlss5 == Dlss5RunState::running && !details ? L"GAME + DLSS 5" : L"GAME", n.game_fps > 0 ? number(L"%.0f", n.game_fps) : L"--", L"fps", n.frame_ms > 0 ? number(L"%.1f ms", n.frame_ms) : L"", behind ? red : mustard},
-            n.headset_fps > 0 ? Tile{L"HEADSET", number(L"%.0f", n.headset_fps), L"fps", L"with generated", sage}
-                : Tile{L"TARGET", n.budget_ms > 0 ? number(L"%.0f", 1000 / n.budget_ms) : L"--", L"fps", n.budget_ms > 0 ? number(L"%.1f ms", n.budget_ms) : L"", text},
-            {L"GPU", load.gpu_valid ? number(L"%.0f", load.gpu_busy) : L"--", L"%", load.vram_used && load.vram_budget ? memory(load) : L"", heat(load.gpu_valid ? load.gpu_busy : 0)},
-            {L"CPU", load.cpu_valid ? number(L"%.0f", load.cpu_total) : L"--", L"%", load.cpu_valid ? number(L"top core %.0f%%", load.cpu_busiest_core) : L"", text}}};
-        const float each = w / all.size();
-        for (std::size_t i = 0; i < all.size(); ++i) {
+            {n.dlss5 == Dlss5RunState::running && !details ? L"GAME + DLSS 5" : L"GAME", n.game_fps > 0 ? number(L"%.0f", n.game_fps) : L"--", L"fps", behind ? red : mustard, {time(n.frame_ms)}},
+            n.headset_fps > 0 && !details ? Tile{L"HEADSET", number(L"%.0f", n.headset_fps), L"fps", sage, {}}
+                : Tile{L"TARGET", n.budget_ms > 0 ? number(L"%.0f", 1000 / n.budget_ms) : L"--", L"fps", text, {time(n.budget_ms)}},
+            {L"GPU", load.gpu_valid ? number(L"%.0f", load.gpu_busy) : L"--", L"%", heat(load.gpu_valid ? load.gpu_busy : 0),
+                {time(gpu_time(n)), total ? memory(load.vram_total_used, load.vram_capacity) : load.vram_used && load.vram_budget ? memory(load.vram_used, load.vram_budget) : L"",
+                    total && load.vram_used ? number(L"game %.1f GB", load.vram_used / 1073741824.0) : L""}},
+            {L"CPU", load.cpu_valid ? number(L"%.0f", load.cpu_total) : L"--", L"%", text,
+                {time(n.cpu_ms), load.cpu_valid ? number(L"top core %.0f%%", load.cpu_busiest_core) : L""}}}};
+        // With details the GPU needs more room: its memory line is the longest.
+        const std::array<float, 4> widths = details ? std::array<float, 4>{w * .215F, w * .215F, w * .3F, w * .27F} : std::array<float, 4>{w / 4, w / 4, w / 4, w / 4};
+        float start = x;
+        for (std::size_t i = 0; i < all.size(); start += widths[i++]) {
             const auto& tile = all[i];
-            const float left = x + each * i + (i ? 20 : 0);
-            if (i) box(x + each * i, y + 4, 1.5F, details ? 124.F : 92.F, cream, .3F);
+            const float each = widths[i], left = start + (i ? 20 : 0);
+            if (i) box(start, y + 4, 1.5F, details ? 180.F : 92.F, cream, .3F);
             write_text(tile.label, Style::label, left, y, each, muted);
             const float end = left + write_text(tile.value, Style::number, left - 1, y + 21, each, tile.color);
             write_text(tile.unit, Style::detail, end + 5, y + 64, 60, muted);
-            if (details) write_text(tile.detail, Style::detail, left, y + 104, each, text);
+            float at = y + 104;
+            if (details) for (const auto& detail : tile.details) if (!detail.empty()) { write_text(detail, Style::detail, left, at, each, text); at += 28; }
         }
     }
 
-    void full(const Numbers& n, float w) {
+    void full(const Numbers& n, float w, bool detailed) {
         const float x = 38, width = w - 76;
         tiles(n, x, 30, width, true);
         // Each bar is one frame; the dashed line is the time the headset gives it.
-        const float top = 218, height = 200, bottom = top + height;
-        write_text(L"FRAME TIMES", Style::label, x, 182, width, muted);
+        const float line_y = 238, top = line_y + 36, height = detailed ? 140.F : 200.F, bottom = top + height;
+        write_text(L"FRAME TIMES", Style::label, x, line_y, width, muted);
+        float right = width;
         if (n.dlss5 != Dlss5RunState::off) {
             const bool running = n.dlss5 == Dlss5RunState::running;
-            write_text(running ? L"DLSS 5 RUNNING" : L"DLSS 5 ON, NOT RUNNING", Style::label, x, 182, width, running ? sage : red, DWRITE_TEXT_ALIGNMENT_TRAILING);
+            right -= write_text(running ? L"DLSS 5 RUNNING" : L"DLSS 5 ON, NOT RUNNING", Style::label, x, line_y, right, running ? sage : red, DWRITE_TEXT_ALIGNMENT_TRAILING) + 26;
+        }
+        if (n.frame_gen != RunState::off) {
+            const bool running = n.frame_gen == RunState::running;
+            const auto state = !running ? std::wstring(L"FRAME GEN ON, NOT RUNNING") : n.headset_fps > 0 ? number(L"FRAME GEN RUNNING, %.0f FPS", n.headset_fps) : L"FRAME GEN RUNNING";
+            write_text(state, Style::label, x, line_y, right, running ? sage : red, DWRITE_TEXT_ALIGNMENT_TRAILING);
         }
         box(x, top, width, height, deep, .75F);
         double highest = n.budget_ms > 0 ? n.budget_ms * 2.2 : 0;
@@ -213,6 +242,52 @@ private:
         pair(x, L"1% LOW", n.low_fps > 0 ? number(L"%.0f fps", n.low_fps) : L"--", text);
         pair(x + 250, L"LATE FRAMES", n.missed >= 0 ? number(L"%.1f%%", n.missed) : L"--", n.missed >= 5 ? red : text);
         pair(x + 552, L"TIME PER FRAME", n.budget_ms > 0 ? number(L"%.1f ms", n.budget_ms) : L"--", text);
+        if (detailed) { engines(n.load, x, bottom + 72, width); passes(n, x, bottom + 224, width); }
+    }
+
+    // How busy each kind of GPU engine is. They work at the same time, so
+    // they do not add up to the GPU's own number.
+    void engines(const CheekyPerformanceOverlayLoadV1& load, float x, float y, float width) {
+        box(x, y - 10, width, 1.5F, cream, .3F);
+        write_text(L"GPU ENGINES", Style::label, x, y, width, muted);
+        struct Engine { const wchar_t* name; double percent; };
+        const std::array<Engine, 6> all{{{L"3D", load.gpu_3d}, {L"GRAPHICS", load.gpu_graphics}, {L"COMPUTE", load.gpu_compute},
+            {L"OPTICAL FLOW", load.gpu_flow}, {L"VIDEO ENCODE", load.gpu_encode}, {L"COPY", load.gpu_copy}}};
+        constexpr float gap = 28;
+        const float each = (width - 2 * gap) / 3;
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            const float left = x + (each + gap) * (i % 3), top = y + 34 + 50 * static_cast<float>(i / 3);
+            write_text(all[i].name, Style::label, left, top + 1.5F, each, text);
+            write_text(load.gpu_valid ? number(L"%.0f%%", all[i].percent) : L"--", Style::detail, left, top, each, text, DWRITE_TEXT_ALIGNMENT_TRAILING);
+            box(left, top + 32, each, 6, deep, .75F);
+            if (load.gpu_valid) box(left, top + 32, each * static_cast<float>(std::clamp(all[i].percent, 0., 100.) / 100), 6, all[i].percent >= 95 ? mustard : sage);
+        }
+    }
+
+    // What the parts in use cost the GPU, side by side.
+    void passes(const Numbers& n, float x, float y, float width) {
+        box(x, y - 10, width, 1.5F, cream, .3F);
+        write_text(L"GPU TIME PER GAME FRAME, BOTH EYES", Style::label, x, y, width, muted);
+        if (n.passes.empty()) { write_text(L"No DLSS, frame generation or DLSS 5 running", Style::detail, x, y + 36, width, text); return; }
+        constexpr float gap = 28;
+        const float each = (width - 2 * gap) / 3;
+        for (std::size_t i = 0; i < n.passes.size() && i < 3; ++i) {
+            const auto& pass = n.passes[i];
+            const float left = x + (each + gap) * i;
+            float top = y + 34;
+            const auto row = [&](const wchar_t* name, const std::wstring& value, UINT32 color, bool part) {
+                write_text(name, part ? Style::detail : Style::label, left + (part ? 14 : 0), top + (part ? 0 : 1.5F), each, part ? muted : text);
+                write_text(value, Style::detail, left, top, each, color, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                top += part ? 26.F : 30.F;
+            };
+            row(pass.name, pass.total > 0 ? number(L"%.1f ms", pass.total) : L"measuring", mustard, false);
+            if (pass.total <= 0) continue;
+            if (pass.focus_only) { row(L"Focus", number(L"%.1f ms", pass.focus), text, true); row(L"Periphery", L"untouched", muted, true); }
+            if (!pass.split) continue;
+            row(L"Focus", number(L"%.1f ms", pass.focus), text, true);
+            row(L"Periphery", number(L"%.1f ms", pass.periphery), text, true);
+            if (const auto rest = pass.total - pass.focus - pass.periphery; rest >= .05) row(L"Flow and setup", number(L"%.1f ms", rest), text, true);
+        }
     }
 
     bool ready{};

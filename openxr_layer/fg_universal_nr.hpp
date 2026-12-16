@@ -17,7 +17,10 @@
 #include "stereo_alignment.hpp"
 #include "../shared/cheeky_nr_universal.hpp"
 #include "../shared/cheeky_fg_bridge.hpp"
+#include "../shared/cheeky_gpu_span.hpp"
+#include "fg_timing.hpp"
 #include <array>
+#include <atomic>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -63,6 +66,20 @@ struct UniversalNr12 {
     ComPtr<ID3D12CommandAllocator> allocators[list_count];ComPtr<ID3D12GraphicsCommandList> lists[list_count];
     ID3D12GraphicsCommandList* list{}; // The list being recorded.
     ComPtr<ID3D12Fence> fence;HANDLE event{};std::uint64_t serial{};
+    // GPU time of both eyes' vectors and DLSS-NR, only while the performance
+    // overlay shows it. Read when the next pair finds these lists retired.
+    static inline std::atomic<bool> measure{};
+    static inline std::atomic<float> measured_ms{};
+    static inline std::atomic<bool> measured_foveated{};
+    static inline std::atomic<std::uint64_t> measured_at{}; // GetTickCount64.
+    cheeky::gpu::Span spans[2];bool spans_used{};std::uint64_t frequency{};TimingAverage average;
+    void collect_time() noexcept {
+        if(!spans_used)return;
+        spans_used=false;double left{},right{};
+        const bool good=spans[0].collect(frequency,left)&&spans[1].collect(frequency,right);
+        if(!good)return;
+        average.add(left+right);measured_ms=float(average.mean());measured_at=GetTickCount64();
+    }
     UniversalNr12(){flow[0].label=L"NR left flow input list";flow[1].label=L"NR right flow input list";
         periphery[0].label=L"NR-shared left periphery flow input list";periphery[1].label=L"NR-shared right periphery flow input list";}
     UniversalNr12(const UniversalNr12&)=delete;UniversalNr12& operator=(const UniversalNr12&)=delete;
@@ -118,6 +135,7 @@ struct UniversalNr12 {
             wait();for(auto& a:allocators)a.Reset();for(auto& l:lists)l.Reset();list=nullptr;fence.Reset();serial=0;device=dev;queue=q;
             for(auto& v:vectors)v.Reset();
             zero_motion.Reset();zero_motion_upload.Reset();zero_motion_initialized=false;last_motion_mode=~0u;retained_raw={};
+            spans[0]={};spans[1]={};spans_used=false;average={};frequency=0;q->GetTimestampFrequency(&frequency);
         }
         if(!event&&!(event=CreateEventW(nullptr,FALSE,FALSE,nullptr)))return false;
         if(!fence&&FAILED(dev->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence))))return false;
@@ -128,6 +146,7 @@ struct UniversalNr12 {
         // Only this stage's previous lists must retire before their allocators
         // are reused; the next pair normally arrives long after.
         if(!wait())return false;
+        collect_time();
         for(unsigned i=0;i<list_count;++i)if(FAILED(allocators[i]->Reset())||FAILED(lists[i]->Reset(allocators[i].Get(),nullptr))){close_all();return false;}
         list=lists[0].Get();return true;
     }
@@ -326,9 +345,13 @@ struct UniversalNr12 {
         if(!submitted){close_all();out.reason="Universal DLSS 5 copy submission failed";return false;}
         if(submitted&&opts.motion==2)zero_motion_initialized=true;
         // Lists 1 and 2: each eye after only its own flow.
+        const bool timed=measure.load(std::memory_order_relaxed)&&frequency;
+        if(!timed)average={};
+        measured_foveated=opts.foveated!=0;
         for(unsigned eye=0;eye<2;++eye){
             auto& e=work[eye];list=lists[1+eye].Get();
             if(e.flow&&!flow[eye].consume()){e.flow=false;e.motion=nullptr;out.shared[eye]=false;out.reason="Universal DLSS 5 optical flow wait failed";}
+            const bool stamped=timed&&spans[eye].begin(in.device,list);
             if(e.flow&&!flow[eye].nr_vectors(list,vectors[eye].Get(),e.c,false)){
                 e.flow=false;e.motion=nullptr;out.shared[eye]=false;out.reason="Universal DLSS 5 vector conversion failed";}
             if(e.flow)transition(list,vectors[eye].Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -350,12 +373,14 @@ struct UniversalNr12 {
                 if(!out.evaluated[eye]&&!out.reason)out.reason="DLSS-NR rejected this eye; see the DLSS-NR runtime state";
             }
             if(e.flow)transition(list,vectors[eye].Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COMMON);
+            if(stamped)spans[eye].end(list);
             submit(1+eye);
         }
         list=lists[0].Get();
         if(FAILED(in.queue->Signal(fence.Get(),++serial))){--serial;}
         if(!submitted){out={};out.reason="Universal DLSS 5 recording failed";return false;}
         if(!good){out.color={};out.previous_copy={};out.shared={};out.periphery_shared={};}
+        spans_used=timed&&out.evaluated[0]&&out.evaluated[1];
         if(good)last_motion_mode=opts.motion;
         return good;
     }

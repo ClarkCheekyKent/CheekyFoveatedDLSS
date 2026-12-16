@@ -12,28 +12,132 @@ struct Shared {
     bool bgra{}, srgb{true};   // What the session's swapchain takes.
     std::atomic<std::uint32_t> mode{};
     std::atomic<std::int64_t> period_ns{};
-    std::atomic<bool> working{};
+    std::atomic<bool> working{}, quad_views{};
+    std::uint64_t frame_count{}; // Game frames since the overlay came on.
+    // CPU cycles of the threads that call xrWaitFrame, xrBeginFrame and
+    // xrEndFrame, since the last picture.
+    struct ThreadCost { DWORD id{}; ULONG64 last{}, cycles{}; unsigned frames{}; };
+    std::array<ThreadCost, 3> threads{};
 };
 // Never destroyed: the worker may outlive the layer's other statics.
 Shared& shared() { static auto* const state = new Shared; return *state; }
+
+// At the start of each of the game's frame calls, on the game's own thread: what
+// that thread has worked since its last such call, without any waiting.
+void frame_call(std::size_t call) noexcept {
+    auto& s = shared();
+    if (s.mode.load(std::memory_order_relaxed) < static_cast<std::uint32_t>(PerformanceOverlayMode::full)) return;
+    ULONG64 now{};
+    if (!QueryThreadCycleTime(GetCurrentThread(), &now)) return;
+    std::lock_guard lock(s.mutex);
+    auto& cost = s.threads[call];
+    const auto id = GetCurrentThreadId();
+    if (cost.id == id && now >= cost.last) { cost.cycles += now - cost.last; ++cost.frames; }
+    cost.id = id; cost.last = now;
+}
+// The busiest of those threads per frame, in ms.
+double cpu_time(const std::array<Shared::ThreadCost, 3>& threads, double cycles_per_ms) noexcept {
+    double most{};
+    for (const auto& t : threads) if (t.frames && cycles_per_ms > 0) most = std::max(most, t.cycles / double(t.frames) / cycles_per_ms);
+    return most;
+}
+
+// The parts in use and their GPU time per game frame. `calls` and `frames`:
+// DLSS-SR calls and game frames since the last picture.
+std::vector<cheeky::performance_card::Pass> passes(const CheekyPerformanceOverlayLoadV1& load, double calls, double frames, bool quad,
+    bool frame_gen, const CheekyFgPerformance& fg, const CheekyFgBatchTimingsV2& batch, bool dlss5, double layer_nr_ms, bool layer_nr_foveated) {
+    std::vector<cheeky::performance_card::Pass> out;
+    // Once per eye, once for both, or once per eye and zoom level.
+    const double per_frame = frames > 0 ? std::round(2 * calls / frames) / 2 : 0;
+    if (per_frame > 0) {
+        cheeky::performance_card::Pass pass{L"DLSS-SR"};
+        const bool wide = quad && per_frame >= 4; // Half of the calls are for the wide picture.
+        const double focus_calls = wide ? per_frame / 2 : per_frame;
+        pass.focus = load.sr_focus_ms * focus_calls;
+        pass.periphery = (load.sr_periphery_ms > 0 ? load.sr_periphery_ms : wide ? load.sr_periphery_view_ms : 0) * focus_calls;
+        pass.total = pass.focus > 0 ? pass.focus + pass.periphery : 0;
+        pass.split = pass.periphery > 0; pass.focus_only = !pass.split && load.sr_foveated;
+        out.push_back(pass);
+    }
+    if (frame_gen) {
+        cheeky::performance_card::Pass pass{L"FRAME GEN"};
+        const double generated = std::max(1U, batch.generated_count);
+        if (fg.gpu_valid) {
+            pass.total = fg.total_ms * generated + (batch.valid ? batch.optical_ms : 0);
+            pass.focus = fg.center_ms * generated; pass.periphery = fg.periphery_ms * generated;
+            // The native D3D11 path draws both in one go.
+            pass.split = fg.foveated_eyes && pass.focus > 0 && pass.periphery > 0;
+        }
+        out.push_back(pass);
+    }
+    if (dlss5) {
+        cheeky::performance_card::Pass pass{L"DLSS 5"};
+        const bool in_layer = layer_nr_ms > 0;
+        pass.total = pass.focus = in_layer ? layer_nr_ms : load.nr_ms * per_frame;
+        pass.focus_only = in_layer ? layer_nr_foveated : load.nr_foveated != 0;
+        out.push_back(pass);
+    }
+    return out;
+}
 
 DWORD WINAPI work(void* module) {
     auto& s = shared();
     const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
     try {
         cheeky::performance_card::Painter painter(static_cast<HMODULE>(module));
+        std::uint64_t last_calls{}, last_count{};
+        unsigned pictures{};
+        std::uint64_t last_tsc = __rdtsc();
+        LARGE_INTEGER last_time{}, frequency{};
+        QueryPerformanceCounter(&last_time); QueryPerformanceFrequency(&frequency);
         while (s.mode.load()) {
             const auto mode = static_cast<PerformanceOverlayMode>(s.mode.load());
             std::vector<float> frames;
             bool bgra{}, srgb{};
-            { std::lock_guard lock(s.mutex); frames = s.frames; bgra = s.bgra; srgb = s.srgb; }
+            std::uint64_t count{};
+            std::array<Shared::ThreadCost, 3> threads;
+            {
+                std::lock_guard lock(s.mutex);
+                frames = s.frames; bgra = s.bgra; srgb = s.srgb; count = s.frame_count; threads = s.threads;
+                for (auto& t : s.threads) { t.cycles = 0; t.frames = 0; }
+            }
             auto numbers = cheeky::performance_card::summarize(frames, s.period_ns.load() / 1e6);
             CheekyFgCadence cadence;
-            if (CheekyFG_GetCadenceV1(&cadence) && cadence.valid) numbers.headset_fps = cadence.unique_fps;
-            if (const auto runtime = GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll"))
+            const bool generating = CheekyFG_GetCadenceV1(&cadence) && cadence.valid;
+            if (generating) numbers.headset_fps = cadence.unique_fps;
+            if (const auto runtime = GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll")) {
                 if (const auto load = reinterpret_cast<CheekyPerformanceOverlayLoadFn>(GetProcAddress(runtime, "CheekyPerformanceOverlay_GetLoadV1"))) load(&numbers.load);
-            if (const auto runtime = GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll"))
                 if (const auto run = reinterpret_cast<CheekyNrRunStateFn>(GetProcAddress(runtime, "CheekyNR_GetRunStateV1"))) numbers.dlss5 = static_cast<Dlss5RunState>(run());
+                CheekyFgControl control;
+                const auto wanted = reinterpret_cast<CheekyFgControlFn>(GetProcAddress(runtime, "CheekyFG_GetControl"));
+                using cheeky::performance_card::RunState;
+                if (wanted && wanted(&control) && control.enabled) numbers.frame_gen = generating && cadence.generated_fps > 1 ? RunState::running : RunState::waiting;
+            }
+            const auto tsc = __rdtsc();
+            LARGE_INTEGER time{};
+            QueryPerformanceCounter(&time);
+            const double passed = (time.QuadPart - last_time.QuadPart) * 1000.0 / frequency.QuadPart;
+            numbers.cpu_ms = cpu_time(threads, passed > 0 ? (tsc - last_tsc) / passed : 0);
+            last_tsc = tsc; last_time = time;
+            using Universal = cheeky::fg::UniversalNr12;
+            Universal::measure = mode == PerformanceOverlayMode::detailed;
+            if (mode == PerformanceOverlayMode::detailed) {
+                CheekyFgPerformance fg; CheekyFgBatchTimingsV2 batch;
+                CheekyFG_GetPerformance(&fg); CheekyFG_GetBatchTimingsV2(&batch);
+                const bool fresh = GetTickCount64() - Universal::measured_at.load() < 2000;
+                numbers.passes = passes(numbers.load, last_calls && numbers.load.sr_calls > last_calls ? double(numbers.load.sr_calls - last_calls) : 0,
+                    double(count - last_count), s.quad_views, numbers.frame_gen == cheeky::performance_card::RunState::running, fg, batch,
+                    numbers.dlss5 == Dlss5RunState::running, fresh ? Universal::measured_ms.load() : 0, Universal::measured_foveated);
+            }
+            last_calls = numbers.load.sr_calls; last_count = count;
+            if (++pictures % 20 == 5) {
+                char costs[200]{}; int at{};
+                for (const auto& p : numbers.passes) at += std::max(0, _snprintf_s(costs + at, sizeof(costs) - at, _TRUNCATE, "; %ls %.2f ms, focus %.2f, periphery %.2f", p.name, p.total, p.focus, p.periphery));
+                log_startup("Performance overlay: game=%.1f fps headset=%.1f target=%.1f ms gpu=%.0f%% %.1f ms cpu=%.0f%% %.1f ms top_core=%.0f%% vram=%.1f of %.1f GB game=%.1f GB dlss5=%u frame_gen=%u%s\n",
+                    numbers.game_fps, numbers.headset_fps, numbers.budget_ms, numbers.load.gpu_busy, cheeky::performance_card::gpu_time(numbers), numbers.load.cpu_total, numbers.cpu_ms,
+                    numbers.load.cpu_busiest_core, numbers.load.vram_total_used / 1073741824.0, numbers.load.vram_capacity / 1073741824.0, numbers.load.vram_used / 1073741824.0,
+                    unsigned(numbers.dlss5), unsigned(numbers.frame_gen), costs);
+            }
             cheeky::performance_card::Image image;
             if (!painter.paint(numbers, mode, image)) break;
             cheeky::performance_card::to_swapchain(image, bgra, srgb);
@@ -44,6 +148,7 @@ DWORD WINAPI work(void* module) {
             for (ULONGLONG waited{}; waited < redraw_every && s.mode.load() == static_cast<std::uint32_t>(mode); waited += 50) Sleep(50);
         }
     } catch (...) {}
+    cheeky::fg::UniversalNr12::measure = false;
     if (com) CoUninitialize();
     s.working = false;
     FreeLibraryAndExitThread(static_cast<HMODULE>(module), 0);
@@ -198,7 +303,7 @@ bool update(SessionState& state, const Dispatch& d, XrCompositionLayerQuad& quad
         CheekyPerformanceOverlayOptionsV1 options;
         const auto runtime = GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll");
         const auto query = runtime ? reinterpret_cast<CheekyPerformanceOverlayOptionsFn>(GetProcAddress(runtime, "CheekyPerformanceOverlay_GetOptionsV1")) : nullptr;
-        if (!query || !query(&options) || options.mode > static_cast<std::uint32_t>(PerformanceOverlayMode::full)) options = {};
+        if (!query || !query(&options) || options.mode > static_cast<std::uint32_t>(PerformanceOverlayMode::detailed)) options = {};
         if (!options.mode) card.failed = false; // Turning it on again tries again.
         card.options = options;
     }
@@ -210,6 +315,7 @@ bool update(SessionState& state, const Dispatch& d, XrCompositionLayerQuad& quad
     const bool usable = mode != PerformanceOverlayMode::off && !card.failed && state.running && state.calibration_local_space &&
         (state.graphics_api == 11 || state.graphics_api == 12);
     s.mode = usable ? card.options.mode : 0;
+    s.quad_views = bool(state.quad_capture);
     if (!usable) {
         if (card.serial || card.next.swapchain) {
             hide(state, d);
@@ -225,11 +331,12 @@ bool update(SessionState& state, const Dispatch& d, XrCompositionLayerQuad& quad
             if (s.frames.size() >= 600) s.frames.erase(s.frames.begin(), s.frames.begin() + 100);
             s.frames.push_back(static_cast<float>(ms));
         }
+        ++s.frame_count;
         if (s.serial && s.serial != card.serial && s.image_mode == mode) image = s.image;
     }
     start_worker();
     const auto size = cheeky::performance_card::card_size(mode);
-    if (card.next.swapchain && card.next.width != static_cast<UINT>(size.cx)) { hide(state, d); return false; }
+    if (card.next.swapchain && (card.next.width != static_cast<UINT>(size.cx) || card.next.height != static_cast<UINT>(size.cy))) { hide(state, d); return false; }
     if (!create_chain(state, d, card.next, card.next_uploads, size.cx, size.cy) || !create_chain(state, d, card.shown, card.shown_uploads, size.cx, size.cy)) {
         report_menu_diagnostic("Performance overlay: the runtime has no swapchain for it");
         hide(state, d); card.failed = true;

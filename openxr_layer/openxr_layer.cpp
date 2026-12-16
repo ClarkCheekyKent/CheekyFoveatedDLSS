@@ -1912,6 +1912,8 @@ XrResult submit_menu_frame(const XrFrameEndInfo* info, const Dispatch& dispatch,
 }
 
 extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetCadenceV1(CheekyFgCadence* out) noexcept;
+extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetPerformance(CheekyFgPerformance* out) noexcept;
+extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetBatchTimingsV2(CheekyFgBatchTimingsV2* out) noexcept;
 #include "performance_overlay.inl"
 
 struct SnapshotSlot {
@@ -4570,6 +4572,7 @@ XrResult wait_frame_once(XrSession session,const XrFrameWaitInfo* info,XrFrameSt
 extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrWaitFrame(
     const XrSession session, const XrFrameWaitInfo* const info,
     XrFrameState* const state) {
+    performance_overlay::frame_call(0);
     settle_held_app_releases(session);
     const auto result=wait_frame_once(session,info,state,true);
     // With frame generation this is the longer time the game gets per frame.
@@ -4947,6 +4950,7 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetDirectOutputDetailsV1(
 }
 extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginFrame(
     const XrSession session, const XrFrameBeginInfo* info) {
+    performance_overlay::frame_call(1);
     settle_held_app_releases(session);
     PFN_xrBeginFrame next{};
     std::shared_ptr<cheeky::fg::Presenter> presenter;
@@ -4984,6 +4988,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
     const XrFrameEndInfo* const frame_end_info
 ) {
     struct AgeRetiredChains {XrSession session;~AgeRetiredChains(){age_retired_chains(session,false);}} age_retired{session};
+    performance_overlay::frame_call(2);
     settle_held_app_releases(session);
     std::shared_ptr<cheeky::quad_capture::Compositor> quad;
     std::shared_ptr<cheeky::fg::Presenter> quad_presenter;

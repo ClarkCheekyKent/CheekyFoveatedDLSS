@@ -436,7 +436,7 @@ void update_settings(const Settings& settings) noexcept {
         ? std::clamp(settings.gaze_fallback_fixed_offset, -1.0F, 1.0F) : 0.0F);
     preview_gaze_fallback.store(gaze_fallback_preview_enabled(settings), std::memory_order_release);
     const auto degrees = [](float value, float low, float high, float fallback) { return std::isfinite(value) ? std::clamp(value, low, high) : fallback; };
-    performance_overlay_mode.store(settings.performance_overlay <= 2U ? settings.performance_overlay : 0U);
+    performance_overlay_mode.store(settings.performance_overlay <= static_cast<std::uint32_t>(PerformanceOverlayMode::detailed) ? settings.performance_overlay : 0U);
     store_float(performance_overlay_size_bits, degrees(settings.performance_overlay_size, performance_overlay_min_size, performance_overlay_max_size, 22));
     store_float(performance_overlay_height_bits, degrees(settings.performance_overlay_height, -performance_overlay_max_height, performance_overlay_max_height, -22));
     store_float(performance_overlay_side_bits, degrees(settings.performance_overlay_side, -performance_overlay_max_side, performance_overlay_max_side, 0));
