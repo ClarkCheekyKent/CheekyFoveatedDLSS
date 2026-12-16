@@ -3,6 +3,7 @@
 // CheekyFoveatedDLSS.ini, so the app needs no code of its own per setting.
 // Labels follow the in-game F8 menu (standalone/overlay_ui.cpp).
 #include "../shared/fg_methods.hpp"
+#include "../shared/performance_overlay.hpp"
 #include <map>
 #include <span>
 #include <string>
@@ -19,7 +20,7 @@ inline unsigned method_of(const Values& values, std::string_view key) { return s
 
 struct Option { int value; const wchar_t* label; };
 enum class RowKind { heading, note, toggle, slider, choice };
-enum class Unit { percent, times, milliseconds, offset };
+enum class Unit { percent, times, milliseconds, offset, degrees };
 struct Row {
     RowKind kind{};
     const char* key{};
@@ -57,6 +58,7 @@ inline constexpr Option nr_preset[]{{0, L"Default"}, {1, L"A (Original)"}, {2, L
 inline constexpr Option nr_style[]{{0, L"Standard"}, {1, L"Natural"}, {2, L"Cinematic"}};
 inline constexpr Option passes[]{{1, L"1"}, {2, L"2"}, {3, L"3"}};
 inline constexpr Option center_mode[]{{0, L"Fixed"}, {1, L"Eye tracking"}, {2, L"Simulated"}};
+inline constexpr Option overlay[]{{0, L"Off"}, {1, L"Compact"}, {2, L"Full"}};
 inline constexpr Option pattern[]{{0, L"Figure eight (8 s)"}, {1, L"Slow sweep (20 s)"}, {2, L"Jump every 2 s"}, {3, L"Jump every 8 s"}, {4, L"Tracking loss"}, {5, L"Hold center"}};
 }
 
@@ -72,6 +74,7 @@ inline bool periphery_flow(V v) { return fg_foveated(v) && cheeky_fg_optical(met
 inline bool universal(V v) { return value_of(v, "NrProcessingOrder") == 2; }
 inline bool nr_foveated(V v) { return is_on(v, "NrFoveated"); }
 inline bool nr_own_region(V v) { return nr_foveated(v) && !is_on(v, "NrUseSrFoveation"); }
+inline bool overlay(V v) { return value_of(v, "PerformanceOverlay") != 0; }
 inline bool fixed(V v) { return value_of(v, "CenterMode") == 0; }
 inline bool gaze(V v) { return !fixed(v); }
 inline bool simulated(V v) { return value_of(v, "CenterMode") == 2; }
@@ -186,6 +189,12 @@ inline const std::vector<Row>& headset() {
         slider("GazeHoldMs", L"Hold through blinks", 0, 1000, 10, Unit::milliseconds, L"", shown::gaze),
         slider("GazeFallbackFixedOffset", L"Height without a signal", -1, 1, .01F, Unit::offset, L"Negative is higher.", shown::gaze),
         toggle("IndependentOpenXRGaze", L"Separate eye-tracking input", L"Only for games without OpenXR input. Restart the game after changing it."),
+        heading(L"Performance overlay"),
+        choice("PerformanceOverlay", L"Show in the headset", choices::overlay, L"A card with frame rate, GPU and CPU load. Full adds frame times and video memory. OpenXR games in DX11 or DX12."),
+        slider("PerformanceOverlaySize", L"Size", performance_overlay_min_size, performance_overlay_max_size, 1, Unit::degrees, L"", shown::overlay),
+        slider("PerformanceOverlayHeight", L"Height", -performance_overlay_max_height, performance_overlay_max_height, 1, Unit::degrees, L"Negative is lower. 0 is straight ahead.", shown::overlay),
+        slider("PerformanceOverlaySide", L"Side", -performance_overlay_max_side, performance_overlay_max_side, 1, Unit::degrees, L"Negative is left.", shown::overlay),
+        heading(L"More"),
         note(L"Eye calibration and quad-view assignment are in the game's F8 menu."),
     };
     return rows;

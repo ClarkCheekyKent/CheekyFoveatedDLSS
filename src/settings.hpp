@@ -157,6 +157,10 @@ struct Settings {
     float gaze_hold_ms{400.0F};
     std::uint32_t gaze_quantization_pixels{8U};
 
+    // The card in the headset with frame rate and load: 0 off, 1 compact, 2 full; its width and place in degrees.
+    std::uint32_t performance_overlay{};
+    float performance_overlay_size{22}, performance_overlay_height{-22}, performance_overlay_side{};
+
     bool nr_enabled{false};
     NrProcessingOrder nr_processing_order{NrProcessingOrder::after_upscaling};
     bool nr_foveated{true};

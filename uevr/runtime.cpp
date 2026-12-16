@@ -6,6 +6,7 @@
 #include "frame_cadence.hpp"
 #include "gpu_memory.hpp"
 #include "system_load.hpp"
+#include "../shared/performance_overlay.hpp"
 #include "support_bundle.hpp"
 #include "eye_calibration_capture.hpp"
 #include <shellapi.h>
@@ -933,6 +934,25 @@ extern "C" __declspec(dllexport) bool CheekyUEVR_PublishRenderingMode(std::uint6
         const auto effective_mode=s.graphics_ready && s.renderer == 1 ? mode : UINT32_MAX;
         publish_afw_rendering_mode(effective_mode);
         fg_uevr_mode_published(effective_mode);
+        return true;
+    } catch (...) { return false; }
+}
+extern "C" __declspec(dllexport) bool __cdecl CheekyPerformanceOverlay_GetOptionsV1(CheekyPerformanceOverlayOptionsV1* out) noexcept {
+    if (!out || out->abi != 1 || out->size < sizeof(*out)) return false;
+    const auto settings = configured_settings();
+    out->mode = settings.performance_overlay;
+    out->degrees = settings.performance_overlay_size; out->height = settings.performance_overlay_height; out->side = settings.performance_overlay_side;
+    return true;
+}
+extern "C" __declspec(dllexport) bool __cdecl CheekyPerformanceOverlay_GetLoadV1(CheekyPerformanceOverlayLoadV1* out) noexcept {
+    if (!out || out->abi != 1 || out->size < sizeof(*out)) return false;
+    try {
+        auto& s = state();
+        const auto load = system_load().latest();
+        out->cpu_valid = load.valid; out->gpu_valid = load.valid && load.gpu_valid;
+        out->cpu_total = load.cpu_total; out->cpu_busiest_core = load.cpu_busiest_core; out->gpu_busy = load.gpu_busy;
+        std::lock_guard lock(s.mutex);
+        if (s.memory.local.valid) { out->vram_used = s.memory.local.usage; out->vram_budget = s.memory.local.budget; }
         return true;
     } catch (...) { return false; }
 }

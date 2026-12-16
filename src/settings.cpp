@@ -2,9 +2,11 @@
 #include "quad_view_bridge.hpp"
 #include "reflex_override_state.hpp"
 #include "../shared/fg_dlssg_preset.hpp"
+#include "../shared/performance_overlay.hpp"
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cstring>
 #include <cmath>
 #include <deque>
@@ -87,6 +89,8 @@ std::atomic<std::uint32_t> simulation_pattern{};
 std::atomic<bool> show_next_jump_target{true};
 std::atomic<std::uint32_t> gaze_smoothing_ms_bits{0x41A00000U};
 std::atomic<std::uint32_t> gaze_fallback_fixed_offset_bits{};
+std::atomic<std::uint32_t> performance_overlay_mode{}, performance_overlay_size_bits{std::bit_cast<std::uint32_t>(22.0F)},
+    performance_overlay_height_bits{std::bit_cast<std::uint32_t>(-22.0F)}, performance_overlay_side_bits{};
 std::atomic<bool> preview_gaze_fallback{false};
 std::atomic<std::uint32_t> gaze_hold_ms_bits{0x43C80000U};
 std::atomic<std::uint32_t> gaze_quantization_pixels{8U};
@@ -245,6 +249,10 @@ Settings configured_settings() noexcept {
     settings.quad_saved_roles=quad_saved_roles;settings.quad_saved_source_count=quad_saved_source_count;
     settings.independent_openxr_gaze = independent_openxr_gaze.load(std::memory_order_acquire);
     settings.gaze_fallback_fixed_offset = load_float(gaze_fallback_fixed_offset_bits);
+    settings.performance_overlay = performance_overlay_mode.load();
+    settings.performance_overlay_size = load_float(performance_overlay_size_bits);
+    settings.performance_overlay_height = load_float(performance_overlay_height_bits);
+    settings.performance_overlay_side = load_float(performance_overlay_side_bits);
     settings.preview_gaze_fallback = preview_gaze_fallback.load(std::memory_order_acquire);
     settings.gaze_smoothing_ms = load_float(gaze_smoothing_ms_bits);
     settings.gaze_hold_ms = load_float(gaze_hold_ms_bits);
@@ -427,6 +435,11 @@ void update_settings(const Settings& settings) noexcept {
     store_float(gaze_fallback_fixed_offset_bits, std::isfinite(settings.gaze_fallback_fixed_offset)
         ? std::clamp(settings.gaze_fallback_fixed_offset, -1.0F, 1.0F) : 0.0F);
     preview_gaze_fallback.store(gaze_fallback_preview_enabled(settings), std::memory_order_release);
+    const auto degrees = [](float value, float low, float high, float fallback) { return std::isfinite(value) ? std::clamp(value, low, high) : fallback; };
+    performance_overlay_mode.store(settings.performance_overlay <= 2U ? settings.performance_overlay : 0U);
+    store_float(performance_overlay_size_bits, degrees(settings.performance_overlay_size, performance_overlay_min_size, performance_overlay_max_size, 22));
+    store_float(performance_overlay_height_bits, degrees(settings.performance_overlay_height, -performance_overlay_max_height, performance_overlay_max_height, -22));
+    store_float(performance_overlay_side_bits, degrees(settings.performance_overlay_side, -performance_overlay_max_side, performance_overlay_max_side, 0));
     show_next_jump_target.store(settings.show_next_jump_target, std::memory_order_release);
     simulation_pattern.store(std::min(settings.simulation_pattern, 5U), std::memory_order_release);
     store_float(

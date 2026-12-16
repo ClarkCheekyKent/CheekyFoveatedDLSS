@@ -78,6 +78,18 @@ For OpenXR, install the layer and your adapter from the same release using `Chee
 
 The **Diagnostics** and **Performance** panels show whether DLSS interception is active, the received resolutions and crop, call counts, GPU timing, and the last NGX result. If the panel remains on “Waiting for the first DLSS evaluation,” confirm that DLSS is enabled in the game and that ReShade was installed for the correct API.
 
+### Performance overlay
+
+A card in the headset with the game's frame rate, the headset's frame rate with
+frame generation (the game's target without it), and GPU and CPU load. The full
+card adds frame times, the slowest 1% of frames, late frames and video memory.
+A frame counts as late when it takes 1.3 times the time the headset gives it.
+The dashed line in the graph is that time.
+
+Turn it on in the Companion app under **Headset**, or in the F8 menu under
+**General**. It is off by default, and works in OpenXR games in DX11 and DX12.
+Straight ahead is where the headset was last recentered.
+
 ## Experimental DLSS-NR support
 
 DLSS-NR support is experimental. It is not expected to work correctly in every game, and some of the exposed tuning sliders may have little or no effect depending on the title and the data it supplies.

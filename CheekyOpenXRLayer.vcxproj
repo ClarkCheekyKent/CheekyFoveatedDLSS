@@ -49,6 +49,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="openxr_layer\openxr_layer.cpp" />
+    <ResourceCompile Include="openxr_layer\openxr_layer.rc" />
     <ClCompile Include="openxr_layer\dlssg_worker.cpp" />
     <ClCompile Include="openxr_layer\fg_focus.cpp" />
     <ClInclude Include="openxr_layer\projection_selection.hpp" />

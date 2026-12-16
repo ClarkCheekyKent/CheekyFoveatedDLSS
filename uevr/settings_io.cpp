@@ -100,6 +100,7 @@ std::string_view setting_group(std::string_view key) {
     if(key.starts_with("Quad"))return "gaze";
     if (key.starts_with("Fg")) return "fg";
     if (key.starts_with("Nr")) return "nr";
+    if (key.starts_with("PerformanceOverlay")) return "overlay";
     for (const auto gaze : {"XOffset", "HeightOffset", "InvertStereoXOffset", "CenterMode",
             "AutoStereoAlignment", "EyeCalibrationContinuous", "EyeCalibrationMethod", "EyeCalibrationLearnedMethod", "EyeCalibrationLearnedSignature", "EyeCalibrationLearnedSessions", "AlignedHeightOffset", "ShowNextJumpTarget", "SimulationPattern",
             "ManualStereoMapping", "ManualStereoRightFirst", "ManualQuadViewAssignment", "ShowQuadViewNumbers", "IndependentOpenXRGaze",

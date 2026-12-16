@@ -1,5 +1,6 @@
 #include "runtime_api.hpp"
 #include "settings_io.hpp"
+#include "../shared/performance_overlay.hpp"
 #include "processing_owner.hpp"
 #include "late_attach_tests.hpp"
 #include "runtime_search.hpp"
@@ -338,6 +339,13 @@ void settings_tests(const std::filesystem::path& root) {
         preview.gaze_fallback_fixed_offset == -.3F && !preview.preview_gaze_fallback &&
         serialize_settings(configured_settings()).find("PreviewGazeFallback") == std::string::npos,
         "The offset roundtrips through the profile and preview starts off");
+    require(!Settings{}.performance_overlay, "The performance overlay starts off");
+    require(set_named_setting(preview, "PerformanceOverlay", "2") && set_named_setting(preview, "PerformanceOverlaySize", "30") &&
+        set_named_setting(preview, "PerformanceOverlayHeight", "-99") && set_named_setting(preview, "PerformanceOverlaySide", "12"), "Performance overlay settings are known");
+    update_settings(preview);
+    require(write_settings_file(path, configured_settings(), error) && read_settings_file(path, preview, error) && preview.performance_overlay == 2 &&
+        preview.performance_overlay_size == 30 && preview.performance_overlay_height == -performance_overlay_max_height && preview.performance_overlay_side == 12,
+        "The performance overlay roundtrips within its limits");
     update_settings(s); set_processing_allowed(false);
     require(!current_settings().enabled && configured_settings().width == s.width, "Detach preserves configured settings");
     set_processing_allowed(true);

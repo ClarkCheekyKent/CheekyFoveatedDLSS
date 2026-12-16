@@ -26,6 +26,7 @@
 #include "../shared/openxr_menu_bridge.hpp"
 #include "../standalone/menu_backend.hpp"
 #include "menu_geometry.hpp"
+#include "performance_card.hpp"
 #include "../src/realvr_runtime.hpp"
 #include "../src/d3d12_native.hpp"
 #include <wrl/client.h>
@@ -549,6 +550,15 @@ struct SessionState {
         XrExtent2Df size{};
     } menu, cached_menu; // Updates never acquire the currently published chain.
     Menu cursor_menu; // Static pixels; only the quad pose changes per headset tick.
+    struct PerformanceCard {
+        Menu next, shown; // As with the menu, updates never acquire the chain being shown.
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> next_uploads, shown_uploads;
+        CheekyPerformanceOverlayOptionsV1 options;
+        std::uint64_t serial{}; // Of the shown picture; 0: none yet.
+        ULONGLONG next_options{};
+        std::int64_t last_frame{};
+        bool failed{};
+    } performance_card;
     Microsoft::WRL::ComPtr<ID3D12Resource> cursor_upload;
     bool cursor_ready{}, cursor_failed{}, cursor_controller_drag{};
     struct LocatedProjection {
@@ -1060,6 +1070,9 @@ struct PublishedMenu {
     XrSwapchain cursor_swapchain{XR_NULL_HANDLE};
     XrCompositionLayerQuad cursor_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
     bool cursor_visible{}, cursor_controller_drag{};
+    XrCompositionLayerQuad card_layer{XR_TYPE_COMPOSITION_LAYER_QUAD}; // The performance overlay.
+    bool card_visible{};
+    std::uint32_t card_max_layers{};
 };
 void update_presenter_menu_cursor(XrSession, const XrFrameEndInfo*, PublishedMenu&);
 std::mutex published_menu_mutex;
@@ -1105,13 +1118,16 @@ XrResult presenter_end_frame_with_menu_locked(const XrSession session, const XrF
     }
     if (info && menu.swapchain) update_presenter_menu_cursor(session, info, menu);
     const auto count = menu.cylinder ? 1U : static_cast<std::uint32_t>(menu.strips.size());
-    if (!info || menu.swapchain == XR_NULL_HANDLE || !count || (info->layerCount && !info->layers) ||
-        info->layerCount + count > menu.max_layers) return menu.next(session, info);
+    const bool card = info && menu.card_visible && info->layerCount + 1 <= menu.card_max_layers;
+    const bool panel = info && menu.swapchain != XR_NULL_HANDLE && count && info->layerCount + card + count <= menu.max_layers;
+    if ((!card && !panel) || (info->layerCount && !info->layers)) return menu.next(session, info);
     std::vector<const XrCompositionLayerBaseHeader*> layers;
     if (info->layerCount) layers.assign(info->layers, info->layers + info->layerCount);
-    if (menu.cylinder) layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&menu.cylinder_layer));
+    if (card) layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&menu.card_layer));
+    if (!panel) {}
+    else if (menu.cylinder) layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&menu.cylinder_layer));
     else for (const auto& strip : menu.strips) layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&strip));
-    if (menu.cursor_visible && menu.cursor_swapchain && layers.size() < menu.max_layers)
+    if (panel && menu.cursor_visible && menu.cursor_swapchain && layers.size() < menu.max_layers)
         layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&menu.cursor_layer));
     auto forwarded = *info;
     forwarded.layerCount = static_cast<std::uint32_t>(layers.size());
@@ -1129,6 +1145,7 @@ void destroy_menu(SessionState::Menu& menu, const Dispatch& dispatch) noexcept {
             if (published.second.cursor_swapchain == menu.swapchain) {
                 published.second.cursor_swapchain = XR_NULL_HANDLE; published.second.cursor_visible = false;
             }
+            if (published.second.card_layer.subImage.swapchain == menu.swapchain) published.second.card_visible = false;
         }
     }
     // Resize/session teardown only: allocators and static cursor uploads must
@@ -1841,6 +1858,9 @@ XrResult submit_menu_frame(const XrFrameEndInfo* info, const Dispatch& dispatch,
     state.menu.anchored = state.cached_menu.anchored;
     return submit_menu_layers(info, state, presenter, state.cached_menu, end);
 }
+
+extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetCadenceV1(CheekyFgCadence* out) noexcept;
+#include "performance_overlay.inl"
 
 struct SnapshotSlot {
     std::atomic<std::uint32_t> readers{};
@@ -2950,6 +2970,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
                 destroy_menu(session_it->second.menu, dispatch);
                 destroy_menu(session_it->second.cached_menu, dispatch);
                 destroy_menu(session_it->second.cursor_menu, dispatch);
+                destroy_menu(session_it->second.performance_card.next, dispatch);
+                destroy_menu(session_it->second.performance_card.shown, dispatch);
                 session_it->second.calibration.destroy(cheeky::openxr_calibration::bridge());
                 if(session_it->second.fg)retired_presenters.push_back(std::move(session_it->second.fg));
                 session_it = sessions.erase(session_it);
@@ -3192,6 +3214,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
         destroy_menu(session_it->second.menu, dispatch);
         destroy_menu(session_it->second.cached_menu, dispatch);
         destroy_menu(session_it->second.cursor_menu, dispatch);
+        destroy_menu(session_it->second.performance_card.next, dispatch);
+        destroy_menu(session_it->second.performance_card.shown, dispatch);
         gaze_space = session_it->second.gaze_space;
         calibration_local_space = session_it->second.calibration_local_space;
         menu_aim_spaces = session_it->second.menu_aim_spaces;
@@ -4484,7 +4508,10 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrWaitFrame(
     const XrSession session, const XrFrameWaitInfo* const info,
     XrFrameState* const state) {
     settle_held_app_releases(session);
-    return wait_frame_once(session,info,state,true);
+    const auto result=wait_frame_once(session,info,state,true);
+    // With frame generation this is the longer time the game gets per frame.
+    if(XR_SUCCEEDED(result)&&state)performance_overlay::shared().period_ns=state->predictedDisplayPeriod;
+    return result;
 }
 XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const info,
     XrFrameState* const state,const bool retry) {
@@ -4928,7 +4955,9 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
             // The menu is ready; composition and FG pacing must not hold up recenter or teardown.
             if(menu_lock.owns_lock())menu_lock.unlock();
             return quad_capture_end(session,info,quad_dispatch,quad,quad_presenter);};
-        const auto result=menu_session?submit_menu_frame(frame_end_info,quad_dispatch,*menu_session,bool(quad_presenter),compose)
+        performance_overlay::Frame with_card;
+        const auto* shown_info=menu_session?with_card.apply(frame_end_info,*menu_session,quad_dispatch,bool(quad_presenter)):frame_end_info;
+        const auto result=menu_session?submit_menu_frame(shown_info,quad_dispatch,*menu_session,bool(quad_presenter),compose)
                                       :compose(frame_end_info);
         if(trace_transition())log_startup("FG-TRANSITION xrEndFrame quad thread=%lu path=%s result=%d\n",GetCurrentThreadId(),
             quad_presenter?"presenter":"native",int(result));
@@ -5006,7 +5035,9 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
         // The app's own frame references its images: they go to the runtime first.
         forward_held_app_releases(AppReleaseForward::passthrough);
         return next(session,info);};
-    const auto result = menu_session ? submit_menu_frame(frame_end_info,menu_dispatch,*menu_session,bool(presenter),downstream)
+    performance_overlay::Frame with_card;
+    const auto* shown_info = menu_session ? with_card.apply(frame_end_info, *menu_session, menu_dispatch, bool(presenter)) : frame_end_info;
+    const auto result = menu_session ? submit_menu_frame(shown_info,menu_dispatch,*menu_session,bool(presenter),downstream)
                                      : downstream(frame_end_info);
     menu_lock.unlock();
     std::unique_lock lock(state_mutex);

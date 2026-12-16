@@ -42,7 +42,7 @@ const PageInfo pages[]{{Page::overview, L"Overview", L"", t::accent, t::maroon, 
     {Page::upscaling, L"Upscaling", L"Full quality where you look, less work around it", t::upscaling, t::upscaling_block, rows::upscaling, "Enabled"},
     {Page::frame_gen, L"Frame Gen", L"Extra frames between the game's own", t::frame_gen, t::frame_gen_block, rows::frame_gen, "FgEnabled"},
     {Page::dlss5, L"DLSS 5", L"Neural rendering for the headset image", t::dlss5, t::dlss5_block, rows::dlss5, "NrEnabled"},
-    {Page::headset, L"Headset", L"Where the focus area sits in each eye", t::headset, t::headset_block, rows::headset, nullptr}};
+    {Page::headset, L"Headset", L"Focus area, eye tracking and the performance overlay", t::headset, t::headset_block, rows::headset, nullptr}};
 const PageInfo& info(Page page) { return pages[static_cast<int>(page)]; }
 
 // Something that reacts to the pointer or keyboard, recorded as it is drawn.
@@ -98,6 +98,7 @@ std::wstring slider_text(const Row& row, double value) {
     case Unit::percent: return format(row.step < .01F ? L"%.1f%%" : L"%.0f%%", value * 100);
     case Unit::times: return format(L"%.2fx", value);
     case Unit::milliseconds: return format(L"%.0f ms", value);
+    case Unit::degrees: return format(L"%.0f\u00B0", value);
     default: return std::abs(value) < .005 ? L"0" : format(L"%+.2f", value);
     }
 }
@@ -629,7 +630,8 @@ std::vector<Tile> tiles(Page page) {
     default: return {
         {L"Focus follows", value_of(v, "CenterMode") != 0 ? chosen("CenterMode", choices::center_mode) + L"\nSmoothing " + format(L"%.0f ms", value_of(v, "GazeSmoothingMs"))
             : std::wstring(L"Nothing, it stays in place"), L""},
-        {L"Eye alignment", is_on(v, "AutoStereoAlignment") ? L"Automatic" : L"Set by hand", L""}};
+        {L"Eye alignment", is_on(v, "AutoStereoAlignment") ? L"Automatic" : L"Set by hand", L""},
+        {L"Performance overlay", chosen("PerformanceOverlay", choices::overlay), L"Performance overlay"}};
     }
 }
 float draw_section(Page page, float x, float y, float width) {

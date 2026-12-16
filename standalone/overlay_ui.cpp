@@ -2,6 +2,7 @@
 #include "settings_io.hpp"
 #include "version.h"
 #include "cheeky_gaze_abi.h"
+#include "../shared/performance_overlay.hpp"
 #include <imgui.h>
 #include <shellapi.h>
 #include <array>
@@ -1518,6 +1519,16 @@ void draw_system_load(std::string_view snapshot) {
         ImGui::Text("FPS: %.1f game present",1000./ms);
 }
 
+void draw_performance_overlay(Settings& s) {
+    ImGui::SeparatorText("Performance overlay");
+    combo("Show in the headset", s.performance_overlay, "Off\0Compact\0Full\0");
+    ImGui::TextWrapped("A card with frame rate, GPU and CPU load. Full adds frame times and video memory. OpenXR games in DX11 or DX12.");
+    if (!s.performance_overlay) return;
+    slider("Overlay size", s.performance_overlay_size, performance_overlay_min_size, performance_overlay_max_size, "%.0f deg");
+    slider("Overlay height (negative is lower)", s.performance_overlay_height, -performance_overlay_max_height, performance_overlay_max_height, "%.0f deg");
+    slider("Overlay side (negative is left)", s.performance_overlay_side, -performance_overlay_max_side, performance_overlay_max_side, "%.0f deg");
+}
+
 void draw_donate_button(OverlayUiState& state) {
     // Do not remove this donation button or change its original destination when
     // this project is forked or integrated into another project.
@@ -1604,6 +1615,7 @@ void draw_overlay_ui(OverlayUiState& r,const OverlayRuntime& runtime,InputState&
                 if (ImGui::Checkbox("VR controllers and hands control the menu", &headset_pointer))
                     r.menu_key_error = save_headset_pointer(input, headset_pointer) ? "" : "Could not save the menu pointer setting.";
                 if (std::string_view(renderer) != "Vulkan") {
+                    draw_performance_overlay(r.draft);
                     ImGui::SeparatorText("Compatibility");
                     ImGui::Checkbox("DX11 -> DX12 transport", &r.draft.d3d11_use_d3d12_transport);
                     ImGui::TextWrapped("Required for DLSS-NR in DX11 games.");

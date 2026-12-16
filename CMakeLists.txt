@@ -97,6 +97,7 @@ add_library(
     CheekyOpenXRLayer
     MODULE
         "${CMAKE_CURRENT_SOURCE_DIR}/openxr_layer/openxr_layer.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/openxr_layer/openxr_layer.rc"
         "${CMAKE_CURRENT_SOURCE_DIR}/openxr_layer/dlssg_worker.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/openxr_layer/fg_focus.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/shared/gaze_math.cpp"

@@ -354,6 +354,8 @@ void presenter_menu_layer_test() {
     check(presenter_menu_layers == 0, "presenter submitted a destroyed menu swapchain");
 }
 
+#include "performance_overlay_validation.hpp"
+
 unsigned menu_poll_acquires{}, menu_poll_waits{}, menu_poll_releases{};
 bool menu_poll_ready{};
 void menu_nonblocking_test() {
@@ -1247,6 +1249,8 @@ int main(int argc,char** argv) {
             for(auto format:{DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,DXGI_FORMAT_B8G8R8A8_UNORM_SRGB})menu_cursor_validation(format);
             custom_binding_menu_test();return 0;
         }
+        if(argc>1&&std::string(argv[1])=="--performance-overlay") {performance_overlay_test::run();return 0;}
+        if(argc>3&&std::string(argv[1])=="--performance-card") {performance_overlay_test::pictures(argv[2],std::filesystem::absolute(argv[3]).c_str());return 0;}
         if(argc>1&&std::string(argv[1])=="--menu-nonblocking") {menu_nonblocking_test();presenter_menu_layer_test();menu_policy_test();return 0;}
         if(argc>1&&std::string(argv[1])=="--fg-shared-submission") {fg_shared_queue_validation();return 0;}
         if(argc>1&&std::string(argv[1])=="--fg-latest-interval") {fg_latest_interval_validation();return 0;}
@@ -1328,7 +1332,7 @@ int main(int argc,char** argv) {
         if(argc>1 && std::string(argv[1])=="--fg-d3d11") {fg_d3d11_validation();return 0;}
         if(argc>1 && std::string(argv[1])=="--fg-gpu-validation") {fg_copy_validation_test();return 0;}
         if(argc>1 && std::string(argv[1])=="--fg-crop-gpu-validation") {fg_copy_validation_test(false);return 0;}
-        run(); startup_test(); clock_extension_test(); menu_policy_test(); custom_binding_menu_test(); presenter_menu_layer_test(); fg_reset_clock_test(); fg_reset_native_resume_test(); fg_native_handoff_test(); fg_lifecycle_retirement_test(); fg_borrowed_frame_shutdown_test(); fg_toggle_test(); fg_optical_size_stability(); std::cout << "PASS bindings, input, startup and flat sampled-menu policy\n"; return 0;
+        run(); startup_test(); clock_extension_test(); menu_policy_test(); custom_binding_menu_test(); presenter_menu_layer_test(); performance_overlay_test::run(); fg_reset_clock_test(); fg_reset_native_resume_test(); fg_native_handoff_test(); fg_lifecycle_retirement_test(); fg_borrowed_frame_shutdown_test(); fg_toggle_test(); fg_optical_size_stability(); std::cout << "PASS bindings, input, startup and flat sampled-menu policy\n"; return 0;
     }
     catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
 }

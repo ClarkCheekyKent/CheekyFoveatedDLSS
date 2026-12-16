@@ -22,4 +22,5 @@ Inter 4.1 (https://github.com/rsms/inter)
 
 Jost (https://github.com/indestructible-type/Jost)
   Copyright 2020 The Jost Project Authors. SIL Open Font License 1.1.
-  Embedded in CheekyCompanion.exe. License: companion/fonts/jost/OFL.txt
+  Embedded in CheekyCompanion.exe and CheekyOpenXRLayer.dll.
+  License: companion/fonts/jost/OFL.txt

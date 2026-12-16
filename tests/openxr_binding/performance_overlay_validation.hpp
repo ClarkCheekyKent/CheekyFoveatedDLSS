@@ -1,0 +1,198 @@
+#pragma once
+// The performance overlay without a headset: its numbers, its pictures, and the
+// whole way from the worker through a fake runtime's swapchain to the layer.
+namespace performance_overlay_test {
+using Microsoft::WRL::ComPtr;
+void numbers() {
+    using namespace cheeky::performance_card;
+    auto n = summarize(std::vector<float>(300, 10.F), 11.1);
+    check(std::abs(n.game_fps - 100) < .5 && std::abs(n.low_fps - 100) < .5 && n.missed == 0 && n.frames.size() == shown_frames, "Steady frames");
+    std::vector<float> frames(98, 10.F); frames.push_back(50.F); frames.push_back(50.F);
+    n = summarize(frames, 11.1);
+    check(std::abs(n.low_fps - 20) < .5 && std::abs(n.missed - 2) < .01, "Slow frames show in the 1% low and as late");
+    check(summarize({}, 11.1).game_fps == 0 && summarize({10.F}, 0).missed < 0, "Missing data is not invented");
+    Image image{1, 2, {0x80404040, 0xFF102030}};
+    to_swapchain(image, false, true);
+    // Half-covered mid grey: 50% of its light, which is brighter than half its value.
+    check(image.pixels[0] >> 24 == 0x80 && (image.pixels[0] & 255) > 0x50 && (image.pixels[0] & 255) < 0x68 && image.pixels[1] == 0xFF302010, "Premultiplied in linear light, red first");
+}
+
+struct Fake {
+    ComPtr<ID3D12Device> device12; ComPtr<ID3D12CommandQueue> queue; ComPtr<ID3D11Device> device11;
+    std::unordered_map<std::uint64_t, std::vector<ComPtr<IUnknown>>> chains;
+    std::unordered_map<std::uint64_t, unsigned> next;
+    std::unordered_map<std::uint64_t, std::int64_t> formats;
+    unsigned destroyed{}; bool ready{true};
+};
+Fake* fake{};
+std::uint64_t id(XrSwapchain chain) { return reinterpret_cast<std::uint64_t>(chain); }
+Dispatch runtime() {
+    Dispatch d;
+    d.enumerate_swapchain_formats = [](XrSession, std::uint32_t room, std::uint32_t* count, std::int64_t* out) -> XrResult {
+        *count = 2; if (room) { out[0] = DXGI_FORMAT_B8G8R8A8_UNORM; out[1] = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB; } return XR_SUCCESS; };
+    d.create_swapchain = [](XrSession, const XrSwapchainCreateInfo* info, XrSwapchain* out) -> XrResult {
+        const auto chain = 9900 + fake->chains.size() + fake->destroyed;
+        auto& images = fake->chains[chain];
+        for (int i = 0; i < 2; ++i) {
+            if (fake->device12) {
+                D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+                D3D12_RESOURCE_DESC desc{}; desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; desc.Width = info->width; desc.Height = info->height; desc.DepthOrArraySize = desc.MipLevels = 1;
+                desc.SampleDesc.Count = 1; desc.Format = static_cast<DXGI_FORMAT>(info->format); desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+                ComPtr<ID3D12Resource> texture;
+                check(SUCCEEDED(fake->device12->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&texture))), "Overlay test image");
+                images.push_back(texture);
+            } else {
+                D3D11_TEXTURE2D_DESC desc{}; desc.Width = info->width; desc.Height = info->height; desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+                desc.Format = static_cast<DXGI_FORMAT>(info->format); desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+                ComPtr<ID3D11Texture2D> texture;
+                check(SUCCEEDED(fake->device11->CreateTexture2D(&desc, nullptr, &texture)), "Overlay test image");
+                images.push_back(texture);
+            }
+        }
+        fake->formats[chain] = info->format; *out = reinterpret_cast<XrSwapchain>(chain); return XR_SUCCESS; };
+    d.destroy_swapchain = [](XrSwapchain chain) -> XrResult { check(fake->chains.erase(id(chain)) == 1, "Overlay destroys each swapchain once"); ++fake->destroyed; return XR_SUCCESS; };
+    d.enumerate_swapchain_images = [](XrSwapchain chain, std::uint32_t room, std::uint32_t* count, XrSwapchainImageBaseHeader* out) -> XrResult {
+        *count = 2;
+        for (std::uint32_t i = 0; i < room; ++i) {
+            if (fake->device12) reinterpret_cast<XrSwapchainImageD3D12KHR*>(out)[i].texture = static_cast<ID3D12Resource*>(fake->chains.at(id(chain))[i].Get());
+            else reinterpret_cast<XrSwapchainImageD3D11KHR*>(out)[i].texture = static_cast<ID3D11Texture2D*>(fake->chains.at(id(chain))[i].Get());
+        }
+        return XR_SUCCESS; };
+    d.acquire_swapchain_image = [](XrSwapchain chain, const XrSwapchainImageAcquireInfo*, std::uint32_t* index) -> XrResult { *index = fake->next[id(chain)]++ % 2; return XR_SUCCESS; };
+    d.wait_swapchain_image = [](XrSwapchain, const XrSwapchainImageWaitInfo* info) -> XrResult { check(info->timeout == 0, "Overlay never waits for an image"); return fake->ready ? XR_SUCCESS : XR_TIMEOUT_EXPIRED; };
+    d.release_swapchain_image = [](XrSwapchain, const XrSwapchainImageReleaseInfo*) -> XrResult { check(fake->ready, "Overlay releases only a waited image"); return XR_SUCCESS; };
+    return d;
+}
+// The shown image's pixel in the middle of the navy card, from the GPU.
+std::uint32_t shown_pixel(const SessionState::Menu& chain, UINT x, UINT y) {
+    auto& images = fake->chains.at(id(chain.swapchain));
+    const auto index = (fake->next.at(id(chain.swapchain)) - 1) % 2;
+    std::uint32_t pixel{};
+    if (fake->device11) {
+        auto* texture = static_cast<ID3D11Texture2D*>(images[index].Get());
+        D3D11_TEXTURE2D_DESC desc{}; texture->GetDesc(&desc); desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> copy; ComPtr<ID3D11DeviceContext> context; D3D11_MAPPED_SUBRESOURCE mapped{};
+        fake->device11->GetImmediateContext(&context);
+        check(SUCCEEDED(fake->device11->CreateTexture2D(&desc, nullptr, &copy)), "Overlay readback"); context->CopyResource(copy.Get(), texture);
+        check(SUCCEEDED(context->Map(copy.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "Overlay readback");
+        std::memcpy(&pixel, static_cast<BYTE*>(mapped.pData) + std::size_t(mapped.RowPitch) * y + x * 4, 4);
+        context->Unmap(copy.Get(), 0);
+        return pixel;
+    }
+    auto* texture = static_cast<ID3D12Resource*>(images[index].Get());
+    const auto desc = texture->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{}; UINT64 size{};
+    fake->device12->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &size);
+    D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC buffer{}; buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; buffer.Width = size; buffer.Height = buffer.DepthOrArraySize = buffer.MipLevels = 1; buffer.SampleDesc.Count = 1; buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> copy; ComPtr<ID3D12CommandAllocator> allocator; ComPtr<ID3D12GraphicsCommandList> list; ComPtr<ID3D12Fence> fence;
+    check(SUCCEEDED(fake->device12->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&copy))) &&
+        SUCCEEDED(fake->device12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))) &&
+        SUCCEEDED(fake->device12->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list))) &&
+        SUCCEEDED(fake->device12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))), "Overlay readback");
+    D3D12_TEXTURE_COPY_LOCATION from{}, to{};
+    from.pResource = texture; from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    to.pResource = copy.Get(); to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; to.PlacedFootprint = footprint;
+    cheeky::fg::color_transition(list.Get(), texture, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    cheeky::fg::color_transition(list.Get(), texture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    check(SUCCEEDED(list->Close()), "Overlay readback");
+    ID3D12CommandList* lists[]{list.Get()}; fake->queue->ExecuteCommandLists(1, lists); fake->queue->Signal(fence.Get(), 1);
+    while (fence->GetCompletedValue() < 1) Sleep(1);
+    BYTE* mapped{}; check(SUCCEEDED(copy->Map(0, nullptr, reinterpret_cast<void**>(&mapped))), "Overlay readback");
+    std::memcpy(&pixel, mapped + std::size_t(footprint.Footprint.RowPitch) * y + x * 4, 4);
+    copy->Unmap(0, nullptr);
+    return pixel;
+}
+
+void headset(unsigned api) {
+    Fake graphics; fake = &graphics;
+    ComPtr<ID3D12InfoQueue> messages;
+    if (api == 12) {
+        ComPtr<ID3D12Debug> debug; if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) debug->EnableDebugLayer();
+        ComPtr<IDXGIFactory4> factory; ComPtr<IDXGIAdapter> warp;
+        check(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))) &&
+            SUCCEEDED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&graphics.device12))), "Overlay D3D12 device");
+        D3D12_COMMAND_QUEUE_DESC queue{}; check(SUCCEEDED(graphics.device12->CreateCommandQueue(&queue, IID_PPV_ARGS(&graphics.queue))), "Overlay queue");
+        graphics.device12.As(&messages);
+    } else check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &graphics.device11, nullptr, nullptr)), "Overlay D3D11 device");
+    const auto d = runtime();
+    const auto session = h<XrSession>(9800 + api);
+    register_presenter_end_frame(session, count_presenter_layers);
+    SessionState state; state.session = session; state.running = true; state.max_layers = 16; state.graphics_api = api;
+    state.graphics_device = api == 12 ? static_cast<void*>(graphics.device12.Get()) : graphics.device11.Get(); state.graphics_queue = graphics.queue.Get();
+    state.calibration_local_space = h<XrSpace>(9801);
+    state.performance_card.next_options = ~0ULL; // No runtime here: the test sets the options.
+    auto& options = state.performance_card.options;
+    XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
+    const auto frame = [&](bool presenter) { performance_overlay::Frame f; return f.apply(&end, state, d, presenter)->layerCount; };
+    check(frame(false) == 0 && graphics.chains.empty() && !performance_overlay::shared().working, "The overlay is off by default and creates nothing");
+    const auto show = [&](PerformanceOverlayMode mode, bool presenter) {
+        options.mode = static_cast<std::uint32_t>(mode);
+        for (int i = 0; i < 600; ++i) {
+            const auto layers = frame(presenter);
+            if (state.performance_card.serial && state.performance_card.shown.width == static_cast<UINT>(cheeky::performance_card::card_size(mode).cx)) return layers;
+            Sleep(10);
+        }
+        check(false, "The overlay appeared"); return 0U;
+    };
+    check(show(PerformanceOverlayMode::compact, false) == 1, "The card rides on the game's frame");
+    const auto pixel = shown_pixel(state.performance_card.shown, 12, 80);
+    check(pixel >> 24 > 230 && (pixel & 255) > ((pixel >> 16) & 255), "The navy card reached the image in the runtime's format");
+    graphics.ready = false; const auto kept = state.performance_card.serial; Sleep(700);
+    check(frame(false) == 1 && state.performance_card.serial == kept, "The last card stays while no image is free"); graphics.ready = true;
+    state.max_layers = 0; check(frame(false) == 0, "No layer beyond the runtime's limit"); state.max_layers = 16;
+    check(show(PerformanceOverlayMode::full, true) == 0, "A presenter's game frame carries no card");
+    presenter_end_frame_with_menu(session, &end);
+    check(presenter_menu_layers == 1, "The presenter's frames carry the card");
+    XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    options.height = -20; options.side = 10; check(performance_overlay::update(state, d, quad), "Placement");
+    check(quad.pose.position.x > .1F && quad.pose.position.y < -.3F && quad.pose.position.z < -1 && quad.space == state.calibration_local_space, "Low and to the right, as set");
+    const auto to_eyes = rotate_menu_vector(quad.pose.orientation, {0, 0, 1});
+    check(std::abs(to_eyes.x * 1.5F + quad.pose.position.x) < .001F && std::abs(to_eyes.y * 1.5F + quad.pose.position.y) < .001F, "The card faces the eyes");
+    options.mode = 0; check(frame(true) == 0 && graphics.chains.empty() && graphics.destroyed >= 4, "Off destroys its swapchains");
+    presenter_end_frame_with_menu(session, &end); check(presenter_menu_layers == 0, "Off removes the presenter's card");
+    for (int i = 0; performance_overlay::shared().working && i < 300; ++i) Sleep(10);
+    check(!performance_overlay::shared().working, "Off ends the worker");
+    if (messages) {
+        unsigned errors{};
+        for (UINT64 i = 0; i < messages->GetNumStoredMessages(); ++i) {
+            SIZE_T size{}; messages->GetMessage(i, nullptr, &size); std::vector<BYTE> room(size); auto* message = reinterpret_cast<D3D12_MESSAGE*>(room.data());
+            if (SUCCEEDED(messages->GetMessage(i, message, &size)) && message->Severity <= D3D12_MESSAGE_SEVERITY_ERROR) { ++errors; std::cerr << message->pDescription << '\n'; }
+        }
+        check(!errors, "D3D12 debug layer errors");
+    }
+    { std::lock_guard lock(published_menu_mutex); published_menus.erase(session); }
+    fake = nullptr;
+    std::cout << "PASS performance overlay on D3D" << api << (messages ? " with the debug layer" : "") << '\n';
+}
+
+void pictures(const std::filesystem::path& folder, const wchar_t* layer) {
+    using namespace cheeky::performance_card;
+    static_cast<void>(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+    const auto module = LoadLibraryExW(layer, nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    check(module != nullptr, "The layer's fonts");
+    Painter painter(module);
+    std::vector<float> frames;
+    for (int i = 0; i < 400; ++i) frames.push_back(21.6F + 1.2F * std::sin(i * .31F) + (i % 7) * .12F + (i % 61 == 40 ? 13.F : i % 37 == 20 ? 3.1F : 0.F));
+    auto n = summarize(frames, 22.2);
+    n.headset_fps = 90; n.load.cpu_valid = n.load.gpu_valid = 1; n.load.cpu_total = 34; n.load.cpu_busiest_core = 81; n.load.gpu_busy = 88;
+    n.load.vram_used = 11ULL * 1073741824 + 400000000; n.load.vram_budget = 15ULL * 1073741824;
+    auto none = summarize({}, 0);
+    ComPtr<IWICImagingFactory> wic; check(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))), "WIC");
+    const auto save = [&](const wchar_t* name, const Numbers& values, PerformanceOverlayMode mode) {
+        Image image; check(painter.paint(values, mode, image), "Overlay picture");
+        ComPtr<IWICStream> stream; ComPtr<IWICBitmapEncoder> encoder; ComPtr<IWICBitmapFrameEncode> out; ComPtr<IWICBitmap> bitmap; ComPtr<IWICFormatConverter> straight;
+        check(SUCCEEDED(wic->CreateBitmapFromMemory(image.width, image.height, GUID_WICPixelFormat32bppPBGRA, image.width * 4, static_cast<UINT>(image.pixels.size() * 4), reinterpret_cast<BYTE*>(image.pixels.data()), &bitmap)) &&
+            SUCCEEDED(wic->CreateFormatConverter(&straight)) && SUCCEEDED(straight->Initialize(bitmap.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
+            SUCCEEDED(wic->CreateStream(&stream)) && SUCCEEDED(stream->InitializeFromFilename((folder / name).c_str(), GENERIC_WRITE)) &&
+            SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) && SUCCEEDED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) &&
+            SUCCEEDED(encoder->CreateNewFrame(&out, nullptr)) && SUCCEEDED(out->Initialize(nullptr)) && SUCCEEDED(out->WriteSource(straight.Get(), nullptr)) &&
+            SUCCEEDED(out->Commit()) && SUCCEEDED(encoder->Commit()), "Overlay picture file");
+    };
+    save(L"compact.png", n, PerformanceOverlayMode::compact); save(L"full.png", n, PerformanceOverlayMode::full); save(L"empty.png", none, PerformanceOverlayMode::full);
+    n.headset_fps = 0; n.budget_ms = 11.1; n = [&] { auto m = summarize(frames, 11.1); m.load = n.load; return m; }(); n.load.gpu_busy = 99;
+    save(L"behind.png", n, PerformanceOverlayMode::full);
+}
+void run() { numbers(); headset(11); headset(12); }
+}
