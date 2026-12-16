@@ -1189,6 +1189,9 @@ static std::string companion_request(const std::string& request) {
     try {
         if (request == "snapshot") { std::lock_guard lock(s.mutex); return "ok\n" + snapshot_locked(s); }
         const bool ok = CheekyRuntime_Command(active_attachment.load(), request.c_str());
+        std::string shown = request.substr(0, 200);
+        std::replace_if(shown.begin(), shown.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
+        trace_event("COMPANION command ok=%u: %s", ok ? 1U : 0U, shown.c_str());
         std::lock_guard lock(s.mutex); return (ok ? "ok\n" : "failed\n") + s.message;
     } catch (...) { return "failed\nInternal error"; }
 }
