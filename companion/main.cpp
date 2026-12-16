@@ -340,6 +340,8 @@ void show_license(NvidiaFileId id) {
 }
 
 // ---- Pages ----
+bool uses_dlss(const Details& details) { return details.dlss.state == GameDlss::found || details.seen_running || app.status.game_dlss == "active"; }
+std::wstring megabytes(std::uint32_t bytes) { return std::to_wstring((bytes + 500000) / 1000000); }
 // The file that the open page needs: DLSS 5, or DLSS-G for frame generation. A
 // card while there is something to do, then one quiet line.
 float draw_file_card(float x, float y, float width) {
@@ -352,10 +354,10 @@ float draw_file_card(float x, float y, float width) {
     const auto& error = app.download_errors[id];
     const std::wstring what = dlss5 ? L"DLSS 5" : L"DLSS-G";
     const bool missing = file.path.empty(), shared = !missing && file.path.parent_path() == shared_directory(), busy = download != nullptr;
-    // DLSS-G needs a game with DLSS, and one that has the file itself needs no other.
+    // DLSS-G needs a game with DLSS, and one that has the newest file itself needs no other.
     const auto* details = game ? &app.details[game->executable] : nullptr;
-    const bool dlss_game = details && (details->dlss.state == GameDlss::found || details->seen_running || app.status.game_dlss == "active");
-    const bool wants = dlss5 || (dlss_game && (!missing || details->dlss.files[2].empty()));
+    const bool wants = dlss5 || (details && (missing ? offers_frame_gen(details->dlss, uses_dlss(*details), false) : uses_dlss(*details)));
+    const bool outdated = !dlss5 && missing && details && !details->dlss.files[2].empty();
     const bool old = !missing && file.version < wanted.version, offer = wants && (missing || old);
     const bool failed = !busy && !error.empty();
     if (!wants) return y;
@@ -365,12 +367,11 @@ float draw_file_card(float x, float y, float width) {
         return y + 26;
     }
     const auto newest = version_name(wanted.version);
-    const auto megabytes = [](std::uint32_t bytes) { return std::to_wstring((bytes + 500000) / 1000000); };
     const auto size = megabytes(wanted.library.packed) + L" MB";
-    const std::wstring title = busy ? L"Downloading " + what : missing ? (dlss5 ? L"DLSS 5 needs a file from NVIDIA" : L"This game has no DLSS-G file") : old ? L"A newer " + what + L" file is available" : what + L" file ready";
+    const std::wstring title = busy ? L"Downloading " + what : missing ? (dlss5 ? L"DLSS 5 needs a file from NVIDIA" : outdated ? L"This game's DLSS-G file is older than Cheeky's" : L"This game has no DLSS-G file") : old ? L"A newer " + what + L" file is available" : what + L" file ready";
     const bool unpacking = busy && download->done >= wanted.library.packed;
     const std::wstring help = unpacking ? L"Unpacking and checking it..." : busy ? megabytes(download->done) + L" of " + size
-        : missing ? std::wstring(dlss5 ? L"" : L"The DLSS-G type of frame generation uses it. The other types work without it. ") + L"Download it once and all your games can use it. Version " + newest + L", " + size + L". By downloading it you accept NVIDIA's license."
+        : missing ? (dlss5 ? std::wstring{} : outdated ? L"The game has " + version_name(details->dlss.versions[2]) + L", but DLSS-G preset C needs " + newest + L" or newer. " : std::wstring(L"The DLSS-G type of frame generation uses it. The other types work without it. ")) + L"Download it once and all your games can use it. Version " + newest + L", " + size + L". By downloading it you accept NVIDIA's license."
         : old ? L"You have " + version_name(file.version) + L". The newest is " + newest + L", for all your games. By downloading it you accept NVIDIA's license."
         : L"Version " + version_name(file.version) + L", for all your games." + (!dlss5 && game && game->pid ? L" A running game uses it after a restart." : L"");
     struct Choice { const char* id; std::wstring label; bool primary; std::function<void()> click; };
@@ -449,15 +450,23 @@ float draw_game(const Game& game, float x, float y, float width) {
     const float name_h = canvas.measure_height(game.name, title, room), hero = 118 + name_h;
     const std::wstring help = app.status.detached ? L"Running now, but off in UEVR's menu." : game.pid ? (game.enabled ? L"Running now with Cheeky." : L"Running now. Cheeky stays off from the next start.")
         : game.enabled && held_off(game) ? L"On, but the OpenXR layer is off." : game.enabled ? (game.uevr.empty() ? L"Cheeky starts with this game." : L"Cheeky starts when you inject UEVR.") : L"Turn on to use Cheeky in this game.";
-    auto versions = dlss_lines(app.status, details.dlss);
-    for (auto& line : versions) if (line.old) line.text += L" (old)";
+    const auto& own = app.files[frame_gen_file];
+    const auto& wanted = nvidia_files[frame_gen_file];
+    const auto& download = app.downloads[frame_gen_file];
+    const auto versions = dlss_lines(app.status, details.dlss, uses_dlss(details), own.path.empty() ? std::nullopt : std::optional(own.version));
+    const bool offer = !versions.empty() && offers_frame_gen(details.dlss, uses_dlss(details), !own.path.empty());
+    const auto& offer_error = app.download_errors[frame_gen_file];
+    const auto frame_gen_size = megabytes(wanted.library.packed) + L" MB";
+    const std::wstring offer_text = !offer ? L"" : download ? L"Downloading, " + megabytes(download->done) + L" of " + frame_gen_size + L"..."
+        : (offer_error.empty() ? L"" : offer_error + L" ") + L"The default preset of Cheeky's Frame Gen needs " + version_name(wanted.version) + L". Download it once for all games. By downloading it you accept NVIDIA's license.";
+    const std::wstring get = L"Download (" + frame_gen_size + L")";
     const bool old = std::any_of(versions.begin(), versions.end(), [](const DlssLine& line) { return line.old; });
     const std::wstring dlss = versions.empty() ? dlss_summary(game, details) : std::wstring{}, rescan = L"Rescan", swapper = L"Get DLSS Swapper";
-    const std::wstring advice = L"The newest is " + version_name(newest_dlss) + L". DLSS Swapper, a free tool, can put it in this game. Close the game first.";
+    const std::wstring advice = L"The newest is " + version_name(newest_dlss) + L". DLSS Swapper, a free tool, can update the files marked old. Close the game first.";
     const float rescan_w = game.path.empty() ? 0 : app.button_width(rescan), dlss_room = room - (rescan_w > 0 ? rescan_w + 12 : 0);
     const float help_h = canvas.measure_height(help, t::detail, room - 60), switch_h = 52 + help_h,
-        advice_h = old ? canvas.measure_height(advice, t::detail, room) : 0;
-    float dlss_h = versions.empty() ? 52 + std::max(17.F, canvas.measure_height(dlss, t::detail, dlss_room)) : 56 + (old ? advice_h + t::control_height + 18 : 0);
+        advice_h = old ? canvas.measure_height(advice, t::detail, room) : 0, offer_h = offer ? canvas.measure_height(offer_text, t::detail, room) : 0;
+    float dlss_h = versions.empty() ? 52 + std::max(17.F, canvas.measure_height(dlss, t::detail, dlss_room)) : 56 + (old ? advice_h + t::control_height + 18 : 0) + (offer ? offer_h + (download ? 8 : t::control_height + 18) : 0);
     constexpr float name_w = 128;
     for (const auto& line : versions) dlss_h += canvas.measure_height(line.text, t::detail, room - name_w) + 5;
     const float rates_h = app.frame_rate_height(room);
@@ -491,6 +500,11 @@ float draw_game(const Game& game, float x, float y, float width) {
         canvas.text(line.name, t::detail, {x + pad, line_y, name_w, 18}, t::muted);
         canvas.text(line.text, t::detail, {x + pad + name_w, line_y, room - name_w, h + 2}, line.old ? t::warning : t::text, Align::leading, true);
         line_y += h + 5;
+    }
+    if (offer) {
+        canvas.text(offer_text, t::detail, {x + pad, line_y + 4, room, offer_h + 2}, offer_error.empty() || download ? t::muted : t::danger, Align::leading, true);
+        if (!download) app.button("get-frame-gen", {x + pad, line_y + offer_h + 12, app.button_width(get), t::control_height}, get, true, [] { start_download(frame_gen_file); }, true);
+        line_y += offer_h + (download ? 8 : t::control_height + 18);
     }
     if (old) {
         canvas.text(advice, t::detail, {x + pad, line_y + 4, room, advice_h + 2}, t::muted, Align::leading, true);

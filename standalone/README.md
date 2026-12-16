@@ -83,8 +83,8 @@ The desktop app lists games that are on, running, or have saved settings. Use
 - **Download** on the DLSS 5 tab gets `nvngx_dlssnr.dll` from NVIDIA's package and
   keeps it, with NVIDIA's license, in `%LOCALAPPDATA%\CheekyFoveatedDLSS\NGX` for
   every game. Only the one expected file is accepted, by its SHA-256.
-- For a DLSS game whose folder has no `nvngx_dlssg.dll`, the **Frame Gen** tab offers
-  the same for that file, from NVIDIA's DLSS repository. Cheeky's DLSS-G frame
+- For a DLSS game whose folder has an older or no `nvngx_dlssg.dll`, the overview and the
+  **Frame Gen** tab offer the same for that file, from NVIDIA's DLSS repository. Cheeky's DLSS-G frame
   generation looks for it there first, then beside the game executable.
 - The cross on a game in the list, a right-click or the Delete key removes the game:
   Cheeky is turned off for it, and its settings stay for when it is added again.

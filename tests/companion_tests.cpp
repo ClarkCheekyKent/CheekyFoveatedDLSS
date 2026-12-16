@@ -328,12 +328,26 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         const auto running = [&](const std::string& files) { return read_status("{\"protocol\":1,\"ready\":true,\"settings\":{},\"game_dlss\":{\"state\":\"active\"" + files + "}}"); };
         const auto status = running(",\"files\":[" + loaded("sr", "310.6.0.0", plugin / "nvngx_dlss.dll") + "," + loaded("sr", "310.9.16.0", "C:/ProgramData/NVIDIA/NGX/models//dlss/versions/1/files/160.bin") + "," +
             loaded("fg", "310.8.0.0", shared_directory() / fg_file) + "]");
-        const auto lines = dlss_lines(status, dlss);
+        constexpr FileVersion own{310, 9, 16, 0}, earlier{310, 6, 0, 0};
+        const auto lines = dlss_lines(status, dlss, true, {});
         require(lines.size() == 3 && lines[0].text == L"310.6.0, the game's copy\n310.9.16, NVIDIA's shared copy" && !lines[0].old, "A running game shows what it loaded, and the newest counts");
         require(lines[1].text == L"Unknown version, not loaded" && !lines[1].old && lines[2].text == L"310.8.0, Cheeky's copy" && !lines[2].old, "Only the game's own copy is called old");
-        const auto old = dlss_lines(running(",\"files\":[" + loaded("sr", "310.6.0.0", plugin / "nvngx_dlss.dll") + "]"), {});
-        require(old.size() == 1 && old[0].old, "An old version is marked");
-        require(dlss_lines(running(",\"files\":[]"), {}).empty() && !running("").lists_dlss && dlss_lines(running(""), dlss).size() == 2 && dlss_lines({}, dlss)[0].text == L"Unknown version",
+        const auto old = dlss_lines(running(",\"files\":[" + loaded("sr", "310.6.0.0", plugin / "nvngx_dlss.dll") + "," + loaded("fg", "310.6.0.0", plugin / "nvngx_dlssg.dll") + "]"), {}, true, own);
+        require(old.size() == 2 && old[0].old && old[0].text == L"310.6.0, the game's copy (old)", "An old version is marked");
+        require(old[1].text == L"310.6.0, older than Cheeky's" && !old[1].old, "But not for frame generation, which DLSS Swapper does not help");
+        require(dlss_lines(running(",\"files\":[" + loaded("fg", "310.9.20.0", plugin / "nvngx_dlssg.dll") + "," + loaded("fg", "310.9.16.0", shared_directory() / fg_file) + "]"), {}, true, own)[0].text ==
+            L"310.9.16, Cheeky's copy", "Cheeky's copy is shown when it is loaded");
+        require(dlss_lines(running(",\"files\":[]"), {}, true, own)[0].text == L"310.9.16, Cheeky's copy, not loaded", "Or that it is not");
+        const auto frame_gen = [&](const DlssFiles& files, const std::optional<FileVersion>& shared) { return dlss_lines({}, files, true, shared).back().text; };
+        DlssFiles has{GameDlss::found, dlss_frame_generation};
+        has.files[2] = plugin / "nvngx_dlssg.dll";
+        has.versions[2] = earlier;
+        require(frame_gen({}, {}) == L"None in this game" && frame_gen(has, {}) == L"310.6.0, older than Cheeky's" && frame_gen(has, own) == L"310.9.16, Cheeky's copy", "Before a start, the file Cheeky would use");
+        require(offers_frame_gen({}, true, false) && offers_frame_gen(has, true, false) && !offers_frame_gen(has, true, true) && !offers_frame_gen(has, false, false) && !offers_frame_gen({}, false, false),
+            "The download is for DLSS games without the file or with an older one");
+        has.versions[2] = own;
+        require(frame_gen(has, {}) == L"310.9.16, the game's copy" && !offers_frame_gen(has, true, false), "A game with the same version needs none");
+        require(dlss_lines({}, {}, false, own).empty() && !running("").lists_dlss && dlss_lines(running(""), dlss, true, {}).size() == 3 && dlss_lines({}, dlss, true, {})[0].text == L"Unknown version",
             "Without a list from the game, its folder is shown");
     }
 

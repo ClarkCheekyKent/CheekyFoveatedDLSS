@@ -25,6 +25,8 @@ struct DlssFiles {
     GameDlss state{};
     DWORD parts{};
     std::array<std::filesystem::path, 3> files; // Super Resolution, Ray Reconstruction, frame generation.
+    std::array<FileVersion, 3> versions{};
+    void read_versions() { for (int kind = 0; kind < 3; ++kind) versions[kind] = files[kind].empty() ? FileVersion{} : file_version(files[kind]); }
 };
 inline constexpr const wchar_t* dlss_names[]{L"nvngx_dlss.dll", L"nvngx_dlssd.dll", fg_file};
 // DLSS 5 files do not count: Cheeky's users put them there themselves.
@@ -79,6 +81,7 @@ inline DlssFiles find_dlss(const std::filesystem::path& folder, const std::atomi
         }
     }
     if (error) complete = false;
+    result.read_versions();
     result.state = result.parts ? GameDlss::found : complete ? GameDlss::none : GameDlss::unknown;
     return result;
 }
@@ -119,6 +122,7 @@ inline DlssFiles game_dlss(const std::filesystem::path& executable, bool again, 
             kept.files[kind] = registry_text(HKEY_CURRENT_USER, key.c_str(), dlss_names[kind]);
             there = there && (kept.files[kind].empty() || std::filesystem::exists(kept.files[kind], error));
         }
+        kept.read_versions(); // Another tool may have replaced a file.
         if (there) return kept;
     }
     const auto result = find_dlss(game_folder(executable), stop, executable.parent_path());
