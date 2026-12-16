@@ -30,7 +30,17 @@ inline bool load_settings(const std::filesystem::path& executable, Settings& set
     if (file.empty()) { error = "No settings folder"; return false; }
     std::error_code ignored;
     if (std::filesystem::exists(file, ignored) && !foveated_dlss::read_settings_file(file, settings, error)) return false;
+    foveated_dlss::drop_hidden_settings(settings); // As the game does at launch.
     settings = within_limits(settings);
+    return true;
+}
+inline bool save_settings(const std::filesystem::path& executable, const Settings& settings, std::string& message) {
+    const auto file = settings_file(executable);
+    std::error_code error;
+    std::filesystem::create_directories(file.parent_path(), error);
+    if (error) { message = "Cannot create the settings folder"; return false; }
+    if (!foveated_dlss::write_settings_file(file, within_limits(settings), message)) return false;
+    message = "Saved for the next launch";
     return true;
 }
 // changes is newline-separated Name=value pairs, applied all or none.
@@ -51,12 +61,19 @@ inline bool change_settings(const std::filesystem::path& executable, const std::
             return false;
         }
     }
-    const auto file = settings_file(executable);
-    std::error_code error;
-    std::filesystem::create_directories(file.parent_path(), error);
-    if (error) { message = "Cannot create the settings folder"; return false; }
-    if (!foveated_dlss::write_settings_file(file, within_limits(settings), message)) return false;
-    message = "Saved for the next launch";
-    return true;
+    return save_settings(executable, settings, message);
+}
+// One of the runtime's commands; see CheekyRuntime_Command. Only the resets
+// ("defaults_" and a settings group) also work while the game is closed.
+inline bool send_command(const std::filesystem::path& executable, const std::string& command, const std::string& payload, std::string& message) {
+    for (const auto& game : running_games())
+        if (same_game(game.executable, executable))
+            return send_request(game.pid, "1\n1\n" + command + '\n' + payload, message);
+    constexpr std::string_view reset = "defaults_";
+    if (!command.starts_with(reset)) { message = "Start the game first"; return false; }
+    Settings settings;
+    if (!load_settings(executable, settings, message)) return false;
+    if (!foveated_dlss::reset_settings_group(settings, std::string_view(command).substr(reset.size()))) { message = "Unknown settings group"; return false; }
+    return save_settings(executable, settings, message);
 }
 }

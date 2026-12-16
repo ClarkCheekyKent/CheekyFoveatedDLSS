@@ -15,4 +15,15 @@ std::string settings_json(const Settings&);
 std::string_view setting_group(std::string_view key);
 bool reset_settings_group(Settings&, std::string_view group);
 std::string setting_groups_json();
+#ifdef CHEEKY_DEBUG_CONTROLS
+inline constexpr bool debug_controls = true;
+#else
+inline constexpr bool debug_controls = false;
+#endif
+// Offered only by builds with debug_controls. UEVR and ReShade have their own
+// menus and are not affected.
+bool debug_only_setting(std::string_view key);
+// For settings read from a file: puts everything this build has no control for
+// back to its default, so a forgotten value cannot keep acting unseen.
+void drop_hidden_settings(Settings&);
 }

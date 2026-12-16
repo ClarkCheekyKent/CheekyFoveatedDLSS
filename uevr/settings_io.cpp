@@ -109,8 +109,24 @@ std::string_view setting_group(std::string_view key) {
         if (key == gaze) return "gaze";
     return "sr";
 }
+bool debug_only_setting(std::string_view key) {
+    for (const auto hidden : {"FgReleasePoint", "FgQueuePriority", "FgLimitGpuAhead", "FgDirectXrOutput", "FgNative11SkipIdentityCrop",
+            "FgLatencyDiagnostics", "D3D12QuadComposeWait", "PreviewGazeFallback", "SimulationPattern", "ShowNextJumpTarget",
+            "GazeQuantizationPixels", "InvertStereoXOffset", "NrDepthConvention", "NrMotionScaleXMultiplier", "NrMotionScaleYMultiplier"})
+        if (key == hidden) return true;
+    return false;
+}
+void drop_hidden_settings(Settings& s) {
+    s.d3d11_use_d3d12_transport = false; // Automatic now; see uses_d3d12_transport.
+    if constexpr (debug_controls) return;
+    const Settings defaults;
+#define CHEEKY_SETTING(name, field) if (debug_only_setting(name)) s.field = defaults.field;
+#include "settings_fields.inc"
+#undef CHEEKY_SETTING
+    if (s.center_mode == FoveationCenterMode::simulated_gaze) s.center_mode = defaults.center_mode;
+}
 bool reset_settings_group(Settings& s, std::string_view group) {
-    if (group != "sr" && group != "nr" && group != "gaze" && group != "fg") return false;
+    if (group != "sr" && group != "nr" && group != "gaze" && group != "fg" && group != "overlay") return false;
     const Settings defaults;
 #define CHEEKY_SETTING(name, field) if (!std::string_view(name).starts_with("EyeCalibrationLearned") && setting_group(name) == group) s.field = defaults.field;
 #include "settings_fields.inc"

@@ -32,6 +32,21 @@ inline std::string_view json_member(std::string_view object, std::string_view ke
     }
     return {};
 }
+// The objects of an array, in order.
+inline std::vector<std::string_view> json_objects(std::string_view array) {
+    std::vector<std::string_view> objects;
+    std::size_t start{};
+    int depth{};
+    bool quoted{};
+    for (std::size_t i = 0; i < array.size(); ++i) {
+        const char c = array[i];
+        if (quoted) { if (c == '\\') ++i; else quoted = c != '"'; }
+        else if (c == '"') quoted = true;
+        else if (c == '{') { if (!depth++) start = i; }
+        else if (c == '}' && depth > 0 && !--depth) objects.push_back(array.substr(start, i + 1 - start));
+    }
+    return objects;
+}
 inline std::string json_text(std::string_view raw) {
     if (raw.size() < 2 || raw.front() != '"') return {};
     std::string text;
@@ -55,14 +70,25 @@ inline Values settings_values(const Settings& settings) {
     std::string line;
     while (std::getline(lines, line))
         if (const auto split = line.find('='); split != line.npos) values[line.substr(0, split)] = parse_number(std::string_view(line).substr(split + 1));
+    values["PreviewGazeFallback"] = settings.preview_gaze_fallback; // Kept only while the game runs.
     return values;
 }
 
+enum class Seen : DWORD { unknown, no, yes };
+// One of the views of a game that draws a wide and a center view per eye.
+struct QuadView { int number{}, role{}; std::string name, id, generation; };
 struct Status {
     bool running{}, reachable{}, ready{};
     double game_fps{}, headset_fps{};
     std::string message, frame_gen, dlss5, game_dlss;
     Values settings;
+    Seen ray_reconstruction{}, dx11{}, hdr{};
+    bool quad{}, quad_fg{}, full_crop{}; // As in pages.hpp, namespace fact.
+    std::string quad_session, quad_state, calibration;
+    std::vector<QuadView> views;
+    bool report_busy{};
+    std::string report_zip;
+    std::string text; // All of it, for a bug report.
 };
 inline Status read_status(std::string_view snapshot) {
     Status status;
@@ -80,6 +106,28 @@ inline Status read_status(std::string_view snapshot) {
     }
     if (const auto ms = parse_number(json_member(json_member(snapshot, "frame"), "present_ms")); status.game_fps <= 0 && ms > 0)
         status.game_fps = 1000 / ms;
+    const auto seen = [](bool known, bool yes) { return !known ? Seen::unknown : yes ? Seen::yes : Seen::no; };
+    for (const auto api : json_objects(json_member(snapshot, "apis"))) {
+        const auto feature = parse_number(json_member(api, "reconstruction_feature"));
+        if (feature != 0 && status.ray_reconstruction != Seen::yes) status.ray_reconstruction = seen(true, feature == 13);
+    }
+    status.dx11 = seen(status.ready, parse_number(json_member(snapshot, "renderer")) == 0);
+    const auto nr = json_member(snapshot, "nr_details");
+    status.hdr = seen(parse_number(json_member(nr, "evaluations")) > 0, json_member(nr, "hdr_input") == "true");
+    const auto quad = json_member(snapshot, "quad_views"), calibration = json_member(snapshot, "eye_calibration");
+    status.quad = json_member(quad, "active") == "true";
+    status.quad_fg = status.quad && json_member(quad, "fg_outer_guides") != "true";
+    status.quad_state = json_text(json_member(quad, "status"));
+    status.quad_session = json_text(json_member(quad, "session"));
+    if (status.quad) for (const auto view : json_objects(json_member(quad, "sources")))
+        status.views.push_back({static_cast<int>(parse_number(json_member(view, "number"))), static_cast<int>(parse_number(json_member(view, "manual_role"))),
+            json_text(json_member(view, "role")), json_text(json_member(view, "id")), json_text(json_member(view, "generation"))});
+    status.calibration = json_text(json_member(calibration, "status"));
+    status.full_crop = json_text(json_member(calibration, "active_method")) == "Full crop search";
+    const auto support = json_member(snapshot, "support");
+    status.report_busy = parse_number(json_member(support, "busy")) != 0;
+    status.report_zip = json_text(json_member(support, "zip"));
+    status.text = snapshot;
     // The same parser as the settings file, so unknown keys are dropped.
     const auto settings = json_member(snapshot, "settings");
     status.settings = settings_values(Settings{});

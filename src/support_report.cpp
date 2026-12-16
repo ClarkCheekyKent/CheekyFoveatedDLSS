@@ -93,7 +93,7 @@ std::string settings_text(const Settings& s) {
     std::ostringstream out;
     out << std::boolalpha << "[CheekyFoveatedDLSS]\n";
     out << "enabled=" << s.enabled << '\n';
-    out << "d3d11_use_d3d12_transport=" << s.d3d11_use_d3d12_transport << '\n';
+    out << "d3d11_use_d3d12_transport=" << uses_d3d12_transport(s) << '\n';
     out << "peripheral_dlaa_enabled=" << s.peripheral_dlaa_enabled << '\n';
     out << "peripheral_dlaa_scale=" << s.peripheral_dlaa_scale << '\n';
     out << "center_preset=" << s.center_preset << '\n';

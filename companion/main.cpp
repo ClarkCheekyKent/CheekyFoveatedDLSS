@@ -13,6 +13,7 @@
 #include <dwmapi.h>
 #include <functional>
 #include <memory>
+#include <set>
 #include <shellapi.h>
 #include <windowsx.h>
 #pragma comment(lib, "dwmapi.lib")
@@ -70,6 +71,7 @@ struct Details {
     std::shared_ptr<const Picture> icon;
     DlssFiles dlss;
     bool searching{}, seen_running{}, show_all{};
+    Seen ray_reconstruction{}, dx11{}, hdr{}; // While it runs, or the last time it did.
     bool no_dlss() const { return dlss.state == GameDlss::none && !seen_running; }
 };
 
@@ -91,6 +93,9 @@ struct App {
     std::deque<std::pair<float, float>> rates; // Game and headset FPS, one a second.
     std::uint64_t last_rate{}, launched{};     // Tick counts.
     std::wstring launching, jump;              // A game being started; a heading to scroll to.
+    std::set<std::string> folds;               // The open ones.
+    std::string pressed;                       // The button pressed last, which says so for a moment.
+    std::uint64_t pressed_at{};
     Page page{Page::overview};
     std::uint32_t tint{t::accent}; // Controls take the color of the page they are on.
     float scroll{}, scroll_max{}, rail_scroll{}, rail_scroll_max{};
@@ -117,6 +122,7 @@ std::wstring slider_text(const Row& row, double value) {
     case Unit::times: return format(L"%.2fx", value);
     case Unit::milliseconds: return format(L"%.0f ms", value);
     case Unit::degrees: return format(L"%.0f\u00B0", value);
+    case Unit::pixels: return format(L"%.0f px", value);
     default: return std::abs(value) < .005 ? L"0" : format(L"%+.2f", value);
     }
 }
@@ -137,6 +143,23 @@ void update_shown() {
     const auto found = app.details.find(app.selected);
     app.game_dlss = found == app.details.end() || !found->second.no_dlss() || found->second.show_all;
     app.shown = app.game_dlss ? app.values : without_game_dlss(app.values);
+    if (found == app.details.end()) return;
+    const auto& details = found->second;
+    auto& shown = app.shown;
+    const auto rr = details.ray_reconstruction;
+    shown[fact::live] = app.status.reachable;
+    shown[fact::sr] = rr != Seen::yes;
+    shown[fact::rr] = rr == Seen::yes || (rr == Seen::unknown && (details.dlss.parts & dlss_ray_reconstruction));
+    shown[fact::dx11] = details.dx11 == Seen::yes;
+    shown[fact::hdr] = details.hdr == Seen::yes;
+    shown[fact::no_dlss] = details.no_dlss();
+    shown[fact::quad] = app.status.quad;
+    shown[fact::quad_fg] = app.status.quad_fg;
+    shown[fact::full_crop] = app.status.full_crop;
+    for (const auto& view : app.status.views) shown[fact::view(view.number)] = view.role;
+    for (const auto& fold : app.folds) shown[fold] = 1;
+    // The outer views cannot use DLSS-G, so Cheeky runs this instead (src/fg_capture.cpp).
+    if (app.status.quad_fg && app.game_dlss && method_of(shown, "FgPeripheralMethod") == cheeky_fg_dlss) shown["FgPeripheralMethod"] = cheeky_fg_dlss_vectors_bidirectional;
 }
 void search_dlss(bool again) {
     const auto* game = current_game();
@@ -148,6 +171,10 @@ void search_dlss(bool again) {
     details.show_all = dlss_flag(game->executable, L"ShowAll");
     if (again) set_dlss_flag(game->executable, L"SeenRunning", false);
     details.seen_running = dlss_flag(game->executable, L"SeenRunning");
+    const auto seen = [&](const wchar_t* name) { return static_cast<Seen>(std::min<DWORD>(dlss_number(game->executable, name), static_cast<DWORD>(Seen::yes))); };
+    details.ray_reconstruction = seen(L"RayReconstruction");
+    details.dx11 = seen(L"Dx11");
+    details.hdr = seen(L"Hdr");
     app.inspector->dlss(game->path, again);
     redraw();
 }
@@ -189,6 +216,24 @@ void set_value(const char* key, double value) {
     app.last_edit = app.worker->edit(app.selected, key, text);
     redraw();
 }
+void send(const std::string& command, const std::string& payload = {}) { app.last_edit = app.worker->command(app.selected, command, payload); redraw(); }
+void set_row(const Row& row, double value) {
+    if (row.view) { // A role, which belongs to one view of the running game.
+        for (auto& view : app.status.views) {
+            if (view.number != row.view || view.role == static_cast<int>(value)) continue;
+            view.role = static_cast<int>(value);
+            send("quad_assign", app.status.quad_session + ' ' + std::to_string(view.number) + ' ' + std::to_string(view.role) + ' ' + view.id + ' ' + view.generation);
+        }
+        return;
+    }
+    if (!row.write) { set_value(row.key, value); return; }
+    const auto before = app.shown;
+    auto after = before;
+    row.write(after, static_cast<int>(value));
+    for (const auto& [key, changed] : after) if (value_of(before, key) != changed) set_value(key.c_str(), changed);
+}
+bool just_pressed(const std::string& id, std::uint64_t within = 2000) { return app.pressed == id && GetTickCount64() - app.pressed_at < within; }
+void note_press(const std::string& id) { app.pressed = id; app.pressed_at = GetTickCount64(); redraw(); }
 void toggle_game(const Game& game) {
     if (!set_opted_in(game.executable, !game.enabled)) { fail("Could not change this game"); return; }
     for (auto& entry : app.games) if (entry.executable == game.executable) entry.enabled = !game.enabled;
@@ -296,6 +341,8 @@ void locate_nr() {
 }
 void installed_nr_result(DWORD result) {
     app.installing = false;
+    // A game that looked for the file earlier looks again.
+    if (result == ERROR_SUCCESS) for (const auto& game : app.games) if (game.pid) app.worker->command(game.executable, "retry_nr");
     app.worker->refresh();
     redraw();
     if (result == ERROR_SUCCESS || result == ERROR_CANCELLED) return;
@@ -315,7 +362,12 @@ void add_hit(Hit hit, float radius = t::control_radius) {
     app.hits.push_back(std::move(hit));
 }
 float button_width(const std::wstring& label) { return app.canvas.measure(label, t::strong) + 32; }
-void button(const std::string& id, const Rect& r, const std::wstring& label, bool primary, std::function<void()> click, bool scrolls = false) {
+void button(const std::string& id, const Rect& r, const std::wstring& label, bool primary, std::function<void()> click, bool scrolls = false, bool enabled = true) {
+    if (!enabled) {
+        app.canvas.stroke(r, t::raised, 1, t::control_radius);
+        app.canvas.text(label, t::strong, r, t::disabled, Align::center);
+        return;
+    }
     const bool hot = over(r);
     app.canvas.fill(r, primary ? (hot ? t::accent_hover : t::accent) : (hot ? t::raised_hover : t::raised), t::control_radius);
     app.canvas.text(label, t::strong, r, primary ? t::on_accent : t::text, Align::center);
@@ -385,6 +437,7 @@ void panel(const Rect& r, std::uint32_t color = t::surface) {
 struct Focus { float w{1}, h{1}, x{.5F}, y{.5F}, round{}, soft{}; bool follows{}; }; // Shares of one eye's image.
 Focus focus_area(Page page) {
     const auto v = [](const char* key) { return static_cast<float>(value_of(app.shown, key)); };
+    if (is_on(app.shown, page == Page::frame_gen ? fact::quad_fg : fact::quad)) return {}; // Each view is treated as a whole.
     if ((page == Page::frame_gen && !is_on(app.shown, "FgFoveated")) || (page == Page::dlss5 && !is_on(app.shown, "NrFoveated"))) return {};
     const bool own_fg = page == Page::frame_gen && !is_on(app.shown, "FgMatchSrRegion"), own_nr = page == Page::dlss5 && !is_on(app.shown, "NrUseSrFoveation");
     Focus f{v("Width"), v("Height"), .5F, .5F, v("Roundness"), v("TransitionWidth"), value_of(app.shown, "CenterMode") != 0};
@@ -426,7 +479,7 @@ bool draw_preview(Page page, float x, float y, float width, float room, const Ro
     const auto f = focus_area(page);
     const auto color = info(page).color;
     const bool whole = f.w >= .995F && f.h >= .995F;
-    const std::wstring note = whole ? L"The whole image is treated the same." : f.follows ? L"Moves with your eyes. Shown looking straight ahead." : L"Stays in this place in both eyes.";
+    const std::wstring note = is_on(app.shown, page == Page::frame_gen ? fact::quad_fg : fact::quad) ? L"This game draws its focus area as a view of its own, and Cheeky works on all of it." : whole ? L"The whole image is treated the same." : f.follows ? L"Moves with your eyes. Shown looking straight ahead." : L"Stays in this place in both eyes.";
     const float eye = width - 40, eye_h = eye * .96F, note_h = app.canvas.measure_height(note, t::detail, eye), help_w = eye - t::switch_width - 16;
     const float toggle_h = toggle ? app.canvas.measure_height(toggle->help, t::detail, help_w) + 46 : 0;
     float height = 144 + eye_h + note_h;
@@ -446,16 +499,16 @@ bool draw_preview(Page page, float x, float y, float width, float room, const Ro
     app.canvas.line(x + 20, row.y, row.right() - 20, row.y, t::line, 1);
     app.canvas.text(toggle->label, t::strong, {x + 20, row.y + 10, help_w, 24}, t::text);
     app.canvas.text(toggle->help, t::detail, {x + 20, row.y + 34, help_w, toggle_h - 34}, t::muted, Align::leading, true);
-    switch_control(toggle->key, row.right() - 20, row.y + toggle_h / 2, is_on(app.shown, toggle->key), row, [toggle] { set_value(toggle->key, !is_on(app.shown, toggle->key)); });
+    switch_control(toggle->key, row.right() - 20, row.y + toggle_h / 2, is_on(app.shown, toggle->key), row, [toggle] { set_row(*toggle, !is_on(app.shown, toggle->key)); });
     return true;
 }
 
 void step_choice(const Row& row, int direction) {
-    const auto options = offered(row, app.game_dlss);
+    const auto options = offered(row, app.shown, app.game_dlss);
     const auto count = static_cast<std::ptrdiff_t>(options.size());
     for (std::ptrdiff_t i = 0; i < count; ++i) {
-        if (options[i].value != value_of(app.shown, row.key)) continue;
-        if (i + direction >= 0 && i + direction < count) set_value(row.key, options[i + direction].value);
+        if (options[i].value != row_value(row, app.shown)) continue;
+        if (i + direction >= 0 && i + direction < count) set_row(row, options[i + direction].value);
         return;
     }
 }
@@ -467,8 +520,8 @@ float segment_width(std::span<const Option> options) {
     return width * options.size() <= 350 ? width : 0;
 }
 void draw_choice(const Row& row, float right, float middle) {
-    const double value = value_of(app.shown, row.key);
-    const auto options = offered(row, app.game_dlss);
+    const double value = row_value(row, app.shown);
+    const auto options = offered(row, app.shown, app.game_dlss);
     if (const float each = segment_width(options); each > 0) {
         const float width = each * options.size();
         const Rect track{right - width, middle - t::control_height / 2, width, t::control_height};
@@ -481,7 +534,7 @@ void draw_choice(const Row& row, float right, float middle) {
             if (chosen) app.canvas.fill(part.inset(3, 3), app.tint, t::control_radius - 2);
             else if (over(part)) app.canvas.fill(part.inset(3, 3), t::raised_hover, t::control_radius - 2);
             app.canvas.text(options[i].label, t::value, part, chosen ? t::on_accent : t::text, Align::center);
-            app.hits.push_back({part, {}, [&row, to = options[i].value] { app.focus = row.key; set_value(row.key, to); }, {}, {}, true});
+            app.hits.push_back({part, {}, [&row, to = options[i].value] { app.focus = row.key; set_row(row, to); }, {}, {}, true});
         }
         return;
     }
@@ -514,11 +567,31 @@ void rule(float x, float y, float width, Color color) {
     app.canvas.fill({x, y - 2, width, 2}, color);
     app.canvas.fill({x, y + 2, width, 1}, {color.rgb, color.alpha * .5F});
 }
+std::wstring row_help(const Row& row) {
+    std::wstring help = row.help;
+    if (row.kind == RowKind::button && !app.status.reachable) help += (help.empty() ? L"" : L" ") + std::wstring(L"Needs the game running.");
+    return help;
+}
+std::wstring row_text(const Row& row) {
+    if (!row.options.empty()) return option_text(row.options, row_value(row, app.shown));
+    const std::string_view key = row.key;
+    std::string text = key == "@quad_status" ? app.status.quad_state : key == "@calibration" ? app.status.calibration : std::string{};
+    for (const auto& view : app.status.views) if (view.number == row.view) text = view.name;
+    return text.empty() ? L"Not known yet" : wide(text);
+}
+void draw_row_button(const Row& row, float right, float middle) {
+    const std::string id = row.key;
+    const std::wstring label = row.button;
+    const float w = button_width(label);
+    button(id, {right - w, middle - t::control_height / 2, w, t::control_height}, just_pressed(id) ? L"Done" : label, false,
+        [id] { send(id.substr(0, id.find('#'))); note_press(id); }, true, app.status.reachable);
+}
 // `elsewhere`: a row that is drawn in another place.
 float draw_rows(const std::vector<Row>& rows, const Row* elsewhere, std::uint32_t color, float x, float y, float width) {
     constexpr float pad = 20;
     const auto text_room = [&](const Row& row) {
-        return width - pad * 2 - (row.kind == RowKind::note ? 0 : row.kind == RowKind::toggle ? t::switch_width + 24 : 354);
+        return width - pad * 2 - (row.kind == RowKind::note || row.kind == RowKind::fold ? 0 : row.kind == RowKind::toggle ? t::switch_width + 24
+            : row.kind == RowKind::button ? button_width(row.button) + 24 : 354);
     };
     for (std::size_t i = 0; i < rows.size();) {
         const Row* heading = rows[i].kind == RowKind::heading ? &rows[i++] : nullptr;
@@ -529,8 +602,10 @@ float draw_rows(const std::vector<Row>& rows, const Row* elsewhere, std::uint32_
         for (; i < rows.size() && rows[i].kind != RowKind::heading; ++i) {
             const auto& row = rows[i];
             if (&row == elsewhere || !is_shown(row, app.shown, app.game_dlss)) continue;
+            const auto help = row_help(row);
             const float height = row.kind == RowKind::note ? app.canvas.measure_height(row.label, t::detail, text_room(row)) + 24
-                : *row.help ? app.canvas.measure_height(row.help, t::detail, text_room(row)) + 46 : 54;
+                : !help.empty() ? app.canvas.measure_height(help, t::detail, text_room(row)) + 46
+                : row.kind == RowKind::info ? std::max(44.F, app.canvas.measure_height(row_text(row), t::value, 330) + 24) : row.kind == RowKind::fold ? 46.F : 54.F;
             placed.push_back({&row, height});
             total += height;
         }
@@ -548,11 +623,23 @@ float draw_rows(const std::vector<Row>& rows, const Row* elsewhere, std::uint32_
             const float middle = y + height / 2, right = x + width - pad, room = text_room(row);
             if (&row != placed.front().row) app.canvas.line(x + pad, y, right, y, t::line, 1);
             if (row.kind == RowKind::note) app.canvas.text(row.label, t::detail, {x + pad, y + 12, room, height}, t::muted, Align::leading, true);
-            else {
-                app.canvas.text(row.label, t::strong, {x + pad, *row.help ? y + 10 : middle - 12, room, 24}, t::text);
-                app.canvas.text(row.help, t::detail, {x + pad, y + 34, room, height - 34}, t::muted, Align::leading, true);
+            else if (row.kind == RowKind::fold) {
+                const Rect line{x, y, width, height};
+                const bool open = app.folds.contains(row.key), hot = over(line);
+                chevron(x + pad + 5, middle, hot ? t::text : color, open);
+                app.canvas.text(row.label, t::strong, {x + pad + 20, middle - 12, room, 24}, hot ? t::text : color);
+                add_hit({line, row.key, [&row] { if (!app.folds.erase(row.key)) app.folds.insert(row.key); redraw(); }, {}, {}, true});
+            } else {
+                const auto help = row_help(row);
+                app.canvas.text(row.label, t::strong, {x + pad, !help.empty() ? y + 10 : middle - 12, room, 24}, t::text);
+                if (!help.empty()) app.canvas.text(help, t::detail, {x + pad, y + 34, room, height - 34}, t::muted, Align::leading, true);
                 if (row.kind == RowKind::toggle)
-                    switch_control(row.key, right, middle, is_on(app.shown, row.key), {x, y, width, height}, [&row] { set_value(row.key, !is_on(app.shown, row.key)); });
+                    switch_control(row.key, right, middle, row_value(row, app.shown) != 0, {x, y, width, height}, [&row] { set_row(row, row_value(row, app.shown) == 0); });
+                else if (row.kind == RowKind::info) {
+                    const auto text = row_text(row);
+                    const float text_h = app.canvas.measure_height(text, t::value, 330);
+                    app.canvas.text(text, t::value, {right - 330, middle - text_h / 2, 330, text_h + 2}, t::muted, Align::trailing, true);
+                } else if (row.kind == RowKind::button) draw_row_button(row, right, middle);
                 else if (row.kind == RowKind::slider) draw_slider(row, right, middle);
                 else draw_choice(row, right, middle);
             }
@@ -561,6 +648,20 @@ float draw_rows(const std::vector<Row>& rows, const Row* elsewhere, std::uint32_
         y += 14;
     }
     return y;
+}
+// The second press does it: a page can hold a lot of tuning.
+float draw_reset(const PageInfo& page, float x, float y, float width) {
+    const bool sure = just_pressed("reset", 5000);
+    const std::wstring label = sure ? L"Press again to reset" : just_pressed("reset-done") ? L"Done" : L"Reset this page";
+    const float w = button_width(label);
+    if (sure) app.canvas.text(std::wstring(L"Puts everything on ") + page.name + L" back to its default.", t::detail, {x, y + 8, width - w - 16, 20}, t::warning);
+    button("reset", {x + width - w, y, w, t::control_height}, label, sure, [which = page.page, sure] {
+        if (!sure) { note_press("reset"); return; }
+        if (which == Page::headset) send("defaults_overlay");
+        send(which == Page::upscaling ? "defaults_sr" : which == Page::frame_gen ? "defaults_fg" : which == Page::dlss5 ? "defaults_nr" : "defaults_gaze");
+        note_press("reset-done");
+    }, true);
+    return y + t::control_height + 10;
 }
 float draw_nr_card(float x, float y, float width) {
     const bool found = !app.nr_path.empty(), beside_game = nr_beside_game();
@@ -730,14 +831,20 @@ std::vector<Tile> tiles(Page page) {
     switch (page) {
     case Page::upscaling:
         return {{L"Focus area", percent(value_of(v, "Width")) + L" wide, " + percent(value_of(v, "Height")) + L" high", L"Focus area"},
-            {L"Center", L"Preset: " + chosen("CenterPreset", choices::center_preset) + L"\nSupersampling " + format(L"%.2fx", value_of(v, "CenterSupersampling")), L"Quality"},
-            {L"Periphery", is_on(v, "PeripheralDlaa") ? L"DLSS at " + percent(value_of(v, "PeripheralDlaaScale")) + L"\nPreset: " + chosen("PeripheralDlaaPreset", choices::periphery_preset)
+            {L"Center", L"Preset: " + (is_on(v, fact::sr) ? chosen("CenterPreset", choices::center_preset) : chosen("RrCenterPreset", choices::rr_preset)) + L"\nSupersampling " + format(L"%.2fx", value_of(v, "CenterSupersampling")), L"Quality"},
+            {L"Periphery", is_on(v, "PeripheralDlaa") ? L"DLSS at " + percent(value_of(v, "PeripheralDlaaScale")) + L"\nPreset: " +
+                    (is_on(v, fact::sr) ? chosen("PeripheralDlaaPreset", choices::periphery_preset) : chosen("RrPeripheralPreset", choices::rr_preset))
                 : std::wstring(L"Not upscaled with DLSS"), L"Quality"}};
     case Page::frame_gen: {
+        const auto method = [&](const char* key) {
+            const auto number = method_of(v, key);
+            return option_text(choices::fg_periphery_type, parts::fg_type(number)) +
+                (cheeky_fg_shader(number) ? L": " + lower(option_text(choices::fg_interpolation, parts::fg_interpolation(number))) : std::wstring{});
+        };
         const auto scale = [&](const char* key) { return L"\nScale " + format(L"%.0f%%", value_of(v, key)); };
         return {{L"Multiplier", is_on(v, "FgAutoMultiplier") ? L"Automatic, 2x to 4x" : chosen("FgMultiplier", choices::multiplier), L""},
-            {L"Center", chosen("FgCenterMethod", choices::fg_center) + scale("FgResolutionPercent"), L"Center"},
-            {L"Periphery", is_on(v, "FgFoveated") ? chosen("FgPeripheralMethod", choices::fg_periphery) + scale("FgPeripheralPercent") : std::wstring(L"Same as the center"), L"Periphery"}};
+            {L"Center", method("FgCenterMethod") + scale("FgResolutionPercent"), L"Center"},
+            {L"Periphery", shown::fg_foveated(v) ? method("FgPeripheralMethod") + scale("FgPeripheralPercent") : std::wstring(L"Same as the center"), L"Periphery"}};
     }
     case Page::dlss5: return {
         !app.nr_path.empty() ? Tile{L"Applied to", chosen("NrProcessingOrder", choices::nr_location), L""}
@@ -792,6 +899,51 @@ float draw_section(Page page, float x, float y, float width) {
     }
     return y + (tile_h + gap) * ((all.size() + columns - 1) / columns) + 10;
 }
+void copy_text(const std::string& text) {
+    const auto copy = wide(text);
+    const auto memory = GlobalAlloc(GMEM_MOVEABLE, (copy.size() + 1) * sizeof(wchar_t));
+    if (!memory) return;
+    bool copied{};
+    if (auto* target = GlobalLock(memory); target && OpenClipboard(app.window)) {
+        memcpy(target, copy.c_str(), (copy.size() + 1) * sizeof(wchar_t));
+        GlobalUnlock(memory);
+        EmptyClipboard();
+        copied = SetClipboardData(CF_UNICODETEXT, memory) != nullptr;
+        CloseClipboard();
+    }
+    if (copied) note_press("copy-status"); else GlobalFree(memory);
+}
+float draw_support(float x, float y, float width) {
+    auto& canvas = app.canvas;
+    sparkle(x + 8, y + 12, 8, t::cream);
+    const float label = canvas.text(L"Get help", t::section, {x + 24, y + 2, width, 20}, t::text);
+    rule(x + 36 + label, y + 12, width - 36 - label, t::cream);
+    y += 34;
+    const bool live = app.status.reachable, busy = app.status.report_busy;
+    const auto zip = std::filesystem::path(wide(app.status.report_zip));
+    const std::wstring text = !live ? L"These need the game running with Cheeky on." : busy ? L"Collecting logs and pictures of both eyes. This takes a few seconds."
+        : !zip.empty() ? L"Ready: " + zip.filename().wstring() + L". Look through it before you share it."
+        : L"The support ZIP holds Cheeky's logs, your settings and pictures of both eyes. Look through it before you share it.";
+    struct Entry { const char* id; std::wstring label; bool enabled; std::function<void()> click; };
+    const Entry entries[]{
+        {"report", busy ? L"Creating..." : L"Create support ZIP", live && !busy, [] { send("report"); }},
+        {"show-report", L"Show support ZIP", live && !busy && !zip.empty(), [zip] { ShellExecuteW(app.window, L"open", L"explorer.exe", (L"/select,\"" + zip.wstring() + L"\"").c_str(), nullptr, SW_SHOWNORMAL); }},
+        {"copy-status", just_pressed("copy-status") ? L"Copied" : L"Copy diagnostics", live, [] { copy_text(app.status.text); }},
+        {"report-issue", L"Report an issue...", live && !busy, [] { send("report_issue"); }}};
+    const float room = width - 40, text_h = canvas.measure_height(text, t::detail, room);
+    std::vector<Rect> places;
+    float bx = x + 20, by = y + 28 + text_h;
+    for (const auto& entry : entries) {
+        const float w = button_width(entry.label);
+        if (bx > x + 20 && bx + w > x + width - 20) { bx = x + 20; by += t::control_height + 10; }
+        places.push_back({bx, by, w, t::control_height});
+        bx += w + 10;
+    }
+    panel({x, y, width, by + t::control_height + 18 - y});
+    canvas.text(text, t::detail, {x + 20, y + 14, room, text_h + 4}, t::muted, Align::leading, true);
+    for (std::size_t i = 0; i < places.size(); ++i) button(entries[i].id, places[i], entries[i].label, false, entries[i].click, true, entries[i].enabled);
+    return by + t::control_height + 36;
+}
 float draw_overview(const Game& game, float x, float y, float width) {
     const bool side_by_side = width >= 720;
     const float left = side_by_side ? std::min(330.F, width * .36F) : width;
@@ -802,6 +954,7 @@ float draw_overview(const Game& game, float x, float y, float width) {
     at = draw_dlss_note(game, right_x, at, right_w);
     for (const auto page : {Page::upscaling, Page::frame_gen, Page::dlss5, Page::headset})
         if (page != Page::upscaling || app.game_dlss) at = draw_section(page, right_x, at, right_w);
+    at = draw_support(right_x, at, right_w);
     return std::max(bottom, at - 10);
 }
 float draw_welcome(float x, float y, float width) {
@@ -936,7 +1089,7 @@ void draw_popup() {
         const auto& option = app.popup.options[i];
         const Rect item{r.x + 6, r.y + 6 + 32 * i, r.w - 12, 32};
         if (static_cast<int>(i) == app.popup.hover) app.canvas.fill(item, t::raised_hover, 4);
-        const bool chosen = option.value == value_of(app.shown, app.popup.row->key);
+        const bool chosen = option.value == row_value(*app.popup.row, app.shown);
         app.canvas.text(option.label, t::value, {item.x + 10, item.y, item.w - 20, item.h}, chosen ? app.tint : t::text);
     }
 }
@@ -965,6 +1118,7 @@ void draw() {
         // Stays while the rows scroll.
         if (preview_w <= 0 || !draw_preview(app.page, x + page_width + 24, view.y + 24, preview_w, view.h - 40, beside)) beside = nullptr;
         bottom = draw_rows(page.rows(), beside, page.color, x, bottom, page_width);
+        bottom = draw_reset(page, x, bottom, page_width);
         app.jump.clear();
     }
     app.scroll_max = std::max(0.F, bottom + app.scroll + 24 - view.bottom());
@@ -994,7 +1148,7 @@ const Hit* focused_hit() {
 void choose_popup(int item) {
     const auto popup = std::move(app.popup);
     app.popup = {};
-    if (popup.row && item >= 0) set_value(popup.row->key, popup.options[item].value);
+    if (popup.row && item >= 0) set_row(*popup.row, popup.options[item].value);
     redraw();
 }
 void press(float x, float y) {
@@ -1068,6 +1222,16 @@ void receive_update() {
     if (auto& details = app.details[app.selected]; app.status.game_dlss == "active" && details.no_dlss()) {
         details.seen_running = true;
         set_dlss_flag(app.selected, L"SeenRunning", true);
+    }
+    const auto remember = [](Seen now, Seen& last, const wchar_t* name) {
+        if (now == Seen::unknown || now == last) return;
+        last = now;
+        set_dlss_flag(app.selected, name, static_cast<DWORD>(now));
+    };
+    if (auto& details = app.details[app.selected]; app.status.reachable) {
+        remember(app.status.ray_reconstruction, details.ray_reconstruction, L"RayReconstruction");
+        remember(app.status.dx11, details.dx11, L"Dx11");
+        remember(app.status.hdr, details.hdr, L"Hdr");
     }
     if (!app.status.reachable) app.rates.clear();
     else if (const auto now = GetTickCount64(); app.status.game_fps > 0 && now - app.last_rate >= 900) {

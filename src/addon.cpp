@@ -432,7 +432,7 @@ void draw_d3d11_gpu_performance(
         }
     }
 
-    if (!settings.d3d11_use_d3d12_transport) return;
+    if (!uses_d3d12_transport(settings)) return;
 
     ImGui::SeparatorText("DX11 -> DX12 Transport");
     if (DiagnosticTable table{"transport_timing"}) {

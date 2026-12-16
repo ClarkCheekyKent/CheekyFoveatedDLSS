@@ -856,6 +856,7 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeSta
                     s.message = error + "; fix or rename CheekyFoveatedDLSS.ini and restart";
                     s.failed = true; log_error(s.message.c_str()); return false;
                 }
+                if (s.host != CheekyRuntimeHost::uevr) drop_hidden_settings(settings);
             }
             update_settings(settings); s.revision = 1;
             set_eye_calibration_learning(settings.eye_calibration_learned_method,
@@ -1167,7 +1168,9 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Command(std::uint64_t attach
         }
         if (action == "save") { request_save(s); return true; }
         if (action == "reset_nr") { reset_dlss_nr(); return true; }
+        if (action == "retry_nr") { retry_dlss_nr(); return true; }
         auto settings = configured_settings();
+        const bool nr_was_enabled = settings.nr_enabled;
         const bool was_manual_mapping = settings.manual_stereo_mapping;
         if (action == "defaults") {
             settings = Settings{};
@@ -1195,6 +1198,7 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Command(std::uint64_t attach
         // A reset or a stale menu value cannot bring back a choice the game cannot feed.
         if (!s.game_inputs_session_only) settings = without_game_inputs(settings, s.fg_fallback, s.nr_fallback);
         update_settings(settings);
+        if (settings.nr_enabled && !nr_was_enabled) retry_dlss_nr();
         if (was_manual_mapping != settings.manual_stereo_mapping)
             eye_calibration_enable(!settings.manual_stereo_mapping);
         ++s.revision; s.applied_request = id;

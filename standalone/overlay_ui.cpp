@@ -196,7 +196,8 @@ void draw_sr(Settings& s, bool rr, bool quad) {
 }
 
 void draw_gaze(Settings& s, bool hidden) {
-    combo("Foveation center", s.center_mode, "Fixed\0Runtime gaze (OpenXR / OpenVR / LibOVR)\0Simulated gaze\0");
+    combo("Foveation center", s.center_mode, debug_controls ? "Fixed\0Runtime gaze (OpenXR / OpenVR / LibOVR)\0Simulated gaze\0"
+        : "Fixed\0Runtime gaze (OpenXR / OpenVR / LibOVR)\0");
     ImGui::Checkbox("Automatic stereo alignment", &s.auto_stereo_alignment);
     if (s.center_mode == FoveationCenterMode::openxr_gaze)
         ImGui::TextWrapped("Runtime gaze needs the Cheeky OpenXR layer or a supported OpenVR runtime. Fixed placement is used when tracking is unavailable.");
@@ -205,7 +206,7 @@ void draw_gaze(Settings& s, bool hidden) {
     if (s.center_mode == FoveationCenterMode::fixed) {
         slider("Height offset", s.auto_stereo_alignment ? s.aligned_height_offset : s.height_offset, -1.0F, 1.0F);
     }
-    if (!hidden && !s.auto_stereo_alignment && ImGui::TreeNode("Stereo mapping override")) {
+    if (debug_controls && !hidden && !s.auto_stereo_alignment && ImGui::TreeNode("Stereo mapping override")) {
         ImGui::Checkbox("Invert stereo eye order", &s.invert_stereo_x_offset);
         ImGui::TextWrapped("For packed layouts with reversed eye order; normally leave off.");
         ImGui::TreePop();
@@ -215,7 +216,7 @@ void draw_gaze(Settings& s, bool hidden) {
         ImGui::TextWrapped("For hosts without OpenXR input only. After 90 frames, lets the layer attach gaze actions. A host that initializes input later cannot attach its own actions until restart.");
         ImGui::TreePop();
     }
-    if (s.center_mode == FoveationCenterMode::simulated_gaze) {
+    if (debug_controls && s.center_mode == FoveationCenterMode::simulated_gaze) {
         combo("Simulation pattern", s.simulation_pattern, "Figure eight (8 s)\0Slow sweep (20 s)\0Jump every 2 s\0Jump every 8 s\0Tracking loss\0Hold center\0");
         if (s.simulation_pattern == 2 || s.simulation_pattern == 3)
             ImGui::Checkbox("Show next jump target", &s.show_next_jump_target);
@@ -225,12 +226,14 @@ void draw_gaze(Settings& s, bool hidden) {
         slider("Hold gaze on signal loss", s.gaze_hold_ms, 0.0F, 1000.0F, "%.0f ms");
         ImGui::TextDisabled("Covers blinks; longer loss returns to fixed placement.");
         slider("Fallback Fixed Offset", s.gaze_fallback_fixed_offset, -1.0F, 1.0F);
-        ImGui::Checkbox("Preview fallback", &s.preview_gaze_fallback);
         ImGui::TextDisabled("Negative moves the tracking-loss position up.");
+        if (debug_controls) {
+        ImGui::Checkbox("Preview fallback", &s.preview_gaze_fallback);
         int pixels = static_cast<int>(s.gaze_quantization_pixels);
         ImGui::TextUnformatted("Crop origin quantization");
         ImGui::SetNextItemWidth(-1);
         if (ImGui::SliderInt("##quantization", &pixels, 1, 64, "%d px", ImGuiSliderFlags_AlwaysClamp)) s.gaze_quantization_pixels = static_cast<std::uint32_t>(pixels);
+        }
         ImGui::TreePop();
     }
     if (ImGui::TreeNode("AFW coverage")) {
@@ -452,7 +455,7 @@ void draw_nr(Settings& s, bool quad, std::string_view snapshot) {
         ImGui::TextWrapped("No game DLSS detected. Choose Headset output (Universal DLSS 5) to run DLSS-NR on the headset image.");
     if (universal) draw_nr_universal(s, effective_settings(s, snapshot), quad, game_dlss, hidden,
         flag(member(member(snapshot, "nr_details"), "universal"), "game_motion"));
-    if(quad)ImGui::TextWrapped("NR covers each assigned center view in full. Peripheral views do not run NR. D3D11 requires DX12 Transport.");
+    if(quad)ImGui::TextWrapped("NR covers each assigned center view in full. Peripheral views do not run NR.");
     if(!quad){
     ImGui::SeparatorText("Size and shape");
     ImGui::Checkbox("Foveated DLSS-NR", &s.nr_foveated);
@@ -490,7 +493,7 @@ void draw_nr(Settings& s, bool quad, std::string_view snapshot) {
         slider("Paper white scale", s.nr_paper_white_scale, .01F, 8.0F);
         slider("HDR transfer strength", s.nr_hdr_transfer_strength, 0.0F, 2.0F);
         slider("Color strength", s.nr_color_strength, 0.0F, 2.0F);
-        if (!hidden) {
+        if (debug_controls && !hidden) {
             combo("Depth convention", s.nr_depth_convention, "Game NGX flags\0Normal depth\0Reversed depth\0");
             slider("Motion scale X multiplier", s.nr_motion_scale_x_multiplier, -4.0F, 4.0F);
             slider("Motion scale Y multiplier", s.nr_motion_scale_y_multiplier, -4.0F, 4.0F);
@@ -1014,7 +1017,7 @@ void draw_sr_performance(std::string_view snapshot, const Settings& s) {
             savings_line(api, "native_ms", "foveated_ms");
             if (!i) {
                 diagnostic_line(api, "Execution path", "execution_path");
-                if (s.d3d11_use_d3d12_transport) {
+                if (uses_d3d12_transport(s)) {
                     diagnostic_line(api, "Transport status", "transport_status");
                     timing_line(api, "Total time with transport", "transport_ms");
                     const auto transport_ms = number(api, "transport_ms");
@@ -1277,12 +1280,13 @@ void draw_fg(Settings& settings, std::string_view snapshot, bool dx11) {
             ImGui::EndCombo();
         }
         ImGui::TextWrapped("Used for game prediction and FPS targets; rendering proceeds when release conditions and buffer capacity allow it. Automatic uses a headset refresh query or the fastest runtime period observed this session. Set your headset's Hz explicitly if Automatic starts too low.");
-        ImGui::Checkbox("Keep the GPU from falling behind (release Never)", &s.limit_gpu_ahead);
-        if (s.limit_gpu_ahead)
-            ImGui::TextWrapped("With release Never: the game waits while its previous frame has not yet been captured on the GPU, preventing a GPU backlog.");
         ImGui::Checkbox("Extra frame slots (more VRAM)", &s.extra_frame_slots);
         if (s.extra_frame_slots)
             ImGui::TextWrapped("Keeps two additional stereo capture slots available while frame generation is in flight. Uses more VRAM.");
+        if(debug_controls){
+        ImGui::Checkbox("Keep the GPU from falling behind (release Never)", &s.limit_gpu_ahead);
+        if (s.limit_gpu_ahead)
+            ImGui::TextWrapped("With release Never: the game waits while its previous frame has not yet been captured on the GPU, preventing a GPU backlog.");
         if(native_shader11())ImGui::TextWrapped("Native D3D11 records every stage on the game's immediate context, so the separate DX12 GPU queues do not apply.");
         else{
         const bool flow_queue=cheeky_fg_uses_flow(runs(s.center_method),runs(s.peripheral_method),s.foveated||quad);
@@ -1324,6 +1328,7 @@ void draw_fg(Settings& settings, std::string_view snapshot, bool dx11) {
         else if(!dx11&&!quad)
             combo("FG output destination", s.direct_xr_output, "Compact intermediate\0Direct OpenXR image (experimental)\0");
         if(!native_shader11())combo("FG latency diagnostics", s.latency_diagnostics, "Off\0Calibrated timeline (1 in 17 jobs)\0");
+        }
         ImGui::TreePop();
     }
     // Settings stay editable while FG is off; measurements only exist while it runs.
@@ -1467,7 +1472,7 @@ void draw_fg(Settings& settings, std::string_view snapshot, bool dx11) {
                 {"FG submit to completion", "fg_submit_to_complete_ms"}}, true);
             ImGui::TreePop();
         }
-        if (ImGui::Button("Copy FG diagnostic JSON")) ImGui::SetClipboardText(std::string(fg).c_str());
+        if (debug_controls && ImGui::Button("Copy FG diagnostic JSON")) ImGui::SetClipboardText(std::string(fg).c_str());
         ImGui::TextWrapped("The support bundle includes the complete diagnostic snapshot.");
         ImGui::TreePop();
     }
@@ -1625,10 +1630,10 @@ void draw_overlay_ui(OverlayUiState& r,const OverlayRuntime& runtime,InputState&
                 if (std::string_view(renderer) != "Vulkan") {
                     draw_performance_overlay(r.draft);
                     ImGui::SeparatorText("Compatibility");
-                    ImGui::Checkbox("DX11 -> DX12 transport", &r.draft.d3d11_use_d3d12_transport);
-                    ImGui::TextWrapped("Required for DLSS-NR in DX11 games.");
-                    ImGui::Checkbox("Wait for quad-view composition (DX12)", &r.draft.d3d12_quad_compose_wait);
-                    ImGui::TextWrapped("Off: DX12 quad-view games such as MSFS return from xrEndFrame once the four-view composition is submitted, instead of waiting for the GPU to finish it.");
+                    if (debug_controls) {
+                        ImGui::Checkbox("Wait for quad-view composition (DX12)", &r.draft.d3d12_quad_compose_wait);
+                        ImGui::TextWrapped("Off: DX12 quad-view games such as MSFS return from xrEndFrame once the four-view composition is submitted, instead of waiting for the GPU to finish it.");
+                    }
                     ImGui::Checkbox("Use lower DLSS hook (DX12)", &r.draft.d3d12_lower_hook);
                     test_control("D3D12LowerHook");
                     ImGui::TextWrapped("Off selects the higher call. Restart the game after changing this.");
@@ -1640,7 +1645,7 @@ void draw_overlay_ui(OverlayUiState& r,const OverlayRuntime& runtime,InputState&
                 diagnostic_line(r.snapshot, "NVIDIA DLSS override", "nvidia_override_status");
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shows observed NVIDIA cached DLSS runtime use, including overrides and automatic updates.");
                 if (std::string_view(renderer) != "Vulkan") {
-                    ImGui::Text("Configured DX11 path: %s", fg_requires_d3d12(r.draft) ? "DX12 transport (required by DLSS FG)" : r.draft.d3d11_use_d3d12_transport ? "DX12 transport" : "DX11 direct");
+                    ImGui::Text("Configured DX11 path: %s", fg_requires_d3d12(r.draft) ? "DX12 transport (required by DLSS FG)" : uses_d3d12_transport(r.draft) ? "DX12 transport" : "DX11 direct");
                     const auto active_hook = member(r.snapshot, "d3d12_lower_hook_active");
                     ImGui::Text("Active DLSS hook: %s", active_hook.empty() ? "Waiting for runtime" : active_hook == "true" ? "Lower" : "Higher");
                     if (member(r.snapshot, "d3d12_hook_restart_required") == "true")
@@ -1683,8 +1688,6 @@ void draw_overlay_ui(OverlayUiState& r,const OverlayRuntime& runtime,InputState&
                     if (!reason.empty()) warning(reason.c_str());
                 }
                 draw_nr(r.draft,flag(member(r.snapshot,"quad_views"),"active"),r.snapshot);
-                if (ImGui::Button("Reset NR history / retry")) command(r, runtime, "reset_nr");
-                ImGui::SameLine();
                 if (ImGui::Button("Reset NR defaults")) command(r, runtime, "defaults_nr");
                 if (ImGui::CollapsingHeader("Performance##nr", ImGuiTreeNodeFlags_DefaultOpen))
                     draw_nr_performance(r.snapshot, r.draft);

@@ -33,7 +33,7 @@ The main controls and their defaults are:
 | Roundness | `0.00` | Blends the region shape from rectangular (`0`) to elliptical (`1`). This does not affect performance. |
 | Transition width | `0.040` | Feathers the edge of the region. |
 | Show 5 px red alignment border | Off | Displays the processed region while calibrating the fovea. |
-| DX11 game processing path | DX11 Direct | **DX12 Transport** enables DX12-only features for DX11 games. |
+| DX11 game processing path | DX11 Direct | ReShade only. **DX12 Transport** enables DX12-only features for DX11 games. The OpenXR layer and the standalone version switch to it by themselves when a feature needs it. |
 | Foveation center | Fixed | Selects fixed placement, runtime gaze (OpenXR / OpenVR / LibOVR), or simulated gaze. |
 | Gaze smoothing | `20 ms` | Sets the time constant for gaze motion. |
 | Hold gaze on signal loss | `400 ms` | Keeps the last gaze through blinks and short dropouts before returning to fixed placement. |
@@ -90,6 +90,18 @@ Turn it on in the Companion app under **Headset**, or in the F8 menu under
 **General**. It is off by default, and works in OpenXR games in DX11 and DX12.
 Straight ahead is where the headset was last recentered.
 
+## Companion app
+
+The Companion app holds the settings of each OpenXR game. They can be changed
+while the game runs or before it starts.
+
+- A page shows only what has an effect in the game. Upscaling presets follow what
+  the game last used: DLSS Super Resolution or Ray Reconstruction. Quad-view
+  settings appear once the running game draws four views.
+- **Reset this page** puts one page back to its defaults. It asks for a second press.
+- **Get help**, at the bottom of **Overview**, creates the support ZIP, copies the
+  diagnostics and starts an issue report while the game runs.
+
 ## Experimental DLSS-NR support
 
 DLSS-NR support is experimental. It is not expected to work correctly in every game, and some of the exposed tuning sliders may have little or no effect depending on the title and the data it supplies.
@@ -104,7 +116,8 @@ Additional notes:
 - **Intensity** controls the model edit from 0 (none) to 1 (full). Values above 1 from older settings files normalize to 1. **Local tone** and **Local structure** remain 0–2; compare their endpoints in a stationary scene to judge the effect.
 - **Model passes** (1–3, Direct3D 12 and DX12 Transport) runs the model again on its own output inside the same region. Each pass keeps its own temporal history, and the picture is decoded once, so the colour transform and fovea feather are not applied repeatedly. **Pass 2 settings** and **Pass 3 settings** each have a **Same as pass 1** checkbox, on by default. Untick it to give that pass its own style, intensity, local structure and local tone; game-input settings under **Additional settings** always follow pass 1. Each extra pass costs about one more NR evaluation. If a pass cannot start, NR runs the passes that are ready; if one fails during a frame, that frame keeps the game image.
 - **Skin structure** appears when **Automatic mask** is enabled. **Paper white** appears only when NR receives HDR input. These controls do not affect the picture outside those conditions.
-- Direct3D 11 games require the **DX12 Transport** processing path for DLSS-NR.
+- In Direct3D 11 games, DLSS-NR at the game's DLSS uses **DX12 Transport**, which turns on by itself.
+- If DLSS-NR could not start, for example because its file was missing, turn it off and on to try again. Choosing the file in the Companion app does this too.
 - DLSS-NR uses the shared gaze and stereo alignment settings even with SR foveation disabled. Its fovea width, height, roundness, and transition can be adjusted independently or linked to DLSS-SR, with a green alignment border for checking the region.
 - A DLSS-NR failure leaves the composited DLSS-SR result intact.
 - RDR 2 currently does not work well with DLSS-NR.
@@ -337,7 +350,7 @@ calibration-setting change; continuous mode continues verifying markers.
 
 ### DLSS hook path (D3D12)
 
-**Use lower DLSS hook (DX12)** is enabled by default. Cheeky processes DLSS at the feature runtime, leaving upstream core and Streamline calls intact. Turn it off to use the higher call (the previous outermost-interception path). The control is in the DLSS-SR panel for standalone/UEVR and beside the processing-path controls in ReShade.
+**Use lower DLSS hook (DX12)** is enabled by default. Cheeky processes DLSS at the feature runtime, leaving upstream core and Streamline calls intact. Turn it off to use the higher call (the previous outermost-interception path). The control is under **Compatibility** on the Companion app's **Upscaling** page, in the DLSS-SR panel for standalone/UEVR and beside the processing-path controls in ReShade.
 
 The saved setting is `D3D12LowerHook=true` (`false` selects higher). Restart the game after changing it; the active path remains unchanged until restart so existing feature handles and histories keep their owner. The runtime snapshot reports `d3d12_lower_hook_active` and `d3d12_hook_restart_required`. If the lower runtime cannot be identified or hooked, its path leaves game DLSS unchanged; it does not automatically switch to higher processing.
 
@@ -430,7 +443,7 @@ For D3D11 OpenXR stereo and D3D11 quad views, choosing shader methods for both
 regions selects native D3D11 capture, guide history and final-image rendering.
 This path creates no D3D12 device or bridge and does not query DLSS-G capability.
 Choosing DLSS for either active region retains the D3D12 processing path. The
-separate DX11-to-DX12 SR transport option still applies if explicitly enabled.
+separate DX11-to-DX12 SR transport still applies when DLSS-NR needs it.
 
 DLSS-vector methods need captured game inputs: simple warping uses motion vectors and
 previous/current color; bidirectional interpolation also uses depth history and

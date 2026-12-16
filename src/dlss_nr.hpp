@@ -131,6 +131,8 @@ void release_dlss_nr_view(DlssViewId view_id) noexcept;
 void skip_dlss_nr_history(DlssViewId view_id) noexcept;
 void release_dlss_nr_resources() noexcept;
 void reset_dlss_nr() noexcept;
+// Tries again after a failed start, at the next evaluation. Takes no lock.
+void retry_dlss_nr() noexcept;
 
 [[nodiscard]] DlssNrSnapshot dlss_nr_snapshot() noexcept;
 // Off, switched on but not processing the picture, or processing it.

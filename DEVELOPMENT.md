@@ -151,6 +151,13 @@ implicitly. Use `-Configuration Debug` for a debug build. The solution also
 supports Visual Studio and CMake 3.24 or newer. The standalone proxy requires
 the x64 MASM tools included with the Visual C++ workload.
 
+Settings that only help while debugging Cheeky are left out of the F8 menu and
+the Companion app, and a saved value for one is replaced by its default at
+launch (`debug_only_setting` in `uevr/settings_io.cpp`). Build with the MSBuild
+property `CheekyDebugControls=true`, or the CMake option
+`CHEEKY_DEBUG_CONTROLS`, to get them back. `companion/pages.hpp` is the table of
+every setting: its page, label, range and when it is shown.
+
 Use `./scripts/build.ps1 -Configuration Release -SkipTests` to build without
 running the tests (test executables are still compiled).
 

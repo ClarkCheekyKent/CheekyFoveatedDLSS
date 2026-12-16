@@ -19,6 +19,12 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "CheekyFoveatedDLSS must be built for x64")
 endif()
 
+# Shows the settings listed as debug-only in uevr/settings_io.cpp.
+option(CHEEKY_DEBUG_CONTROLS "Offer debug-only settings in the menus" OFF)
+if(CHEEKY_DEBUG_CONTROLS)
+    add_compile_definitions(CHEEKY_DEBUG_CONTROLS)
+endif()
+
 file(
     GLOB CHEEKY_FOVEATED_DLSS_SOURCES
     CONFIGURE_DEPENDS

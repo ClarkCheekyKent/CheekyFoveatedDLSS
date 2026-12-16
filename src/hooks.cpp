@@ -4174,7 +4174,7 @@ NgxResult evaluate_d3d11_impl(const D3D11RuntimeCallbacks& runtime,
     const auto settings = settings_for_view(current_settings(),reinterpret_cast<uintptr_t>(handle));
 
     if (!settings.enabled && !settings.fg.enabled &&
-        !(settings.nr_enabled && settings.d3d11_use_d3d12_transport)) {
+        !settings.nr_enabled) {
         diagnostic_note_state(DiagnosticApi::d3d11, DiagnosticState::disabled);
         diagnostic_note_d3d11_execution_path(
             D3D11ExecutionPath::disabled_passthrough
@@ -4200,12 +4200,12 @@ NgxResult evaluate_d3d11_impl(const D3D11RuntimeCallbacks& runtime,
         diagnostic_note_result(DiagnosticApi::d3d11,result);return result;
     }
     NgxResult transport_result{};
-    if (!settings.d3d11_use_d3d12_transport && !fg_requires_d3d12(settings)) {
+    if (!uses_d3d12_transport(settings)) {
         diagnostic_note_d3d11_transport_status(
             D3D11TransportStatus::not_attempted
         );
     }
-    if (settings.d3d11_use_d3d12_transport || fg_requires_d3d12(settings)) {
+    if (uses_d3d12_transport(settings)) {
         NgxPresetOverrideScope center_preset{
             parameters, settings.center_preset
         };
@@ -4330,7 +4330,7 @@ NgxResult evaluate_d3d11_c_impl(const D3D11RuntimeCallbacks& runtime,
     const auto settings = settings_for_view(current_settings(),reinterpret_cast<uintptr_t>(handle));
 
     if (!settings.enabled && !settings.fg.enabled &&
-        !(settings.nr_enabled && settings.d3d11_use_d3d12_transport)) {
+        !settings.nr_enabled) {
         diagnostic_note_state(DiagnosticApi::d3d11, DiagnosticState::disabled);
         diagnostic_note_d3d11_execution_path(
             D3D11ExecutionPath::disabled_passthrough
@@ -4356,12 +4356,12 @@ NgxResult evaluate_d3d11_c_impl(const D3D11RuntimeCallbacks& runtime,
         diagnostic_note_result(DiagnosticApi::d3d11,result);return result;
     }
     NgxResult transport_result{};
-    if (!settings.d3d11_use_d3d12_transport && !fg_requires_d3d12(settings)) {
+    if (!uses_d3d12_transport(settings)) {
         diagnostic_note_d3d11_transport_status(
             D3D11TransportStatus::not_attempted
         );
     }
-    if (settings.d3d11_use_d3d12_transport || fg_requires_d3d12(settings)) {
+    if (uses_d3d12_transport(settings)) {
         NgxPresetOverrideScope center_preset{
             parameters, settings.center_preset
         };

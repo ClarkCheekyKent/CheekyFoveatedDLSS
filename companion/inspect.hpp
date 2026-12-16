@@ -73,15 +73,15 @@ inline DlssFiles find_dlss(const std::filesystem::path& folder, const std::atomi
     return result;
 }
 
-// Kept per game: the last result, whether DLSS was seen running, and the user's choice.
+// Kept per game: the last result, what it was seen doing while it ran, and the user's choice.
 inline constexpr wchar_t dlss_key[] = L"Software\\CheekyFoveatedDLSS\\Companion\\Dlss";
 inline std::wstring dlss_subkey(const std::wstring& executable) { return std::wstring(dlss_key) + L'\\' + lower(executable); }
-inline bool dlss_flag(const std::wstring& executable, const wchar_t* name) {
+inline DWORD dlss_number(const std::wstring& executable, const wchar_t* name) {
     DWORD value{}, bytes = sizeof(value);
-    return RegGetValueW(HKEY_CURRENT_USER, dlss_subkey(executable).c_str(), name, RRF_RT_REG_DWORD, nullptr, &value, &bytes) == ERROR_SUCCESS && value;
+    return RegGetValueW(HKEY_CURRENT_USER, dlss_subkey(executable).c_str(), name, RRF_RT_REG_DWORD, nullptr, &value, &bytes) == ERROR_SUCCESS ? value : 0;
 }
-inline void set_dlss_flag(const std::wstring& executable, const wchar_t* name, bool on) {
-    const DWORD value = on;
+inline bool dlss_flag(const std::wstring& executable, const wchar_t* name) { return dlss_number(executable, name) != 0; }
+inline void set_dlss_flag(const std::wstring& executable, const wchar_t* name, DWORD value) {
     if (valid_executable_name(executable)) RegSetKeyValueW(HKEY_CURRENT_USER, dlss_subkey(executable).c_str(), name, REG_DWORD, &value, sizeof(value));
 }
 // Changes when the game is updated or moved, or files are added beside its program.

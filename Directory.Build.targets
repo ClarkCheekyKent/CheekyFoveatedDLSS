@@ -4,6 +4,11 @@
   <PropertyGroup Condition="'$(MSBuildProjectName)' == 'CheekyFoveatedDLSS'">
     <IntDir>$(MSBuildThisFileDirectory)build\msbuild\$(MSBuildProjectName)\$(Configuration)\</IntDir>
   </PropertyGroup>
+  <!-- msbuild /p:CheekyDebugControls=true shows the settings listed as debug-only
+       in uevr/settings_io.cpp. Normal builds hide them and ignore saved values. -->
+  <ItemDefinitionGroup Condition="'$(CheekyDebugControls)'=='true'">
+    <ClCompile><PreprocessorDefinitions>CHEEKY_DEBUG_CONTROLS;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup>
     <ClCompile>
       <!-- /Z7 keeps compiler debug records in each object instead of sharing

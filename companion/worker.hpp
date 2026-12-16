@@ -36,6 +36,13 @@ public:
         wake_.notify_all();
         return number;
     }
+    // Sent after the edits made before it. Numbered like an edit.
+    std::uint64_t command(const std::wstring& executable, const std::string& name, const std::string& payload = {}) {
+        std::uint64_t number{};
+        { std::lock_guard lock(mutex_); commands_.push_back({executable, name, payload}); number = ++edits_; }
+        wake_.notify_all();
+        return number;
+    }
     bool take(Update& update) {
         std::lock_guard lock(mutex_);
         if (!ready_) return false;
@@ -44,18 +51,21 @@ public:
     }
 
 private:
+    struct Command { std::wstring executable; std::string name, payload; };
     void run() {
         std::vector<std::wstring> kept;
         std::map<std::wstring, std::string> refused; // Shown until the next edit of that game works.
         for (;;) {
             std::map<std::wstring, std::map<std::string, std::string>> pending;
+            std::vector<Command> commands;
             Update next;
             {
                 std::unique_lock lock(mutex_);
-                wake_.wait_for(lock, std::chrono::seconds(1), [this] { return stopping_ || refresh_ || !pending_.empty(); });
-                if (stopping_ && pending_.empty()) return; // The last edit is never lost.
+                wake_.wait_for(lock, std::chrono::seconds(1), [this] { return stopping_ || refresh_ || !pending_.empty() || !commands_.empty(); });
+                if (stopping_ && pending_.empty() && commands_.empty()) return; // The last edit is never lost.
                 refresh_ = false;
                 pending.swap(pending_);
+                commands.swap(commands_);
                 next.executable = selected_;
                 next.edits = edits_;
             }
@@ -64,6 +74,11 @@ private:
                     std::string text, message;
                     for (const auto& [key, value] : changes) text += key + '=' + value + '\n';
                     if (change_settings(executable, text, message)) refused.erase(executable);
+                    else refused[executable] = message;
+                }
+                for (const auto& [executable, name, payload] : commands) {
+                    std::string message;
+                    if (send_command(executable, name, payload, message)) refused.erase(executable);
                     else refused[executable] = message;
                 }
                 next.games = list_games(kept);
@@ -105,6 +120,7 @@ private:
     std::mutex mutex_;
     std::condition_variable wake_;
     std::map<std::wstring, std::map<std::string, std::string>> pending_;
+    std::vector<Command> commands_;
     std::wstring selected_;
     Update update_;
     std::uint64_t edits_{};

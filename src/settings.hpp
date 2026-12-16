@@ -246,6 +246,12 @@ inline bool fg_requires_d3d12(const Settings& settings) noexcept {
         universal_nr_wants_game_guides();
 }
 
+// DLSS 5 inside a DX11 game runs on D3D12, so it brings the transport with it.
+inline bool uses_d3d12_transport(const Settings& settings) noexcept {
+    return settings.d3d11_use_d3d12_transport || fg_requires_d3d12(settings) ||
+        (settings.nr_enabled && settings.nr_processing_order != NrProcessingOrder::universal);
+}
+
 using CropGeometry = FoveationGeometry;
 
 struct StereoViewStatistics {

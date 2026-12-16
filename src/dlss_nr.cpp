@@ -276,7 +276,13 @@ void evict_retired_features(ViewState& view) noexcept {
     }
 }
 
+std::atomic<bool> retry_requested{};
+
 [[nodiscard]] bool initialize_runtime(ID3D12Device* const device) noexcept {
+    if (retry_requested.exchange(false, std::memory_order_acq_rel)) {
+        if (runtime.state == 2U || runtime.state == 3U) runtime.state = 0U;
+        for (auto& view : views) view.feature_failed = false;
+    }
     if (runtime.state == 1U) {
         if (runtime.device == device) return true;
         diagnostics.state = DlssNrState::runtime_failed;
@@ -1687,6 +1693,8 @@ void release_dlss_nr_resources() noexcept {
     if (views.empty()) { release(runtime.device); runtime = {}; }
     diagnostics = {};
 }
+
+void retry_dlss_nr() noexcept { retry_requested.store(true, std::memory_order_release); }
 
 void reset_dlss_nr() noexcept {
     requested_nr_reset_generation.fetch_add(1U, std::memory_order_acq_rel);

@@ -16,8 +16,10 @@ void require(bool value, const std::string& message) { if (!value) throw std::ru
 // Every value a page offers is stored unchanged, so a control never jumps back.
 void check_rows(const std::vector<Row>& rows, std::set<std::string>& keys) {
     const auto defaults = settings_values(Settings{});
+    const auto& keys_of_files = defaults;
     const auto accepts = [&](const Row& row, double value) {
         Settings settings;
+        settings.center_mode = cheeky::foveated_dlss::FoveationCenterMode::openxr_gaze; // The preview needs it.
         char text[32]{};
         sprintf_s(text, "%.5g", value);
         require(cheeky::foveated_dlss::set_named_setting(settings, row.key, text), std::string(row.key) + " accepts " + text);
@@ -27,8 +29,34 @@ void check_rows(const std::vector<Row>& rows, std::set<std::string>& keys) {
     for (const auto& row : rows) {
         require(row.label && *row.label, "Rows have a label");
         if (row.kind == RowKind::heading || row.kind == RowKind::note) continue;
-        require(defaults.contains(row.key), std::string("The game knows ") + row.key);
         require(keys.insert(row.key).second, std::string("Shown once: ") + row.key);
+        require((row.kind == RowKind::button) == (row.button != nullptr) && (row.read != nullptr) == (row.write != nullptr), std::string("Complete: ") + row.key);
+        if (row.kind == RowKind::fold || row.kind == RowKind::button || row.view || row.key[0] == '@') continue;
+        if (row.write) { // What it changes is stored, and reads back as chosen.
+            for (const int value : row.kind == RowKind::toggle ? std::vector<int>{0, 1} : [&] {
+                    std::vector<int> all;
+                    for (const auto& option : row.options) all.push_back(option.value);
+                    return all;
+                }()) {
+                auto values = defaults;
+                // DLSS-G has no interpolation to choose.
+                if (std::string_view(row.key).ends_with(".interpolation")) values["FgCenterMethod"] = values["FgPeripheralMethod"] = cheeky_fg_optical_flow;
+                row.write(values, value);
+                Settings settings;
+                for (const auto& [key, changed] : values) {
+                    if (!keys_of_files.contains(key)) require(false, "A new setting: " + key);
+                    if (value_of(defaults, key) == changed) continue;
+                    keys.insert(key);
+                    char text[32]{};
+                    sprintf_s(text, "%.5g", changed);
+                    require(cheeky::foveated_dlss::set_named_setting(settings, key, text), key + " accepts " + text);
+                }
+                require(row_value(row, settings_values(within_limits(settings))) == value, std::string(row.key) + " keeps " + std::to_string(value));
+            }
+            continue;
+        }
+        require(defaults.contains(row.key), std::string("The game knows ") + row.key);
+        if (row.kind == RowKind::info) continue;
         const auto initial = value_of(defaults, row.key);
         if (row.kind == RowKind::toggle) { accepts(row, 0); accepts(row, 1); }
         else if (row.kind == RowKind::slider) {
@@ -50,10 +78,53 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
     std::set<std::string> keys;
     for (const auto* rows : {&rows::upscaling(), &rows::frame_gen(), &rows::dlss5(), &rows::headset()}) check_rows(*rows, keys);
 
-    for (const auto* rows : {&rows::upscaling(), &rows::frame_gen(), &rows::dlss5(), &rows::headset()})
-        for (const auto& row : *rows)
-            if (std::string_view(row.key ? row.key : "").ends_with("Method"))
-                for (const auto& option : row.options) require(option.game_dlss == cheeky_fg_needs_game(option.value), "Frame generation methods that need game DLSS are marked");
+    for (const auto& [key, value] : settings_values(Settings{}))
+        require(keys.contains(key) || key.starts_with("Afw") || key == "D3D11D3D12Transport" || key == "FgPacingClock" || key == "FgCarryMissedTicks" ||
+            key == "FgPacingHeadroom" || key.starts_with("EyeCalibrationLearned") || key == "QuadSavedSourceCount" || (key.starts_with("QuadView") && key.ends_with("Role")) ||
+            key == "SchemaVersion", "Every setting has a place: " + key);
+    for (unsigned method = 0; method <= cheeky_fg_previous; ++method)
+        require(parts::fg_method(parts::fg_type(method), parts::fg_interpolation(method)) == method, "Type and interpolation give back the method");
+    for (const auto& option : choices::fg_periphery_type)
+        require(option.game_dlss == cheeky_fg_needs_game(parts::fg_method(option.value, 2)), "Frame generation types that need game DLSS are marked");
+    {
+        auto values = settings_values(Settings{});
+        const auto find = [](const std::vector<Row>& rows, std::string_view key) -> const Row& {
+            for (const auto& row : rows) if (row.key && row.key == key) return row;
+            throw std::runtime_error("No row " + std::string(key));
+        };
+        const auto on = [&](const std::vector<Row>& rows, const char* key) { return is_shown(find(rows, key), values, true); };
+        require(on(rows::frame_gen(), "FgReleasePoint") == cheeky::foveated_dlss::debug_controls, "Debug-only settings need a debug build");
+        values[fact::sr] = 1;
+        require(on(rows::upscaling(), "CenterPreset") && !on(rows::upscaling(), "RrCenterPreset"), "Only the presets in use are offered");
+        values[fact::sr] = 0; values[fact::rr] = 1;
+        require(!on(rows::upscaling(), "CenterPreset") && on(rows::upscaling(), "RrCenterPreset") && on(rows::upscaling(), "D3D12LowerHook"), "Ray Reconstruction has its own");
+        values[fact::dx11] = 1;
+        require(!on(rows::upscaling(), "D3D12LowerHook"), "DX12 options are left out in DX11 games");
+        values["NrProcessingOrder"] = 2;
+        require(on(rows::dlss5(), "NrOpticalPreset") && !on(rows::dlss5(), "NrOpticalShare"), "DLSS 5 has its own optical flow");
+        values["FgEnabled"] = 1; values["FgCenterMethod"] = cheeky_fg_optical_flow;
+        require(!on(rows::dlss5(), "NrOpticalPreset") && on(rows::dlss5(), "NrOpticalShare"), "Or Frame Gen's");
+        values["NrUniversalMotion"] = 2;
+        require(!on(rows::dlss5(), "NrOpticalShare") && !on(rows::dlss5(), "NrAutomaticMask"), "Without optical flow there is none to set");
+        values["@look"] = 1;
+        require(on(rows::dlss5(), "NrAutomaticMask") && !on(rows::dlss5(), "NrPaperWhiteScale"), "An open fold shows its rows");
+        require(!on(rows::headset(), "@view1") && on(rows::headset(), "AutoStereoAlignment"), "Views are for games that draw them");
+        values[fact::quad] = values[fact::quad_fg] = 1; values[fact::view(1)] = 3; values[fact::view(2)] = 0; values["ManualQuadViewAssignment"] = 1;
+        require(on(rows::headset(), "@view1") && !on(rows::headset(), "@view3") && !on(rows::headset(), "AutoStereoAlignment") && !on(rows::headset(), "@view1.role"), "Quad views get roles");
+        require(offered(find(rows::headset(), "@view1"), values, true).size() == 5 && offered(find(rows::headset(), "@view2"), values, true).size() == 4, "Each role is given once");
+        require(offered(find(rows::frame_gen(), "FgPeripheralMethod.type"), values, true).front().value == 1, "The outer views cannot use DLSS-G");
+    }
+    {
+        Settings saved;
+        saved.fg.release_point = 5; saved.nr_motion_scale_x_multiplier = 2; saved.center_mode = cheeky::foveated_dlss::FoveationCenterMode::simulated_gaze;
+        saved.d3d11_use_d3d12_transport = true; saved.width = .3F;
+        cheeky::foveated_dlss::drop_hidden_settings(saved);
+        const bool debug = cheeky::foveated_dlss::debug_controls;
+        require((saved.fg.release_point == 5) == debug && (saved.nr_motion_scale_x_multiplier == 2) == debug && !saved.d3d11_use_d3d12_transport && saved.width == .3F &&
+            (saved.center_mode == cheeky::foveated_dlss::FoveationCenterMode::fixed) != debug, "Saved values without a control are not used");
+        saved.performance_overlay = 2;
+        require(cheeky::foveated_dlss::reset_settings_group(saved, "overlay") && !saved.performance_overlay && saved.width == .3F, "The overlay has a reset of its own");
+    }
     Settings dlss_settings;
     dlss_settings.fg.center_method = cheeky_fg_dlss;
     dlss_settings.fg.peripheral_method = cheeky_fg_optical_depth;
@@ -62,8 +133,8 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
     for (const auto* rows : {&rows::upscaling(), &rows::frame_gen(), &rows::dlss5(), &rows::headset()})
         for (const auto& row : *rows) {
             if (row.kind != RowKind::choice || !is_shown(row, left, false)) continue;
-            const auto options = offered(row, false);
-            require(std::any_of(options.begin(), options.end(), [&](const Option& option) { return option.value == value_of(left, row.key); }),
+            const auto options = offered(row, left, false);
+            require(std::any_of(options.begin(), options.end(), [&](const Option& option) { return option.value == row_value(row, left); }),
                 std::string("The fallback is in the list: ") + row.key);
         }
     const auto shared = std::count_if(rows::upscaling().begin(), rows::upscaling().end(),
@@ -78,6 +149,16 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         status.game_dlss == "active" && status.game_fps == 45.5 && status.headset_fps == 90, "Status is read from its own level");
     require(!is_on(status.settings, "Enabled") && value_of(status.settings, "Width") == .625 && !status.settings.contains("Unknown") &&
         status.settings.contains("Height"), "Settings are read");
+    const std::string quad_text = R"({"protocol":1,"ready":true,"renderer":0,"nr_details":{"evaluations":4,"hdr_input":true},"apis":[{"reconstruction_feature":0,"crop":{}},)"
+        R"({"reconstruction_feature":13}],"support":{"busy":0,"zip":"C:\\a b\\x.zip"},"eye_calibration":{"status":"Ready","active_method":"Full crop search"},)"
+        R"("quad_views":{"active":true,"fg_outer_guides":false,"session":"7","status":"Verified","sources":[{"number":1,"id":"21","generation":"2","manual_role":0,"role":"Center Left"},)"
+        R"({"number":2,"id":"22","generation":"3","manual_role":4,"role":"a {b"}],"views":[]}})";
+    const auto quad = read_status(quad_text);
+    require(quad.quad && quad.quad_fg && quad.full_crop && quad.dx11 == Seen::yes && quad.hdr == Seen::yes && quad.ray_reconstruction == Seen::yes && quad.calibration == "Ready" &&
+        quad.quad_session == "7" && quad.quad_state == "Verified" && quad.views.size() == 2 && quad.views[0].name == "Center Left" && quad.views[1].id == "22" &&
+        quad.views[1].generation == "3" && quad.views[1].role == 4 && quad.report_zip == "C:\\a b\\x.zip" && !quad.report_busy && quad.text == quad_text, "What the game does is read");
+    require(status.ray_reconstruction == Seen::unknown && status.hdr == Seen::unknown && !status.quad && status.views.empty(), "What is not reported stays unknown");
+    for (std::size_t length = 0; length < quad_text.size(); ++length) read_status(std::string_view(quad_text).substr(0, length));
     for (std::size_t length = 0; length < text.size(); ++length) read_status(std::string_view(text).substr(0, length)); // A cut reply is harmless.
 
     const auto target = root / "installed";
