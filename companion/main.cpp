@@ -335,7 +335,7 @@ float draw_game(const Game& game, float x, float y, float width) {
     }
     const auto& title = longest > room || canvas.measure_height(game.name, t::hero, room) > 100 ? t::hero_small : t::hero;
     const float name_h = canvas.measure_height(game.name, title, room), hero = 118 + name_h;
-    const std::wstring help = game.pid ? (game.enabled ? L"Running now with Cheeky." : L"Running now. Cheeky stays off from the next start.")
+    const std::wstring help = app.status.detached ? L"Running now, but off in UEVR's menu." : game.pid ? (game.enabled ? L"Running now with Cheeky." : L"Running now. Cheeky stays off from the next start.")
         : game.enabled ? (game.uevr.empty() ? L"Cheeky starts with this game." : L"Cheeky starts when you inject UEVR.") : L"Turn on to use Cheeky in this game.";
     const std::wstring dlss = dlss_summary(game, details), rescan = L"Rescan";
     const float rescan_w = game.path.empty() ? 0 : app.button_width(rescan), dlss_room = room - (rescan_w > 0 ? rescan_w + 12 : 0);
