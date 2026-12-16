@@ -75,6 +75,14 @@ struct Presenter {
         if(auto* gate=dispatch_mutex11())lock=std::unique_lock(*gate);
         return submit();
     }
+    // Runtime calls from presenter threads on a D3D11 session, where the
+    // runtime may use the game's immediate context: never overlap them with
+    // the game thread's captures, releases or NGX evaluation. Same rule as
+    // Backend11::runtime_call. D3D12 sessions call the runtime directly.
+    template<class Call> auto presenter_call(Call&& call) {
+        if(interop11)return runtime_dispatch(call);
+        return call();
+    }
     D3D12_RESOURCE_STATES xr_image_state() const noexcept {
         return interop11 ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_RENDER_TARGET;
     }
@@ -84,12 +92,6 @@ struct Presenter {
         if (XR_FAILED(xr.enumerate(chain,0,&count,nullptr)) || !count) return false;
         images.assign(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR});
         return XR_SUCCEEDED(xr.enumerate(chain,count,&count,reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())));
-    }
-    XrResult release_image(XrSwapchain chain, unsigned index, const XrSwapchainImageReleaseInfo* info) {
-        const bool copied = !interop11 || interop11->upload(chain,index);
-        const auto submit=[&]{return xr.release(chain,info);};
-        const auto result = runtime_dispatch(submit);
-        return copied || XR_FAILED(result) ? result : XR_ERROR_RUNTIME_FAILURE;
     }
     void destroy_chain(XrSwapchain chain) {
         if (interop11) interop11->forget(chain);

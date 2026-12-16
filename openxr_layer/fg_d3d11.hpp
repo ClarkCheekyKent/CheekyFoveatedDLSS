@@ -116,16 +116,20 @@ struct D3D11Bridge {
         return SUCCEEDED(queue->Wait(fence12.Get(), value));
     }
     bool copy_from11(ID3D11Resource* destination,ID3D11Resource* source) {
+        const Copy copy{destination,source};return copy_from11(&copy,1);
+    }
+    struct Copy {ID3D11Resource* destination;ID3D11Resource* source;};
+    bool copy_from11(const Copy* copies,std::size_t count) {
         Ptr<ID3D11CommandList> recorded;
         if(copy_commands){
-            copy_commands->CopyResource(destination,source);
+            for(std::size_t i=0;i<count;++i)copy_commands->CopyResource(copies[i].destination,copies[i].source);
             if(FAILED(copy_commands->FinishCommandList(FALSE,&recorded)))return false;
         }
-        // The copy, signal and flush form one immediate-context transaction.
+        // The copies, signal and flush form one immediate-context transaction.
         // Other DCS/layer threads must not interleave commands into it.
         ContextGuard guard(protection.Get());
         if(recorded)context->ExecuteCommandList(recorded.Get(),TRUE);
-        else context->CopyResource(destination,source);
+        else for(std::size_t i=0;i<count;++i)context->CopyResource(copies[i].destination,copies[i].source);
         return from11();
     }
     bool mark_complete(std::uint64_t& value) {
@@ -174,25 +178,32 @@ struct D3D11Bridge {
         outputs.insert_or_assign(chain, std::move(shared));
         return true;
     }
-    bool upload(XrSwapchain chain, unsigned index) {
-        Image shared;std::uint64_t ready{};
+    // All images of one presentation, so the game's context is entered once.
+    bool upload(const std::vector<std::pair<XrSwapchain,unsigned>>& images) {
+        std::vector<Image> shared;std::uint64_t ready{};
         {
             std::lock_guard lock(mutex);
-            const auto it = outputs.find(chain);
-            if (it == outputs.end() || index >= it->second.size()) return false;
-            shared=it->second[index];
+            for(const auto& [chain,index]:images){
+                const auto it = outputs.find(chain);
+                if (it == outputs.end() || index >= it->second.size()) return false;
+                shared.push_back(it->second[index]);
+            }
             if(!mark_complete(ready))return false;
         }
         // This runs on the presenter thread, outside the D3D11 context lock.
         // The game can submit the SR signals needed by this private GPU work.
         // Do not hold the bridge while waiting: the next game's guide atlas
-        // and color captures use it too. The local COM references pin this eye.
+        // and color captures use it too. The local COM references pin the images.
         if(!wait_complete(ready))return false;
         auto dispatch=lock_dispatch();
         std::lock_guard lock(mutex);
-        // Also protect the shared image from the next private D3D12 upload.
-        return copy_from11(shared.original.Get(),shared.shared11.Get());
+        // Also protect the shared images from the next private D3D12 upload.
+        std::vector<Copy> copies;for(const auto& image:shared)copies.push_back({image.original.Get(),image.shared11.Get()});
+        return copy_from11(copies.data(),copies.size());
     }
+    // A runtime may leave its own commands on the game's context during a call
+    // from a presenter thread, and rely on the application to flush them.
+    void flush() {ContextGuard guard(protection.Get());context->Flush();}
     void drain() noexcept {
         if (!completion || !completion_serial) return;
         context->Flush();

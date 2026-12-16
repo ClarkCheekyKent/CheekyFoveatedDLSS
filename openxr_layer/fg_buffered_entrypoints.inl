@@ -21,6 +21,9 @@
     bool capture(XrSwapchain sc,unsigned,ID3D12Resource* original,unsigned,unsigned,unsigned,
                  DXGI_FORMAT declared=DXGI_FORMAT_UNKNOWN) noexcept override;
     bool ensure_chain(Chain& chain,const Image& image,bool scene=false);
+    // Ends a batch of presenter_call()s. Native-cadence DLSS 5 makes them on
+    // the application's own thread, which flushes its context itself.
+    void flush_runtime_work() {if(interop11&&!native_nr_only)interop11->flush();}
     bool upload11(Chain& chain,const Image& source);
     bool ensure_chain11(Chain& chain,const Image& source);
     bool upload_batch11(const std::vector<std::pair<Chain*,Image>>& requests);

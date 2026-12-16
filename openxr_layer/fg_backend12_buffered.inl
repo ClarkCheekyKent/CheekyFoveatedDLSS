@@ -231,7 +231,7 @@ inline bool BufferedPresenter::ensure_chain(Chain& chain,const Image& image,bool
     if(writable)create.usageFlags|=XR_SWAPCHAIN_USAGE_UNORDERED_ACCESS_BIT;
     create.format=d.Format;create.width=unsigned(d.Width);create.height=d.Height;create.arraySize=d.DepthOrArraySize;
     create.sampleCount=create.faceCount=create.mipCount=1;
-    const auto created=xr.create(session,&create,&chain.handle);
+    const auto created=presenter_call([&]{return xr.create(session,&create,&chain.handle);});
     if(XR_FAILED(created)){
         if(!writable)return false;chain.handle={};direct_blocked_target=target_key;
         {std::lock_guard lock(mx);DirectRequest request;request.width=unsigned(d.Width);request.height=d.Height;request.format=d.Format;
@@ -239,7 +239,7 @@ inline bool BufferedPresenter::ensure_chain(Chain& chain,const Image& image,bool
         if(trace)trace("FG direct XR: runtime rejected writable scene image; falling back to compact uploads");
         return ensure_chain(chain,image,scene);
     }
-    if(!enumerate_images(chain.handle,chain.images))return false;
+    if(!presenter_call([&]{return enumerate_images(chain.handle,chain.images);}))return false;
     next_presenter_memory=0; // Publish newly allocated chains on this presentation, including during startup.
     chain.desc=d;chain.direct_writable=writable;chain.linear_color=writable&&d.Format==DXGI_FORMAT_R8G8B8A8_UNORM;return true;
 }
@@ -285,12 +285,17 @@ inline bool BufferedPresenter::upload_batch(const std::vector<std::pair<Chain*,I
     }
     if(items.empty())return true;
     bool good=true;
+    struct Flush {BufferedPresenter& owner;~Flush(){owner.flush_runtime_work();}} flush{*this};
     for(auto& item:items){
         XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-        if(XR_FAILED(xr.acquire(item.chain->handle,&acquire,&item.index))){good=false;break;}
+        if(XR_FAILED(presenter_call([&]{return xr.acquire(item.chain->handle,&acquire,&item.index);}))){good=false;break;}
         item.acquired=true;
-        XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};wait.timeout=XR_INFINITE_DURATION;
-        const auto started=TimingClock::now();const auto result=xr.wait_image(item.chain->handle,&wait);
+        XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};wait.timeout=interop11?1000000:XR_INFINITE_DURATION;
+        const auto started=TimingClock::now();auto result=presenter_call([&]{return xr.wait_image(item.chain->handle,&wait);});
+        // Normally free already. Otherwise let the runtime's queued work reach
+        // the GPU, and wait in slices that leave the gate open to the game.
+        while(result==XR_TIMEOUT_EXPIRED&&interop11){flush_runtime_work();Sleep(1);
+            result=presenter_call([&]{return xr.wait_image(item.chain->handle,&wait);});}
         {std::lock_guard lock(mx);present_image_wait.add(elapsed_ms(started));}
         item.waited=XR_SUCCEEDED(result);
         if(!item.waited||item.index>=item.chain->images.size()){good=false;break;}
@@ -320,12 +325,14 @@ inline bool BufferedPresenter::upload_batch(const std::vector<std::pair<Chain*,I
             else {c->list->Close();burst.abandon();}
         }
     }
-    const bool submitted=good;
     // All copies MUST be queued before any image is released: the runtime
     // may insert its own fence at ReleaseSwapchainImage.
+    if(interop11&&good){std::vector<std::pair<XrSwapchain,unsigned>> images;
+        for(const auto& item:items)images.emplace_back(item.chain->handle,item.index);good=interop11->upload(images);}
+    const bool submitted=good;
     for(auto& item:items)if(item.acquired&&item.waited){
         XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        const bool released=XR_SUCCEEDED(release_image(item.chain->handle,item.index,&release));
+        const bool released=XR_SUCCEEDED(runtime_dispatch([&]{return xr.release(item.chain->handle,&release);}));
         if(submitted&&released){item.chain->uploaded=item.source->identity;item.chain->last_uploaded_index=item.index;}
         good&=released;
     }
@@ -369,6 +376,8 @@ struct BufferedBackend12 final : FrameBackend {
         add("capture",owner.producer.fence.Get(),owner.producer.serial);add("upload",owner.uploads.fence.Get(),owner.uploads.serial);
         add("nr",universal.fence.Get(),universal.serial);add("fg",owner.worker.fence.Get(),owner.worker.serial);
         owner.trace(line);
+        if(owner.interop11){sprintf_s(line,"FG GPU STALL game D3D11 device reason=0x%08X, bridge D3D12 device reason=0x%08X",
+            unsigned(owner.interop11->device11->GetDeviceRemovedReason()),unsigned(owner.interop11->device12->GetDeviceRemovedReason()));owner.trace(line);}
         used=sprintf_s(line,"FG GPU STALL optical flow done/queued:");
         const char* names[2][2]{{"left_center","left_periphery"},{"right_center","right_periphery"}};
         const char* nr_names[2][2]{{"nr_left","nr_left_periphery"},{"nr_right","nr_right_periphery"}};
@@ -946,7 +955,8 @@ struct BufferedBackend12 final : FrameBackend {
         }
     }
     XrResult end_frame(const XrFrameEndInfo* end) override {
-        return owner.runtime_dispatch([&]{return owner.xr.end_frame(owner.session,end);});
+        const auto result=owner.runtime_dispatch([&]{return owner.xr.end_frame(owner.session,end);});
+        owner.flush_runtime_work();return result;
     }
     bool service_direct_output(double position,BufferedPair& result) override {return owner.service_direct_output(position,result);}
     bool supports_direct_output() const override {return !owner.interop11&&!owner.runtime_queue;}
