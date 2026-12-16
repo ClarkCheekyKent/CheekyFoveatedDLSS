@@ -1,0 +1,238 @@
+#pragma once
+// What the companion learns from a game's own files: its icon, and whether the
+// game brings NVIDIA DLSS. Both are read away from the window's thread.
+#include "games.hpp"
+#include "ui/picture.hpp"
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <thread>
+#include <wincodec.h>
+#include <wrl/client.h>
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "windowscodecs.lib")
+
+namespace cheeky::companion {
+// ---- The game's own DLSS ----
+enum class GameDlss { unknown, none, found };
+enum DlssPart : DWORD { dlss_upscaling = 1, dlss_frame_generation = 2, dlss_ray_reconstruction = 4, dlss_streamline = 8 };
+struct DlssFiles {
+    GameDlss state{};
+    DWORD parts{};
+};
+// DLSS 5 files do not count: Cheeky's users put them there themselves.
+inline DWORD dlss_part(const std::wstring& file) {
+    const auto name = lower(file);
+    if (name == L"nvngx_dlss.dll" || name == L"sl.dlss.dll") return dlss_upscaling;
+    if (name == L"nvngx_dlssg.dll" || (name.starts_with(L"sl.dlss_g") && name.ends_with(L".dll"))) return dlss_frame_generation;
+    if (name == L"nvngx_dlssd.dll" || name == L"sl.dlss_d.dll") return dlss_ray_reconstruction;
+    return name == L"sl.interposer.dll" ? dlss_streamline : 0;
+}
+// The whole game, not only its program: Unreal Engine keeps DLSS in
+// <game>\Engine\Plugins while the program is in <game>\<project>\Binaries\Win64.
+inline std::filesystem::path game_folder(const std::filesystem::path& executable) {
+    if (auto folder = steam_folder(executable); !folder.empty()) return folder;
+    auto folder = executable.parent_path();
+    const auto is_program_folder = [&] {
+        const auto name = lower(folder.filename().wstring());
+        for (const auto* known : {L"bin", L"bin64", L"binaries", L"x64", L"win64", L"wingdk"}) if (name == known) return true;
+        return false;
+    };
+    while (is_program_folder() && folder.parent_path().has_relative_path()) folder = folder.parent_path();
+    std::error_code error;
+    if (folder.parent_path().has_relative_path() && std::filesystem::is_directory(folder.parent_path() / L"Engine", error)) folder = folder.parent_path();
+    return folder;
+}
+// Unknown when the folder cannot be read or the search was cut short without a find.
+inline DlssFiles find_dlss(const std::filesystem::path& folder, const std::atomic<bool>& stop, std::chrono::milliseconds limit = std::chrono::seconds(20)) {
+    namespace fs = std::filesystem;
+    constexpr int deepest = 12;
+    const auto end_time = std::chrono::steady_clock::now() + limit;
+    std::error_code error;
+    DlssFiles result;
+    fs::recursive_directory_iterator entry(folder, fs::directory_options::skip_permission_denied, error), end;
+    if (folder.empty() || error) return result;
+    bool complete = true;
+    for (; entry != end; entry.increment(error)) {
+        if (error || stop || std::chrono::steady_clock::now() > end_time) { complete = false; break; }
+        const auto name = entry->path().filename().wstring();
+        std::error_code ignored;
+        if (entry->is_directory(ignored)) {
+            // Copies that belong to a mod say nothing about the game.
+            const auto lowered = lower(name);
+            if (entry.depth() >= deepest || lowered == L"cheekyfoveateddlss" || lowered == L"qvfr") entry.disable_recursion_pending();
+        } else result.parts |= dlss_part(name);
+    }
+    if (error) complete = false;
+    result.state = result.parts ? GameDlss::found : complete ? GameDlss::none : GameDlss::unknown;
+    return result;
+}
+
+// Kept per game: the last result, whether DLSS was seen running, and the user's choice.
+inline constexpr wchar_t dlss_key[] = L"Software\\CheekyFoveatedDLSS\\Companion\\Dlss";
+inline std::wstring dlss_subkey(const std::wstring& executable) { return std::wstring(dlss_key) + L'\\' + lower(executable); }
+inline bool dlss_flag(const std::wstring& executable, const wchar_t* name) {
+    DWORD value{}, bytes = sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER, dlss_subkey(executable).c_str(), name, RRF_RT_REG_DWORD, nullptr, &value, &bytes) == ERROR_SUCCESS && value;
+}
+inline void set_dlss_flag(const std::wstring& executable, const wchar_t* name, bool on) {
+    const DWORD value = on;
+    if (valid_executable_name(executable)) RegSetKeyValueW(HKEY_CURRENT_USER, dlss_subkey(executable).c_str(), name, REG_DWORD, &value, sizeof(value));
+}
+// Changes when the game is updated or moved, or files are added beside its program.
+inline std::uint64_t dlss_stamp(const std::filesystem::path& executable) {
+    std::error_code error;
+    const auto program = std::filesystem::last_write_time(executable, error).time_since_epoch().count();
+    if (error) return 0;
+    const auto folder = std::filesystem::last_write_time(executable.parent_path(), error).time_since_epoch().count();
+    return error ? 0 : static_cast<std::uint64_t>(program) * 31 + static_cast<std::uint64_t>(folder) + std::hash<std::wstring>{}(lower(executable.wstring()));
+}
+inline DlssFiles game_dlss(const std::filesystem::path& executable, bool again, const std::atomic<bool>& stop) {
+    const auto key = dlss_subkey(executable.filename().wstring());
+    const auto stamp = dlss_stamp(executable);
+    if (!stamp) return {};
+    std::uint64_t saved{};
+    DWORD parts{}, saved_bytes = sizeof(saved), parts_bytes = sizeof(parts);
+    if (!again && RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"Stamp", RRF_RT_REG_QWORD, nullptr, &saved, &saved_bytes) == ERROR_SUCCESS && saved == stamp &&
+        RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"Files", RRF_RT_REG_DWORD, nullptr, &parts, &parts_bytes) == ERROR_SUCCESS)
+        return {parts ? GameDlss::found : GameDlss::none, parts};
+    const auto result = find_dlss(game_folder(executable), stop);
+    if (result.state != GameDlss::unknown &&
+        RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"Files", REG_DWORD, &result.parts, sizeof(result.parts)) == ERROR_SUCCESS)
+        RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"Stamp", REG_QWORD, &stamp, sizeof(stamp));
+    return result;
+}
+
+// ---- The game's icon ----
+using ui::Picture;
+using Microsoft::WRL::ComPtr;
+// Width of the largest image in the program's first icon, which Windows shows for it. 0: no icon.
+inline int icon_size(const std::filesystem::path& executable) {
+    const auto module = LoadLibraryExW(executable.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!module) return 0;
+    int largest{};
+    EnumResourceNamesW(module, MAKEINTRESOURCEW(14), [](HMODULE file, LPCWSTR type, LPWSTR name, LONG_PTR result) -> BOOL { // RT_GROUP_ICON
+        const auto resource = FindResourceW(file, name, type);
+        const auto memory = resource ? LoadResource(file, resource) : nullptr;
+        const auto* data = memory ? static_cast<const BYTE*>(LockResource(memory)) : nullptr;
+        const DWORD bytes = data ? SizeofResource(file, resource) : 0;
+        const int count = bytes >= 6 ? data[4] | data[5] << 8 : 0;
+        for (int i = 0; i < count && 6U + 14U * (i + 1) <= bytes; ++i) // A width of 0 means 256.
+            *reinterpret_cast<int*>(result) = std::max(*reinterpret_cast<int*>(result), data[6 + 14 * i] ? static_cast<int>(data[6 + 14 * i]) : 256);
+        return FALSE;
+    }, reinterpret_cast<LONG_PTR>(&largest));
+    FreeLibrary(module);
+    return largest;
+}
+inline std::shared_ptr<const Picture> picture_from(IWICImagingFactory* factory, IWICBitmapSource* source) {
+    ComPtr<IWICFormatConverter> converted;
+    UINT width{}, height{};
+    if (!source || FAILED(source->GetSize(&width, &height)) || !width || width != height || width > 512 || FAILED(factory->CreateFormatConverter(&converted)) ||
+        FAILED(converted->Initialize(source, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return {};
+    auto picture = std::make_shared<Picture>();
+    picture->size = width;
+    picture->pixels.resize(std::size_t{width} * width);
+    if (FAILED(converted->CopyPixels(nullptr, width * 4, width * width * 4, reinterpret_cast<BYTE*>(picture->pixels.data())))) return {};
+    return picture;
+}
+// Kept as icon.png in the game's settings folder, so it stays when the game's drive is away.
+inline std::shared_ptr<const Picture> game_icon(const std::filesystem::path& executable) {
+    namespace fs = std::filesystem;
+    ComPtr<IWICImagingFactory> factory;
+    const auto directory = config_directory(executable);
+    if (directory.empty() || FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) return {};
+    const auto saved = directory / L"icon.png";
+    std::error_code missing, unsaved, ignored;
+    const auto program_time = fs::last_write_time(executable, missing), saved_time = fs::last_write_time(saved, unsaved);
+    if (!unsaved && (missing || saved_time >= program_time)) {
+        ComPtr<IWICBitmapDecoder> decoder;
+        ComPtr<IWICBitmapFrameDecode> frame;
+        if (SUCCEEDED(factory->CreateDecoderFromFilename(saved.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) && SUCCEEDED(decoder->GetFrame(0, &frame)))
+            if (auto picture = picture_from(factory.Get(), frame.Get())) return picture;
+    }
+    const int size = missing ? 0 : icon_size(executable);
+    HICON icon{};
+    if (!size || PrivateExtractIconsW(executable.c_str(), 0, size, size, &icon, nullptr, 1, 0) != 1 || !icon) return {};
+    ComPtr<IWICBitmap> bitmap;
+    factory->CreateBitmapFromHICON(icon, &bitmap);
+    DestroyIcon(icon);
+    auto picture = picture_from(factory.Get(), bitmap.Get());
+    if (!picture) return {};
+    // Best effort: without the copy, the icon is read from the game again.
+    fs::create_directories(directory, ignored);
+    const auto temporary = directory / L"icon.png.new";
+    const auto save = [&] {
+        ComPtr<IWICStream> stream;
+        ComPtr<IWICBitmapEncoder> encoder;
+        ComPtr<IWICBitmapFrameEncode> frame;
+        auto format = GUID_WICPixelFormat32bppBGRA;
+        return SUCCEEDED(factory->CreateStream(&stream)) && SUCCEEDED(stream->InitializeFromFilename(temporary.c_str(), GENERIC_WRITE)) &&
+            SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) && SUCCEEDED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) &&
+            SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr)) && SUCCEEDED(frame->Initialize(nullptr)) && SUCCEEDED(frame->SetSize(size, size)) &&
+            SUCCEEDED(frame->SetPixelFormat(&format)) && SUCCEEDED(frame->WriteSource(bitmap.Get(), nullptr)) && SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
+    };
+    if (!save() || !MoveFileExW(temporary.c_str(), saved.c_str(), MOVEFILE_REPLACE_EXISTING)) DeleteFileW(temporary.c_str());
+    return picture;
+}
+
+// ---- Away from the window's thread ----
+// Posts each result as a Finding that the window takes over.
+struct Finding {
+    std::wstring executable;
+    std::shared_ptr<const Picture> icon;
+    std::optional<DlssFiles> dlss; // Absent: this is about the icon.
+};
+class Inspector {
+public:
+    Inspector(HWND window, UINT message) : window_(window), message_(message), thread_([this] { run(); }) {}
+    ~Inspector() {
+        stop_ = true;
+        { std::lock_guard lock(mutex_); }
+        wake_.notify_all();
+        thread_.join();
+    }
+    void icon(const std::filesystem::path& program) { add({program, false, false}, true); }
+    void dlss(const std::filesystem::path& program, bool again) { add({program, true, again}, false); }
+
+private:
+    struct Job { std::filesystem::path program; bool dlss{}, again{}; };
+    void add(Job job, bool first) { // Icons are quick, so they never wait behind a search.
+        { std::lock_guard lock(mutex_); if (first) jobs_.push_front(std::move(job)); else jobs_.push_back(std::move(job)); }
+        wake_.notify_all();
+    }
+    void run() {
+        const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        for (;;) {
+            Job job;
+            {
+                std::unique_lock lock(mutex_);
+                wake_.wait(lock, [this] { return stop_ || !jobs_.empty(); });
+                if (stop_) break;
+                job = std::move(jobs_.front());
+                jobs_.pop_front();
+            }
+            auto finding = std::make_unique<Finding>(Finding{lower(job.program.filename().wstring()), {}, {}});
+            if (job.dlss) finding->dlss.emplace();
+            try {
+                if (job.dlss) finding->dlss = game_dlss(job.program, job.again, stop_);
+                else finding->icon = game_icon(job.program);
+            } catch (const std::exception&) {}
+            if (!stop_ && PostMessageW(window_, message_, 0, reinterpret_cast<LPARAM>(finding.get()))) finding.release();
+        }
+        if (SUCCEEDED(initialized)) CoUninitialize();
+    }
+
+    HWND window_{};
+    UINT message_{};
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::deque<Job> jobs_;
+    std::atomic<bool> stop_{};
+    std::thread thread_; // Last: it uses everything above.
+};
+}

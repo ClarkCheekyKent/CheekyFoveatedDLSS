@@ -18,7 +18,11 @@ inline double value_of(const Values& values, std::string_view key) {
 inline bool is_on(const Values& values, std::string_view key) { return value_of(values, key) != 0; }
 inline unsigned method_of(const Values& values, std::string_view key) { return static_cast<unsigned>(value_of(values, key)); }
 
-struct Option { int value; const wchar_t* label; };
+struct Option {
+    int value;
+    const wchar_t* label;
+    bool game_dlss{}; // Works only with what the game gives its own DLSS.
+};
 enum class RowKind { heading, note, toggle, slider, choice };
 enum class Unit { percent, times, milliseconds, offset, degrees };
 struct Row {
@@ -30,20 +34,38 @@ struct Row {
     Unit unit{};
     std::span<const Option> options{};
     bool (*visible)(const Values&){};
+    bool game_dlss{}; // As in Option, for the whole row.
 };
+inline std::vector<Option> offered(const Row& row, bool game_dlss) {
+    std::vector<Option> options;
+    for (const auto& option : row.options) if (game_dlss || !option.game_dlss) options.push_back(option);
+    return options;
+}
+// A single remaining choice is nothing to choose.
+inline bool is_shown(const Row& row, const Values& values, bool game_dlss) {
+    return (!row.visible || row.visible(values)) && (game_dlss || !row.game_dlss) && (row.kind != RowKind::choice || offered(row, game_dlss).size() > 1);
+}
+// What Cheeky runs in a game without DLSS, as without_game_inputs in src/settings.hpp.
+inline Values without_game_dlss(Values values) {
+    for (const auto* key : {"FgCenterMethod", "FgPeripheralMethod"})
+        if (const auto found = values.find(key); found != values.end()) found->second = cheeky_fg_without_game(static_cast<unsigned>(found->second));
+    if (const auto found = values.find("NrProcessingOrder"); found != values.end()) found->second = 2;
+    if (const auto found = values.find("NrUniversalMotion"); found != values.end() && found->second == 1) found->second = 0;
+    return values;
+}
 
 namespace choices {
 inline constexpr Option center_preset[]{{0, L"Game default"}, {5, L"E (fastest)"}, {10, L"J"}, {11, L"K"}, {12, L"L"}, {13, L"M"}};
 inline constexpr Option periphery_preset[]{{5, L"E (fastest)"}, {10, L"J"}, {11, L"K"}, {12, L"L"}, {13, L"M"}};
 inline constexpr Option multiplier[]{{2, L"2x"}, {3, L"3x"}, {4, L"4x"}};
-inline constexpr Option fg_center[]{{0, L"DLSS-G"},
-    {1, L"DLSS Vectors: simple"}, {2, L"DLSS Vectors: bidirectional"}, {3, L"DLSS Vectors: confidence"}, {4, L"DLSS Vectors: confidence, fast"},
+inline constexpr Option fg_center[]{{0, L"DLSS-G", true},
+    {1, L"DLSS Vectors: simple", true}, {2, L"DLSS Vectors: bidirectional", true}, {3, L"DLSS Vectors: confidence", true}, {4, L"DLSS Vectors: confidence, fast", true},
     {5, L"Optiflow: simple"}, {6, L"Optiflow: bidirectional"}, {7, L"Optiflow: confidence"}, {8, L"Optiflow: confidence, fast"},
-    {9, L"Optiflow + Depth: simple"}, {10, L"Optiflow + Depth: bidirectional"}, {11, L"Optiflow + Depth: confidence"}, {12, L"Optiflow + Depth: confidence, fast"}};
-inline constexpr Option fg_periphery[]{{0, L"DLSS-G"},
-    {1, L"DLSS Vectors: simple"}, {2, L"DLSS Vectors: bidirectional"}, {3, L"DLSS Vectors: confidence"}, {4, L"DLSS Vectors: confidence, fast"},
+    {9, L"Optiflow + Depth: simple", true}, {10, L"Optiflow + Depth: bidirectional", true}, {11, L"Optiflow + Depth: confidence", true}, {12, L"Optiflow + Depth: confidence, fast", true}};
+inline constexpr Option fg_periphery[]{{0, L"DLSS-G", true},
+    {1, L"DLSS Vectors: simple", true}, {2, L"DLSS Vectors: bidirectional", true}, {3, L"DLSS Vectors: confidence", true}, {4, L"DLSS Vectors: confidence, fast", true},
     {5, L"Optiflow: simple"}, {6, L"Optiflow: bidirectional"}, {7, L"Optiflow: confidence"}, {8, L"Optiflow: confidence, fast"},
-    {9, L"Optiflow + Depth: simple"}, {10, L"Optiflow + Depth: bidirectional"}, {11, L"Optiflow + Depth: confidence"}, {12, L"Optiflow + Depth: confidence, fast"},
+    {9, L"Optiflow + Depth: simple", true}, {10, L"Optiflow + Depth: bidirectional", true}, {11, L"Optiflow + Depth: confidence", true}, {12, L"Optiflow + Depth: confidence, fast", true},
     {13, L"Previous frame"}};
 inline constexpr Option dlssg_preset[]{{1, L"A"}, {2, L"B"}, {3, L"C (Lite)"}};
 inline constexpr Option flow_speed[]{{0, L"Quality"}, {1, L"Medium"}, {2, L"Fast"}};
@@ -51,8 +73,8 @@ inline constexpr Option quarter[]{{25, L"25%"}, {50, L"50%"}, {75, L"75%"}, {100
 inline constexpr Option flow_grid[]{{4, L"4x4"}, {2, L"2x2"}, {1, L"1x1"}};
 inline constexpr Option refresh[]{{0, L"Automatic"}, {60, L"60 Hz"}, {72, L"72 Hz"}, {75, L"75 Hz"}, {80, L"80 Hz"}, {90, L"90 Hz"}, {100, L"100 Hz"},
     {120, L"120 Hz"}, {144, L"144 Hz"}, {165, L"165 Hz"}, {180, L"180 Hz"}, {200, L"200 Hz"}, {240, L"240 Hz"}, {360, L"360 Hz"}};
-inline constexpr Option nr_location[]{{2, L"Headset image (Universal)"}, {1, L"Game, before upscaling"}, {0, L"Game, after upscaling"}};
-inline constexpr Option nr_motion[]{{0, L"Optical flow"}, {1, L"Game vectors"}, {2, L"None"}};
+inline constexpr Option nr_location[]{{2, L"Headset image (Universal)"}, {1, L"Game, before upscaling", true}, {0, L"Game, after upscaling", true}};
+inline constexpr Option nr_motion[]{{0, L"Optical flow"}, {1, L"Game vectors", true}, {2, L"None"}};
 inline constexpr Option nr_depth[]{{0, L"Automatic"}, {1, L"Game depth"}, {2, L"None"}};
 inline constexpr Option nr_preset[]{{0, L"Default"}, {1, L"A (Original)"}, {2, L"B (Faster)"}};
 inline constexpr Option nr_style[]{{0, L"Standard"}, {1, L"Natural"}, {2, L"Cinematic"}};
@@ -97,22 +119,25 @@ constexpr Row choice(const char* key, const wchar_t* label, std::span<const Opti
     return {.kind = RowKind::choice, .key = key, .label = label, .help = help, .options = options, .visible = visible};
 }
 
+constexpr Row needs_game(Row row) { row.game_dlss = true; return row; }
+
+// Without game DLSS only the focus area is left here, which the other sections share.
 inline const std::vector<Row>& upscaling() {
     static const std::vector<Row> rows{
-        toggle("Enabled", L"Foveated DLSS", L"Needs a game that uses DLSS."),
+        needs_game(toggle("Enabled", L"Foveated DLSS", L"Needs a game that uses DLSS.")),
         heading(L"Quality"),
-        choice("CenterPreset", L"Center preset", choices::center_preset),
-        slider("CenterSupersampling", L"Center supersampling", 1, 2, .05F, Unit::times, L"Sharper center, more GPU work."),
-        toggle("PeripheralDlaa", L"Peripheral DLSS", L"Runs DLSS on the area around the center too."),
-        choice("PeripheralDlaaPreset", L"Peripheral preset", choices::periphery_preset, L"", shown::peripheral_dlss),
-        slider("PeripheralDlaaScale", L"Peripheral scale", .2F, 1, .05F, Unit::percent, L"Share of the game's DLSS input size.", shown::peripheral_dlss),
-        toggle("FixMotionBlur", L"Fix motion-vector blur", L"DX12 only. Try it if a preset looks blurry in motion."),
+        needs_game(choice("CenterPreset", L"Center preset", choices::center_preset)),
+        needs_game(slider("CenterSupersampling", L"Center supersampling", 1, 2, .05F, Unit::times, L"Sharper center, more GPU work.")),
+        needs_game(toggle("PeripheralDlaa", L"Peripheral DLSS", L"Runs DLSS on the area around the center too.")),
+        needs_game(choice("PeripheralDlaaPreset", L"Peripheral preset", choices::periphery_preset, L"", shown::peripheral_dlss)),
+        needs_game(slider("PeripheralDlaaScale", L"Peripheral scale", .2F, 1, .05F, Unit::percent, L"Share of the game's DLSS input size.", shown::peripheral_dlss)),
+        needs_game(toggle("FixMotionBlur", L"Fix motion-vector blur", L"DX12 only. Try it if a preset looks blurry in motion.")),
         heading(L"Focus area"),
         slider("Width", L"Width", .2F, 1, .01F, Unit::percent),
         slider("Height", L"Height", .2F, 1, .01F, Unit::percent),
         slider("TransitionWidth", L"Soft edge", 0, .3F, .005F, Unit::percent),
         slider("Roundness", L"Roundness", 0, 1, .05F, Unit::percent, L"Looks only; no effect on speed."),
-        toggle("AlignmentBorder", L"Show red border", L"Outlines the focus area in the headset."),
+        needs_game(toggle("AlignmentBorder", L"Show red border", L"Outlines the focus area in the headset.")),
     };
     return rows;
 }
@@ -135,7 +160,7 @@ inline const std::vector<Row>& frame_gen() {
         choice("FgOpticalPeripheralPreset", L"Optical flow", choices::flow_speed, L"", shown::periphery_flow),
         choice("FgOpticalPeripheralPercent", L"Optical flow resolution", choices::quarter, L"", shown::periphery_flow),
         choice("FgOpticalPeripheralGrid", L"Optical flow blocks", choices::flow_grid, L"", shown::periphery_flow),
-        toggle("FgMatchSrRegion", L"Use the Upscaling focus area", L"", shown::fg_foveated),
+        toggle("FgMatchSrRegion", L"Use the shared focus area", L"", shown::fg_foveated),
         slider("FgWidth", L"Width", .2F, 1, .01F, Unit::percent, L"", shown::fg_own_region),
         slider("FgHeight", L"Height", .2F, 1, .01F, Unit::percent, L"", shown::fg_own_region),
         slider("FgXOffset", L"Horizontal offset", -.5F, .5F, .01F, Unit::offset, L"", shown::fg_own_region),
@@ -155,7 +180,7 @@ inline const std::vector<Row>& dlss5() {
         toggle("NrEnabled", L"DLSS 5 neural rendering", L"Needs NVIDIA's nvngx_dlssnr.dll, which Cheeky does not include."),
         choice("NrProcessingOrder", L"Apply to", choices::nr_location, L"The headset image works in games without DLSS."),
         choice("NrUniversalMotion", L"Motion", choices::nr_motion, L"", shown::universal),
-        choice("NrUniversalDepth", L"Depth", choices::nr_depth, L"", shown::universal),
+        needs_game(choice("NrUniversalDepth", L"Depth", choices::nr_depth, L"", shown::universal)),
         heading(L"Look"),
         choice("NrStyle", L"Style", choices::nr_style),
         slider("NrIntensity", L"Intensity", 0, 1, .05F, Unit::percent),
@@ -168,7 +193,7 @@ inline const std::vector<Row>& dlss5() {
         choice("NrPasses", L"Model passes", choices::passes, L"Each extra pass costs about as much as the first."),
         heading(L"Focus area"),
         toggle("NrFoveated", L"Foveated DLSS 5", L"Runs the model only where you look."),
-        toggle("NrUseSrFoveation", L"Use the Upscaling focus area", L"", shown::nr_foveated),
+        toggle("NrUseSrFoveation", L"Use the shared focus area", L"", shown::nr_foveated),
         slider("NrWidth", L"Width", .2F, 1, .01F, Unit::percent, L"", shown::nr_own_region),
         slider("NrHeight", L"Height", .2F, 1, .01F, Unit::percent, L"", shown::nr_own_region),
         slider("NrTransitionWidth", L"Soft edge", 0, .3F, .005F, Unit::percent, L"", shown::nr_own_region),

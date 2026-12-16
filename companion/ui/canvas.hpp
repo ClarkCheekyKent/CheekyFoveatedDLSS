@@ -5,6 +5,7 @@
 // (https://github.com/Williem3/Sim-QVFR). See Sim-QVFR-LICENSE.md and
 // ../THIRD-PARTY.txt. Changed for Cheeky: names, tokens, fewer functions.
 #pragma once
+#include "picture.hpp"
 #include "tokens.hpp"
 #include <Windows.h>
 #include <d2d1.h>
@@ -12,7 +13,10 @@
 #include <initializer_list>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <string>
+#include <utility>
+#include <wincodec.h>
 #include <wrl/client.h>
 
 namespace cheeky::companion::ui {
@@ -54,6 +58,7 @@ public:
     // Worn print: grain, specks and fine cracks over everything drawn so far in the rectangle.
     void wear(const Rect&, float strength, Color ink);
     void logo(const Rect&); // Square.
+    void picture(const std::shared_ptr<const Picture>&, const Rect&, float alpha, float radius); // Square.
     void push_clip(const Rect&);
     void pop_clip();
 
@@ -74,7 +79,8 @@ private:
     ComPtr<IDWriteTextLayout> layout(const std::wstring&, const tokens::TypeStyle&, Align, bool wrap, float w, float h);
     ID2D1SolidColorBrush* brush(Color);
     void create_wear();
-    ComPtr<ID2D1Bitmap> load_logo(UINT pixels);
+    ComPtr<IWICBitmapSource> decode_logo();
+    ComPtr<ID2D1Bitmap> fit(IWICBitmapSource*, UINT pixels);
 
     HWND window_{};
     UINT dpi_{96};
@@ -85,6 +91,7 @@ private:
     ComPtr<ID2D1StrokeStyle> round_;
     ComPtr<ID2D1BitmapBrush> wear_; // Coverage only, repeated.
     std::map<UINT, ComPtr<ID2D1Bitmap>> logos_; // By size in pixels.
+    std::map<std::pair<std::shared_ptr<const Picture>, UINT>, ComPtr<ID2D1Bitmap>> pictures_;
     std::map<std::wstring, ComPtr<IDWriteTextFormat>> formats_;
     Font fonts_[std::size(tokens::families)];
 };

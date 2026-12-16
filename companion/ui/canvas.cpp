@@ -9,7 +9,6 @@
 #include <dwrite_3.h>
 #include <random>
 #include <vector>
-#include <wincodec.h>
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
 #pragma comment(lib, "windowscodecs.lib")
@@ -94,6 +93,7 @@ void Canvas::create_target() {
     brush_.Reset();
     wear_.Reset();
     logos_.clear();
+    pictures_.clear();
     if (!target_) return;
     target_->CreateSolidColorBrush(D2D1::ColorF(0), &brush_);
     create_wear();
@@ -154,24 +154,33 @@ void Canvas::wear(const Rect& r, float strength, Color ink) {
     target_->FillRectangle(r.d2d(), brush(ink));
     target_->PopLayer();
 }
-// Direct2D 1.0 scales down roughly, so the picture is made in its final size.
-ComPtr<ID2D1Bitmap> Canvas::load_logo(UINT pixels) {
+static ComPtr<IWICImagingFactory> imaging() {
+    ComPtr<IWICImagingFactory> factory;
+    CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+    return factory;
+}
+ComPtr<IWICBitmapSource> Canvas::decode_logo() {
     const auto module = GetModuleHandleW(nullptr);
     const auto resource = FindResourceW(module, MAKEINTRESOURCEW(IDR_LOGO), MAKEINTRESOURCEW(10)); // RT_RCDATA
     const auto memory = resource ? LoadResource(module, resource) : nullptr;
-    ComPtr<IWICImagingFactory> factory;
+    const auto factory = imaging();
     ComPtr<IWICStream> stream;
     ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICBitmapFrameDecode> frame;
     ComPtr<IWICFormatConverter> converted;
+    if (!memory || !factory || FAILED(factory->CreateStream(&stream)) ||
+        FAILED(stream->InitializeFromMemory(static_cast<BYTE*>(LockResource(memory)), SizeofResource(module, resource))) ||
+        FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) || FAILED(decoder->GetFrame(0, &frame)) ||
+        FAILED(factory->CreateFormatConverter(&converted)) ||
+        FAILED(converted->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return {};
+    return converted;
+}
+// Direct2D 1.0 scales down roughly, so a picture is made in its final size.
+ComPtr<ID2D1Bitmap> Canvas::fit(IWICBitmapSource* source, UINT pixels) {
+    const auto factory = imaging();
     ComPtr<IWICBitmapScaler> scaled;
     ComPtr<ID2D1Bitmap> bitmap;
-    if (memory && SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
-        SUCCEEDED(factory->CreateStream(&stream)) && SUCCEEDED(stream->InitializeFromMemory(static_cast<BYTE*>(LockResource(memory)), SizeofResource(module, resource))) &&
-        SUCCEEDED(factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) && SUCCEEDED(decoder->GetFrame(0, &frame)) &&
-        SUCCEEDED(factory->CreateFormatConverter(&converted)) &&
-        SUCCEEDED(converted->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
-        SUCCEEDED(factory->CreateBitmapScaler(&scaled)) && SUCCEEDED(scaled->Initialize(converted.Get(), pixels, pixels, WICBitmapInterpolationModeFant)))
+    if (source && factory && SUCCEEDED(factory->CreateBitmapScaler(&scaled)) && SUCCEEDED(scaled->Initialize(source, pixels, pixels, WICBitmapInterpolationModeFant)))
         target_->CreateBitmapFromWicBitmap(scaled.Get(), &bitmap);
     return bitmap;
 }
@@ -179,8 +188,26 @@ void Canvas::logo(const Rect& r) {
     const auto pixels = static_cast<UINT>(std::lround(r.w * scale()));
     if (!pixels) return;
     const auto [found, fresh] = logos_.try_emplace(pixels);
-    if (fresh) found->second = load_logo(pixels);
+    if (fresh) found->second = fit(decode_logo().Get(), pixels);
     if (found->second) target_->DrawBitmap(found->second.Get(), r.d2d());
+}
+void Canvas::picture(const std::shared_ptr<const Picture>& image, const Rect& r, float alpha, float radius) {
+    const auto pixels = static_cast<UINT>(std::lround(r.w * scale()));
+    if (!image || !pixels) return;
+    const auto [found, fresh] = pictures_.try_emplace({image, pixels});
+    if (fresh) {
+        const auto factory = imaging();
+        ComPtr<IWICBitmap> source;
+        if (factory) factory->CreateBitmapFromMemory(image->size, image->size, GUID_WICPixelFormat32bppPBGRA, image->size * 4, image->size * image->size * 4,
+            reinterpret_cast<BYTE*>(const_cast<std::uint32_t*>(image->pixels.data())), &source);
+        found->second = fit(source.Get(), pixels);
+    }
+    ComPtr<ID2D1BitmapBrush> ink;
+    if (!found->second) return;
+    const auto size = found->second->GetSize();
+    if (SUCCEEDED(target_->CreateBitmapBrush(found->second.Get(), D2D1::BitmapBrushProperties(), D2D1::BrushProperties(alpha,
+            D2D1::Matrix3x2F::Scale(r.w / size.width, r.h / size.height) * D2D1::Matrix3x2F::Translation(r.x, r.y)), &ink)))
+        target_->FillRoundedRectangle(D2D1::RoundedRect(r.d2d(), radius, radius), ink.Get());
 }
 void Canvas::resize() {
     RECT client{};

@@ -1,7 +1,7 @@
 #pragma once
 // Starting a game, and the checks to make first. Steam games go through Steam,
 // so its overlay, DRM and launch options behave as usual.
-#include "games.hpp"
+#include "inspect.hpp"
 #include <shellapi.h>
 #include <fstream>
 #include <iterator>
@@ -29,10 +29,9 @@ inline std::string acf_value(std::string_view text, std::string_view key) {
 }
 // The Steam app that installed this file, from <library>\steamapps\common\<folder>\...
 inline std::optional<std::uint32_t> steam_app(const std::filesystem::path& executable) {
-    std::filesystem::path folder = executable.parent_path();
-    while (folder.has_relative_path() && lower(folder.parent_path().filename().wstring()) != L"common") folder = folder.parent_path();
+    const auto folder = steam_folder(executable);
+    if (folder.empty()) return {};
     const auto library = folder.parent_path().parent_path();
-    if (lower(library.filename().wstring()) != L"steamapps") return {};
     std::error_code error;
     for (std::filesystem::directory_iterator entry(library, error), end; !error && entry != end; entry.increment(error)) {
         const auto name = lower(entry->path().filename().wstring());

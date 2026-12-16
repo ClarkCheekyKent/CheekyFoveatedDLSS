@@ -17,6 +17,7 @@ struct Game {
     std::wstring name;
     bool enabled{};
     DWORD pid{}; // 0: not running with Cheeky.
+    std::filesystem::path path; // Empty when never seen.
 };
 
 inline std::wstring version_text(const std::filesystem::path& file, const wchar_t* field) {
@@ -78,13 +79,23 @@ inline std::wstring short_code(const std::wstring& name) {
     for (auto& c : code) c = static_cast<wchar_t>(towupper(c));
     return code;
 }
+// <library>\steamapps\common\<folder>, when the file is in one.
+inline std::filesystem::path steam_folder(const std::filesystem::path& executable) {
+    auto folder = executable.parent_path();
+    while (folder.has_relative_path() && lower(folder.parent_path().filename().wstring()) != L"common") folder = folder.parent_path();
+    return lower(folder.parent_path().parent_path().filename().wstring()) == L"steamapps" ? folder : std::filesystem::path{};
+}
 inline std::wstring display_name(const std::wstring& executable) {
     const auto path = known_path(executable);
     if (!path.empty())
         for (const auto* field : {L"ProductName", L"FileDescription"})
             // Engines often leave a placeholder here.
             if (const auto name = version_text(path, field); name.size() > 2 && name.size() < 48 && lower(name) != L"unreal engine" &&
-                lower(name) != L"bootstrappackagedgame" && !lower(name).ends_with(L".exe")) return name;
+                lower(name) != L"bootstrappackagedgame" && !lower(name).ends_with(L".exe")) {
+                // "ZeroCaliber_2" is the project's name; Steam's folder often has the game's.
+                const auto folder = steam_folder(path).filename().wstring();
+                return name.find(L' ') == name.npos && folder.find(L' ') != folder.npos ? folder : name;
+            }
     return readable_name((path.empty() ? std::filesystem::path(executable) : path).stem().wstring());
 }
 // Enabled and running games, and any with saved settings. `kept` adds those
@@ -94,7 +105,7 @@ inline std::vector<Game> list_games(const std::vector<std::wstring>& kept) {
     const auto add = [&](const std::wstring& executable) -> Game& {
         const auto name = lower(executable);
         for (auto& game : games) if (game.executable == name) return game;
-        return games.emplace_back(Game{name, display_name(executable), opted_in(name), 0});
+        return games.emplace_back(Game{name, display_name(executable), opted_in(name), 0, known_path(name)});
     };
     for (const auto& running : running_games()) {
         remember_path(running.executable);

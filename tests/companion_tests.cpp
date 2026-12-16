@@ -50,6 +50,26 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
     std::set<std::string> keys;
     for (const auto* rows : {&rows::upscaling(), &rows::frame_gen(), &rows::dlss5(), &rows::headset()}) check_rows(*rows, keys);
 
+    for (const auto* rows : {&rows::upscaling(), &rows::frame_gen(), &rows::dlss5(), &rows::headset()})
+        for (const auto& row : *rows)
+            if (std::string_view(row.key ? row.key : "").ends_with("Method"))
+                for (const auto& option : row.options) require(option.game_dlss == cheeky_fg_needs_game(option.value), "Frame generation methods that need game DLSS are marked");
+    Settings dlss_settings;
+    dlss_settings.fg.center_method = cheeky_fg_dlss;
+    dlss_settings.fg.peripheral_method = cheeky_fg_optical_depth;
+    auto left = without_game_dlss(settings_values(dlss_settings));
+    require(left == settings_values(cheeky::foveated_dlss::without_game_inputs(dlss_settings, true, true)), "A game without DLSS shows what Cheeky falls back to");
+    for (const auto* rows : {&rows::upscaling(), &rows::frame_gen(), &rows::dlss5(), &rows::headset()})
+        for (const auto& row : *rows) {
+            if (row.kind != RowKind::choice || !is_shown(row, left, false)) continue;
+            const auto options = offered(row, false);
+            require(std::any_of(options.begin(), options.end(), [&](const Option& option) { return option.value == value_of(left, row.key); }),
+                std::string("The fallback is in the list: ") + row.key);
+        }
+    const auto shared = std::count_if(rows::upscaling().begin(), rows::upscaling().end(),
+        [&](const Row& row) { return row.kind != RowKind::heading && is_shown(row, left, false); });
+    require(shared == 4, "Without game DLSS only the shared focus area is left of Upscaling");
+
     const std::string text = R"({"protocol":1,"message":"say \"hi\", {x}\nbye","ready":true,"nr":"Active","list":[{"ready":false},2],)"
         R"("fg":{"state":"Presenting","ready":false,"cadence":{"valid":true,"game_fps":45.5,"unique_fps":90}},)"
         R"("settings":{"Enabled":false,"Width":0.625,"Unknown":3},"game_dlss":{"state":"active"}})";
@@ -96,6 +116,33 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         readable_name(L"LMUltimate") == L"LMUltimate", "Program names become readable");
     require(short_code(L"Zero Caliber 2") == L"ZC2" && short_code(L"Flight Simulator 2024") == L"FS24" && short_code(L"LMUltimate") == L"LMU" &&
         short_code(L"dirtrally2") == L"DIRT2" && short_code(L"X") == L"X" && short_code(L"2048") == L"2048" && short_code(L" _ ") == L"?", "Short names for the game list");
+
+    // <root>\\unreal\\{Engine, Game\\Binaries\\Win64\\Game.exe}
+    const auto unreal = root / "unreal", program = unreal / "Game" / "Binaries" / "Win64" / "Game.exe", plugin = unreal / "Engine" / "Plugins" / "DLSS" / "Win64";
+    const std::atomic<bool> go{}, halt{true};
+    fs::create_directories(program.parent_path());
+    fs::create_directories(plugin);
+    write(program, "");
+    require(game_folder(program) == unreal && game_folder(game / "Rally.exe") == steam_library / "common" / "Some Rally" &&
+        game_folder(root / "plain" / "Plain.exe") == root / "plain" && game_folder(L"C:\\Bin\\a.exe") == L"C:\\Bin", "The whole game's folder is searched");
+    write(program.parent_path() / "nvngx_dlssnr.dll", "");
+    write(program.parent_path() / "sl.dlss_nr.dll", "");
+    fs::create_directories(program.parent_path() / "CheekyFoveatedDLSS");
+    write(program.parent_path() / "CheekyFoveatedDLSS" / "nvngx_dlss.dll", "");
+    require(find_dlss(unreal, go).state == GameDlss::none, "DLSS 5 files and Cheeky's own copies are not the game's DLSS");
+    require(find_dlss(unreal, halt).state == GameDlss::unknown && find_dlss(unreal / "gone", go).state == GameDlss::unknown && find_dlss({}, go).state == GameDlss::unknown,
+        "An unfinished search finds nothing out");
+    write(plugin / "NVNGX_DLSS.dll", "");
+    write(plugin / "nvngx_dlssd.dll", "");
+    write(plugin / "sl.dlss_g.dll", "");
+    const auto dlss = find_dlss(unreal, go);
+    require(dlss.state == GameDlss::found && dlss.parts == (dlss_upscaling | dlss_frame_generation | dlss_ray_reconstruction), "DLSS is found in the engine's folder");
+
+    const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    require(icon_size(bin / "CheekyCompanion.exe") == 256 && icon_size(bin / "cheeky-ctl.exe") == 0 && icon_size(root / "gone.exe") == 0, "A program's icon is measured");
+    require(!game_icon(bin / "cheeky-ctl.exe"), "A program without an icon has none");
+    if (SUCCEEDED(initialized)) CoUninitialize();
+
     const auto paced = read_status(R"({"protocol":1,"ready":true,"frame":{"present_ms":20},"settings":{}})");
     require(paced.game_fps == 50 && paced.headset_fps == 0, "The game's own frame rate without frame generation");
     std::puts("PASS: companion setting tables, status, DLSS 5 file copy, game launch");

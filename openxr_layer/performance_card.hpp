@@ -57,7 +57,7 @@ inline Numbers summarize(const std::vector<float>& frames, double budget_ms) {
 }
 
 struct Image { UINT width{}, height{}; std::vector<std::uint32_t> pixels; }; // BGRA, premultiplied, sRGB.
-inline SIZE card_size(PerformanceOverlayMode mode) { return mode == PerformanceOverlayMode::full ? SIZE{960, 520} : SIZE{800, 168}; }
+inline SIZE card_size(PerformanceOverlayMode mode) { return mode == PerformanceOverlayMode::full ? SIZE{960, 502} : SIZE{800, 150}; }
 
 // One thread only, with COM initialized.
 class Painter {
@@ -95,7 +95,7 @@ public:
 
 private:
     // The companion's inks.
-    static constexpr UINT32 navy = 0x17222A, deep = 0x10181E, cream = 0xF7CB90, text = 0xF6DDB4, muted = 0xBFAE92, mustard = 0xE09F54, maroon = 0x7F221F,
+    static constexpr UINT32 navy = 0x17222A, deep = 0x10181E, cream = 0xF7CB90, text = 0xF6DDB4, muted = 0xBFAE92, mustard = 0xE09F54,
         sage = 0x9CBF8A, red = 0xE8785A, line = 0x3F464A;
     enum class Style { label, number, detail };
 
@@ -148,23 +148,12 @@ private:
         return out;
     }
 
-    // Navy paper, the badge's double ring and its rainbow as a stripe along the bottom.
+    // Navy paper with the badge's double ring.
     void frame(float w, float h) {
         const auto rounded = [&](float inset, float radius) { return D2D1::RoundedRect(D2D1::RectF(inset, inset, w - inset, h - inset), radius, radius); };
-        ComPtr<ID2D1RoundedRectangleGeometry> shape;
-        ComPtr<ID2D1Layer> layer;
-        factory->CreateRoundedRectangleGeometry(rounded(0, 26), &shape);
         target->FillRoundedRectangle(rounded(0, 26), ink(navy, .95F));
-        if (shape && SUCCEEDED(target->CreateLayer(&layer))) {
-            target->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), shape.Get()), layer.Get());
-            constexpr float band = 5;
-            float y = h - 3 - band * 3;
-            for (const auto color : {cream, maroon, mustard}) { box(0, y, w, band, color); y += band; }
-            target->PopLayer();
-        }
         target->DrawRoundedRectangle(rounded(1.5F, 24.5F), ink(cream), 3);
-        const auto inner = D2D1::RoundedRect(D2D1::RectF(8, 8, w - 8, h - 24), 18, 18);
-        target->DrawRoundedRectangle(inner, ink(cream, .35F), 1.5F);
+        target->DrawRoundedRectangle(rounded(8, 18), ink(cream, .35F), 1.5F);
     }
 
     // Four large numbers; the full card adds a line under each.
