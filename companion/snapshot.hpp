@@ -78,6 +78,8 @@ inline Status read_status(std::string_view snapshot) {
         status.game_fps = parse_number(json_member(cadence, "game_fps"));
         status.headset_fps = parse_number(json_member(cadence, "unique_fps"));
     }
+    if (const auto ms = parse_number(json_member(json_member(snapshot, "frame"), "present_ms")); status.game_fps <= 0 && ms > 0)
+        status.game_fps = 1000 / ms;
     // The same parser as the settings file, so unknown keys are dropped.
     const auto settings = json_member(snapshot, "settings");
     status.settings = settings_values(Settings{});

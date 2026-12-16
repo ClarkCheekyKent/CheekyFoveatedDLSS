@@ -8,6 +8,7 @@
 #include "../shared/version.h"
 #include <cmath>
 #include <commdlg.h>
+#include <deque>
 #include <dwmapi.h>
 #include <functional>
 #include <memory>
@@ -26,13 +27,23 @@ using namespace cheeky::companion::ui;
 namespace t = cheeky::companion::ui::tokens;
 
 constexpr wchar_t window_class[] = L"CheekyCompanion";
-constexpr UINT worker_message = WM_APP + 1, install_message = WM_APP + 2, show_message = WM_APP + 3;
+constexpr UINT worker_message = WM_APP + 1, install_message = WM_APP + 2, show_message = WM_APP + 3, launch_message = WM_APP + 4;
 
 enum class Page { overview, upscaling, frame_gen, dlss5, headset };
-struct PageInfo { Page page; const wchar_t* name; std::uint32_t color; const std::vector<Row>& (*rows)(); };
-const PageInfo pages[]{{Page::overview, L"Overview", t::accent, nullptr}, {Page::upscaling, L"Upscaling", t::upscaling, rows::upscaling},
-    {Page::frame_gen, L"Frame Gen", t::frame_gen, rows::frame_gen}, {Page::dlss5, L"DLSS 5", t::dlss5, rows::dlss5},
-    {Page::headset, L"Headset", t::headset, rows::headset}};
+struct PageInfo {
+    Page page;
+    const wchar_t* name;
+    const wchar_t* summary;
+    std::uint32_t color;
+    const std::vector<Row>& (*rows)();
+    const char* key; // Turns the whole section on; null when nothing does.
+};
+const PageInfo pages[]{{Page::overview, L"Overview", L"", t::accent, nullptr, nullptr},
+    {Page::upscaling, L"Upscaling", L"Full quality where you look, less work around it", t::upscaling, rows::upscaling, "Enabled"},
+    {Page::frame_gen, L"Frame Gen", L"Extra frames between the game's own", t::frame_gen, rows::frame_gen, "FgEnabled"},
+    {Page::dlss5, L"DLSS 5", L"Neural rendering for the headset image", t::dlss5, rows::dlss5, "NrEnabled"},
+    {Page::headset, L"Headset", L"Where the focus area sits in each eye", t::headset, rows::headset, nullptr}};
+const PageInfo& info(Page page) { return pages[static_cast<int>(page)]; }
 
 // Something that reacts to the pointer or keyboard, recorded as it is drawn.
 struct Hit {
@@ -60,7 +71,11 @@ struct App {
     std::string message;
     bool failed{}, nr_installed{}, loaded{}, installing{};
     std::uint64_t last_edit{};
+    std::deque<std::pair<float, float>> rates; // Game and headset FPS, one a second.
+    std::uint64_t last_rate{}, launched{};     // Tick counts.
+    std::wstring launching, jump;              // A game being started; a heading to scroll to.
     Page page{Page::overview};
+    std::uint32_t tint{t::accent}; // Controls take the color of the page they are on.
     float scroll{}, scroll_max{}, rail_scroll{}, rail_scroll_max{};
     std::vector<Hit> hits;
     std::string focus, dragging;
@@ -98,12 +113,12 @@ const Game* current_game() {
 }
 void redraw() { InvalidateRect(app.window, nullptr, FALSE); }
 void fail(const char* message) { app.message = message; app.failed = true; redraw(); }
-void go(Page page) { app.page = page; app.scroll = 0; app.popup = {}; redraw(); }
+void go(Page page, const wchar_t* heading = L"") { app.page = page; app.scroll = 0; app.popup = {}; app.jump = heading; redraw(); }
 void select_game(const std::wstring& executable) {
     if (app.selected == executable) return;
     app.selected = executable;
     app.loaded = app.failed = false;
-    app.values.clear(); app.status = {}; app.popup = {}; app.scroll = 0;
+    app.values.clear(); app.rates.clear(); app.status = {}; app.popup = {}; app.scroll = 0;
     app.worker->select(executable);
     redraw();
 }
@@ -145,6 +160,32 @@ void add_game() {
     else listed->enabled = true;
     select_game(name);
     app.worker->refresh();
+}
+// Windows or Steam can take a moment to answer, so this never waits for them.
+bool starting(const std::wstring& executable) { return app.launching == executable && GetTickCount64() - app.launched < 45000; }
+void launch_game(const std::wstring& executable) {
+    if (starting(executable)) return;
+    std::error_code error;
+    if (const auto known = known_path(executable); known.empty() || !std::filesystem::exists(known, error)) {
+        const auto path = choose_file((L"Where is " + executable + L"?").c_str(), L"Programs (*.exe)\0*.exe\0", executable);
+        if (path.empty()) return;
+        if (lower(path.filename().wstring()) != executable) { fail("That is a different program. Use Add game for it."); return; }
+        remember_path(path);
+    }
+    app.launching = executable; app.launched = GetTickCount64();
+    redraw();
+    std::thread([executable, window = app.window] {
+        const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        auto problem = std::make_unique<std::wstring>(launch(executable));
+        if (SUCCEEDED(initialized)) CoUninitialize();
+        if (PostMessageW(window, launch_message, 0, reinterpret_cast<LPARAM>(problem.get()))) problem.release();
+    }).detach();
+}
+void launch_result(std::unique_ptr<std::wstring> problem) {
+    if (problem->empty()) return;
+    app.launching.clear();
+    redraw();
+    MessageBoxW(app.window, problem->c_str(), L"Cheeky Companion", MB_ICONINFORMATION);
 }
 void open_folder(const std::filesystem::path& folder) {
     std::error_code ignored;
@@ -217,7 +258,7 @@ void button(const std::string& id, const Rect& r, const std::wstring& label, boo
 }
 void switch_control(const std::string& id, float right, float middle, bool on, const Rect& area, std::function<void()> click) {
     const Rect track{right - t::switch_width, middle - t::switch_height / 2, t::switch_width, t::switch_height};
-    app.canvas.fill(track, on ? t::accent : t::switch_off, t::switch_height / 2);
+    app.canvas.fill(track, on ? app.tint : t::switch_off, t::switch_height / 2);
     app.canvas.circle(on ? track.right() - 12 : track.x + 12, middle, 8.5F, on ? t::on_accent : t::knob);
     if (has_focus(id)) focus_ring(track, t::switch_height / 2);
     app.hits.push_back({area, id, std::move(click), {}, {}, true});
@@ -225,6 +266,83 @@ void switch_control(const std::string& id, float right, float middle, bool on, c
 void chevron(float x, float y, std::uint32_t color, bool down) {
     if (down) { app.canvas.line(x - 4, y - 2, x, y + 2, color, 1.6F); app.canvas.line(x, y + 2, x + 4, y - 2, color, 1.6F); }
     else { app.canvas.line(x - 2, y - 4.5F, x + 2.5F, y, color, 1.8F); app.canvas.line(x + 2.5F, y, x - 2, y + 4.5F, color, 1.8F); }
+}
+
+// Each section's mark, also used where the section is summed up.
+void mark(Page page, float cx, float cy, float size, std::uint32_t color, std::uint32_t behind) {
+    auto& canvas = app.canvas;
+    const float r = size / 2;
+    const auto at = [&](float dx, float dy) { return D2D1::Point2F(cx + dx * r, cy + dy * r); };
+    switch (page) {
+    case Page::overview: canvas.ring(cx, cy, r - 1, color, 2); canvas.circle(cx, cy, r * .4F, color); break;
+    case Page::upscaling: canvas.polygon({at(0, -1.1F), at(1.1F, 0), at(0, 1.1F), at(-1.1F, 0)}, color); break;
+    case Page::frame_gen: canvas.polygon({at(-1, -1), at(.15F, 0), at(-1, 1)}, color); canvas.polygon({at(0, -1), at(1.15F, 0), at(0, 1)}, color); break;
+    case Page::dlss5:
+        canvas.polygon({at(0, -1.25F), at(.32F, -.32F), at(1.25F, 0), at(.32F, .32F), at(0, 1.25F), at(-.32F, .32F), at(-1.25F, 0), at(-.32F, -.32F)}, color);
+        break;
+    case Page::headset:
+        canvas.fill({cx - r * 1.2F, cy - r * .75F, size * 1.2F, size * .75F}, color, r * .4F);
+        canvas.polygon({at(-.3F, .8F), at(0, .25F), at(.3F, .8F)}, behind);
+        break;
+    }
+}
+// Cheeky's rings, cut off by the card they decorate.
+void rings(const Rect& card, float cx, float cy, float size, std::uint32_t color) {
+    app.canvas.push_clip(card);
+    app.canvas.circle(cx, cy, size, {color, .07F});
+    app.canvas.circle(cx, cy, size * .66F, {color, .08F});
+    app.canvas.circle(cx, cy, size * .33F, {color, .12F});
+    app.canvas.pop_clip();
+}
+
+// ---- Focus area ----
+struct Focus { float w{1}, h{1}, x{.5F}, y{.5F}, round{}, soft{}; bool follows{}; }; // Shares of one eye's image.
+Focus focus_area(Page page) {
+    const auto v = [](const char* key) { return static_cast<float>(value_of(app.values, key)); };
+    if ((page == Page::frame_gen && !is_on(app.values, "FgFoveated")) || (page == Page::dlss5 && !is_on(app.values, "NrFoveated"))) return {};
+    const bool own_fg = page == Page::frame_gen && !is_on(app.values, "FgMatchSrRegion"), own_nr = page == Page::dlss5 && !is_on(app.values, "NrUseSrFoveation");
+    Focus f{v("Width"), v("Height"), .5F, .5F, v("Roundness"), v("TransitionWidth"), value_of(app.values, "CenterMode") != 0};
+    if (own_fg) { f.w = v("FgWidth"); f.h = v("FgHeight"); f.round = 0; f.soft = v("FgFeather"); }
+    if (own_nr) { f.w = v("NrWidth"); f.h = v("NrHeight"); f.round = v("NrRoundness"); f.soft = v("NrTransitionWidth"); }
+    // As in calculate_foveation_geometry: an offset moves the area within the room it leaves.
+    if (!f.follows) f.y += (1 - f.h) / 2 * v(is_on(app.values, "AutoStereoAlignment") ? "AlignedHeightOffset" : "HeightOffset");
+    if (own_fg) { f.x += v("FgXOffset"); f.y += v("FgYOffset"); }
+    f.x = std::clamp(f.x, f.w / 2, 1 - f.w / 2);
+    f.y = std::clamp(f.y, f.h / 2, 1 - f.h / 2);
+    return f;
+}
+void draw_eye(const Rect& eye, const Focus& f, std::uint32_t color) {
+    auto& canvas = app.canvas;
+    canvas.fill(eye, t::rail, t::radius);
+    const Rect area{eye.x + eye.w * (f.x - f.w / 2), eye.y + eye.h * (f.y - f.h / 2), eye.w * f.w, eye.h * f.h};
+    const float shorter = std::min(area.w, area.h), radius = std::max(3.F, shorter / 2 * f.round);
+    // Dots stand for detail: far apart outside the focus area, close together inside.
+    const auto dots = [&](const Rect& r, float step, float size, Color c) {
+        for (float y = r.y + step / 2; y < r.bottom() - 1; y += step)
+            for (float x = r.x + step / 2; x < r.right() - 1; x += step) canvas.fill({x - size / 2, y - size / 2, size, size}, c);
+    };
+    dots(eye, 17, 5, {t::muted, .32F});
+    canvas.fill(area, t::rail, radius);
+    canvas.fill(area, {color, .2F}, radius);
+    dots(area.inset(radius * .3F, radius * .3F), 8.5F, 3.4F, {color, .75F});
+    canvas.stroke(area, color, 2, radius);
+    if (const float soft = std::min(f.soft * shorter, shorter * .45F); soft > 3) canvas.stroke(area.inset(soft, soft), {color, .45F}, 1, std::max(2.F, radius - soft));
+}
+void draw_preview(Page page, float x, float y, float width) {
+    const auto f = focus_area(page);
+    const auto color = info(page).color;
+    const bool whole = f.w >= .995F && f.h >= .995F;
+    const std::wstring note = whole ? L"The whole image is treated the same." : f.follows ? L"Moves with your eyes. Shown looking straight ahead." : L"Stays in this place in both eyes.";
+    const float eye = width - 40, eye_h = eye * .96F, note_h = app.canvas.measure_height(note, t::detail, eye);
+    app.canvas.fill({x, y, width, 144 + eye_h + note_h}, t::surface, t::radius);
+    mark(page, x + 27, y + 28, 11, color, t::surface);
+    app.canvas.text(L"One eye's view", t::section, {x + 42, y + 18, eye, 20}, t::text);
+    draw_eye({x + 20, y + 52, eye, eye_h}, f, color);
+    const float at = y + 52 + eye_h + 12;
+    const auto share = percent(f.w * f.h);
+    const float number = app.canvas.text(share, t::number, {x + 20, at, eye, 40}, color);
+    app.canvas.text(L"of the image is in the focus area", t::detail, {x + 30 + number, at + 4, eye - number - 10, 36}, t::muted, Align::leading, true);
+    app.canvas.text(note, t::detail, {x + 20, at + 50, eye, note_h + 4}, t::muted, Align::leading, true);
 }
 
 void step_choice(const Row& row, int direction) {
@@ -253,7 +371,7 @@ void draw_choice(const Row& row, float right, float middle) {
         for (std::size_t i = 0; i < row.options.size(); ++i) {
             const Rect part{track.x + each * i, track.y, each, track.h};
             const bool chosen = row.options[i].value == value;
-            if (chosen) app.canvas.fill(part.inset(3, 3), t::accent, t::control_radius - 2);
+            if (chosen) app.canvas.fill(part.inset(3, 3), app.tint, t::control_radius - 2);
             else if (over(part)) app.canvas.fill(part.inset(3, 3), t::raised_hover, t::control_radius - 2);
             app.canvas.text(row.options[i].label, t::value, part, chosen ? t::on_accent : t::text, Align::center);
             app.hits.push_back({part, {}, [&row, i] { app.focus = row.key; set_value(row.key, row.options[i].value); }, {}, {}, true});
@@ -275,8 +393,8 @@ void draw_slider(const Row& row, float right, float middle) {
     // Offsets grow from zero, everything else from the left.
     const float origin = row.low < 0 ? track.x + track.w * -row.low / (row.high - row.low) : track.x;
     app.canvas.fill(track, t::switch_off, 2);
-    app.canvas.fill({std::min(origin, knob), track.y, std::abs(knob - origin), track.h}, t::accent, 2);
-    app.canvas.circle(knob, middle, app.dragging == row.key || over(area) ? 9.F : 8.F, t::accent);
+    app.canvas.fill({std::min(origin, knob), track.y, std::abs(knob - origin), track.h}, app.tint, 2);
+    app.canvas.circle(knob, middle, app.dragging == row.key || over(area) ? 9.F : 8.F, app.tint);
     app.canvas.circle(knob, middle, 3, t::on_accent);
     app.canvas.text(slider_text(row, value), t::value, {right - 62, middle - 12, 62, 24}, t::text, Align::trailing);
     add_hit({area, row.key, {},
@@ -306,9 +424,10 @@ float draw_rows(const std::vector<Row>& rows, std::uint32_t color, float x, floa
         }
         if (placed.empty()) continue;
         if (heading) {
-            app.canvas.circle(x + 5, y + 18, 4, color);
-            app.canvas.text(heading->label, t::section, {x + 18, y + 8, width, 20}, t::muted);
-            y += 36;
+            if (app.jump == heading->label) { app.scroll += y - t::topbar_height - 12; app.jump.clear(); redraw(); }
+            const float label = app.canvas.text(heading->label, t::section, {x, y + 12, width, 20}, t::text);
+            app.canvas.fill({x + label + 12, y + 21, width - label - 12, 2}, {color, .8F}, 1);
+            y += 42;
         }
         app.canvas.fill({x, y, width, total}, t::surface, t::radius);
         for (const auto& [placed_row, height] : placed) {
@@ -342,143 +461,270 @@ float draw_nr_card(float x, float y, float width) {
     return y + height + 14;
 }
 
-struct Summary { Page page; bool on; std::wstring state, first, second; };
-std::vector<Summary> summaries() {
+float draw_header(const PageInfo& page, float x, float y, float width) {
+    const Rect card{x, y, width, 92};
+    app.canvas.fill(card, page.color, t::radius);
+    rings(card, card.right() - 58, y + 34, 96, t::on_accent);
+    mark(page.page, x + 33, y + 33, 14, t::on_accent, page.color);
+    app.canvas.text(page.name, t::hero, {x + 52, y + 14, width - 150, 38}, t::on_accent);
+    app.canvas.text(page.summary, t::strong, {x + 24, y + 56, width - 150, 22}, t::on_accent);
+    return card.bottom() + 14;
+}
+// What to do next, or what is going on.
+float draw_hint(const Game& game, float x, float y, float width) {
+    const bool live = app.status.reachable;
+    const std::wstring text = live ? L"Live. Changes reach the game as you make them."
+        : game.pid ? L"The game is running, but Cheeky in it is not answering yet."
+        : starting(game.executable) ? L"Starting the game. This can take a minute."
+        : game.enabled ? L"You're set. Press Launch, or start the game as usual. Changes save as you make them."
+        : L"Cheeky is off for this game. Turn it on at the left, then press Launch.";
+    const auto color = live ? t::live : game.pid ? t::warning : game.enabled ? t::accent : t::disabled;
+    const float height = app.canvas.measure_height(text, t::body, width - 40) + 24;
+    app.canvas.fill({x, y, width, height}, t::surface, t::radius);
+    app.canvas.fill({x, y, 5, height}, color, 2);
+    app.canvas.text(text, t::body, {x + 22, y + 12, width - 40, height}, t::text, Align::leading, true);
+    return y + height + 18;
+}
+// The last minute: the game's frames solid, frames added for the headset above them.
+void draw_rates(const Rect& r) {
+    constexpr std::size_t count = 60;
+    float top = 30;
+    for (const auto& [game, headset] : app.rates) top = std::max({top, game, headset});
+    const float step = r.w / count;
+    for (std::size_t i = 0; i < app.rates.size(); ++i) {
+        const auto& [game, headset] = app.rates[i];
+        const float x = r.x + step * (count - app.rates.size() + i), game_h = r.h * game / top, headset_h = r.h * std::max(game, headset) / top;
+        if (headset_h > game_h + .5F) app.canvas.fill({x, r.bottom() - headset_h, step - 1, headset_h - game_h}, {t::frame_gen, .5F});
+        app.canvas.fill({x, r.bottom() - game_h, step - 1, game_h}, t::accent);
+    }
+    app.canvas.fill({r.x, r.bottom(), r.w, 2}, t::line);
+}
+float draw_game(const Game& game, float x, float y, float width) {
+    auto& canvas = app.canvas;
+    constexpr float pad = 22;
+    const float room = width - pad * 2;
+    // A long word without a break needs the smaller size.
+    float longest{};
+    for (std::size_t from = 0, to; from < game.name.size(); from = to + 1) {
+        to = std::min(game.name.find(L' ', from), game.name.size());
+        longest = std::max(longest, canvas.measure(game.name.substr(from, to - from), t::hero));
+    }
+    const auto& title = longest > room || canvas.measure_height(game.name, t::hero, room) > 100 ? t::hero_small : t::hero;
+    const float name_h = canvas.measure_height(game.name, title, room), hero = 76 + name_h;
+    const std::wstring help = game.pid ? (game.enabled ? L"Running now with Cheeky." : L"Running now. Cheeky stays off from the next start.")
+        : game.enabled ? L"Cheeky starts with this game." : L"Turn on to use Cheeky in this game.";
+    const float help_h = canvas.measure_height(help, t::detail, room - 60), switch_h = 52 + help_h, chart_h = 84;
+    const bool measured = !app.rates.empty();
+    const std::wstring empty = L"Play with Cheeky on and the frame rate shows up here.";
+    const float rates_h = measured ? 104 + chart_h : 62 + canvas.measure_height(empty, t::detail, room);
+    const Rect card{x, y, width, hero + switch_h + rates_h + 62};
+    canvas.fill(card, t::surface, t::radius);
+    canvas.fill({x, y, width, hero}, t::accent, t::radius);
+    canvas.fill({x, y + hero - t::radius, width, t::radius}, t::accent);
+    rings({x, y, width, hero}, x + width - 40, y + 34, 104, t::on_accent);
+    mark(Page::overview, x + pad + 6, y + 29, 12, t::on_accent, t::accent);
+    canvas.text(L"Selected game", t::section, {x + pad + 20, y + 20, room, 18}, t::on_accent);
+    canvas.text(game.name, title, {x + pad, y + 44, room, name_h + 2}, t::on_accent, Align::leading, true);
+    canvas.text(game.executable, t::detail, {x + pad, y + 46 + name_h, room, 18}, {t::on_accent, .85F});
+    float at = y + hero;
+    canvas.text(L"Cheeky in this game", t::strong, {x + pad, at + 15, room - 60, 22}, t::text);
+    canvas.text(help, t::detail, {x + pad, at + 38, room - 60, help_h + 2}, t::muted, Align::leading, true);
+    switch_control("enable", x + width - pad, at + 8 + switch_h / 2, game.enabled, {x, at, width, switch_h}, [game] { toggle_game(game); });
+    at += switch_h + 8;
+    canvas.fill({x + pad, at, room, 2}, t::text);
+    canvas.text(L"Frame rate", t::section, {x + pad, at + 16, room, 18}, t::text);
+    if (measured) {
+        const auto stat = [&](float sx, const wchar_t* label, double fps, std::uint32_t color) {
+            const float w = canvas.text(format(L"%.0f", fps), t::number, {sx, at + 38, room / 2, 36}, color);
+            canvas.text(label, t::detail, {sx + w + 8, at + 46, room / 2 - w, 24}, t::muted);
+        };
+        stat(x + pad, L"game", app.rates.back().first, t::accent);
+        if (app.rates.back().second > 0) stat(x + pad + room / 2, L"headset", app.rates.back().second, t::frame_gen);
+        draw_rates({x + pad, at + 84, room, chart_h - 8});
+    } else canvas.text(empty, t::detail, {x + pad, at + 40, room, 60}, t::muted, Align::leading, true);
+    button("folder", {x + pad, card.bottom() - pad - t::control_height, room, t::control_height}, L"Open settings folder", false,
+        [game] { open_folder(config_directory(game.executable)); }, true);
+    return card.bottom();
+}
+
+float draw_focus_card(float x, float y, float width) {
+    const auto f = focus_area(Page::upscaling);
+    const Rect card{x, y, width, 166};
+    const bool hot = over(card);
+    app.canvas.fill(card, hot ? t::raised : t::surface, t::radius);
+    draw_eye({x + 18, y + 18, 136, 130}, f, is_on(app.values, "Enabled") ? t::upscaling : t::muted);
+    const float at = x + 172, room = width - 190;
+    app.canvas.text(L"Focus area", t::section, {at, y + 20, room, 18}, t::text);
+    app.canvas.text(percent(f.w * f.h), t::number, {at, y + 46, room, 36}, t::accent);
+    app.canvas.text(f.follows ? L"of the image, following your eyes" : L"of the image, in a fixed place", t::detail, {at, y + 86, room, 52}, t::muted, Align::leading, true);
+    add_hit({card, "focus-card", [] { go(Page::upscaling, L"Focus area"); }, {}, {}, true}, t::radius);
+    return card.bottom();
+}
+
+struct Tile { const wchar_t* title; std::wstring text; const wchar_t* heading; bool warning{}; std::function<void()> click{}; };
+std::vector<Tile> tiles(Page page) {
     const auto& v = app.values;
-    const bool sr = is_on(v, "Enabled"), fg = is_on(v, "FgEnabled"), nr = is_on(v, "NrEnabled"), gaze = value_of(v, "CenterMode") != 0;
-    const auto on_off = [](bool on) { return std::wstring(on ? L"On" : L"Off"); };
-    // A running game says what it is really doing.
-    const auto state = [&](bool on, const std::string& live) { return on && app.status.reachable && !live.empty() ? wide(live) : on_off(on); };
-    return {
-        {Page::upscaling, sr, on_off(sr), L"Focus area " + percent(value_of(v, "Width")) + L" x " + percent(value_of(v, "Height")),
-            is_on(v, "PeripheralDlaa") ? L"Periphery at " + percent(value_of(v, "PeripheralDlaaScale")) : L"Peripheral DLSS off"},
-        {Page::frame_gen, fg, state(fg, app.status.frame_gen),
-            is_on(v, "FgAutoMultiplier") ? L"Automatic, 2x to 4x" : option_text(choices::multiplier, value_of(v, "FgMultiplier")) + L" multiplier",
-            option_text(choices::fg_center, value_of(v, "FgCenterMethod"))},
-        {Page::dlss5, nr, state(nr, app.status.dlss5), option_text(choices::nr_location, value_of(v, "NrProcessingOrder")),
-            option_text(choices::nr_style, value_of(v, "NrStyle")) + L" style, " + percent(value_of(v, "NrIntensity"))},
-        {Page::headset, gaze, option_text(choices::center_mode, value_of(v, "CenterMode")),
-            gaze ? L"Smoothing " + format(L"%.0f ms", value_of(v, "GazeSmoothingMs")) : L"The focus area stays in place",
-            is_on(v, "AutoStereoAlignment") ? L"Automatic stereo alignment" : L"Manual stereo alignment"},
-    };
+    const auto chosen = [&](const char* key, std::span<const Option> options) { return option_text(options, value_of(v, key)); };
+    switch (page) {
+    case Page::upscaling:
+        return {{L"Focus area", percent(value_of(v, "Width")) + L" wide, " + percent(value_of(v, "Height")) + L" high", L"Focus area"},
+            {L"Center", L"Preset: " + chosen("CenterPreset", choices::center_preset) + L"\nSupersampling " + format(L"%.2fx", value_of(v, "CenterSupersampling")), L"Quality"},
+            {L"Periphery", is_on(v, "PeripheralDlaa") ? L"DLSS at " + percent(value_of(v, "PeripheralDlaaScale")) + L"\nPreset: " + chosen("PeripheralDlaaPreset", choices::periphery_preset)
+                : std::wstring(L"Not upscaled with DLSS"), L"Quality"}};
+    case Page::frame_gen: {
+        const auto scale = [&](const char* key) { return L"\nScale " + format(L"%.0f%%", value_of(v, key)); };
+        return {{L"Multiplier", is_on(v, "FgAutoMultiplier") ? L"Automatic, 2x to 4x" : chosen("FgMultiplier", choices::multiplier), L""},
+            {L"Center", chosen("FgCenterMethod", choices::fg_center) + scale("FgResolutionPercent"), L"Center"},
+            {L"Periphery", is_on(v, "FgFoveated") ? chosen("FgPeripheralMethod", choices::fg_periphery) + scale("FgPeripheralPercent") : std::wstring(L"Same as the center"), L"Periphery"}};
+    }
+    case Page::dlss5: return {
+        app.nr_installed ? Tile{L"Applied to", chosen("NrProcessingOrder", choices::nr_location), L""}
+            : Tile{L"File needed", L"Choose your copy of nvngx_dlssnr.dll", L"", true, locate_nr},
+        {L"Look", chosen("NrStyle", choices::nr_style) + L" style\nIntensity " + percent(value_of(v, "NrIntensity")), L"Look"},
+        {L"Speed", L"Working scale " + percent(value_of(v, "NrWorkingScale")) + (is_on(v, "NrFoveated") ? L"\nOnly where you look" : L"\nWhole image"), L"Speed"}};
+    default: return {
+        {L"Focus follows", value_of(v, "CenterMode") != 0 ? chosen("CenterMode", choices::center_mode) + L"\nSmoothing " + format(L"%.0f ms", value_of(v, "GazeSmoothingMs"))
+            : std::wstring(L"Nothing, it stays in place"), L""},
+        {L"Eye alignment", is_on(v, "AutoStereoAlignment") ? L"Automatic" : L"Set by hand", L""}};
+    }
+}
+float draw_section(Page page, float x, float y, float width) {
+    auto& canvas = app.canvas;
+    const auto& section = info(page);
+    const bool on = !section.key || is_on(app.values, section.key);
+    mark(page, x + 8, y + 12, 12, section.color, t::background);
+    const float label = canvas.text(section.name, t::section, {x + 24, y + 2, width, 20}, t::text);
+    float line_end = x + width;
+    if (section.key) {
+        // A running game says what it is really doing.
+        const auto& live = page == Page::frame_gen ? app.status.frame_gen : page == Page::dlss5 ? app.status.dlss5 : std::string{};
+        const std::wstring state = !on ? L"Off" : app.status.reachable && !live.empty() ? wide(live) : L"On";
+        const float state_w = std::min(canvas.measure(state, t::badge), width * .5F);
+        const Rect area{x + width - t::switch_width - state_w - 16, y - 2, t::switch_width + state_w + 16, 28};
+        canvas.text(state, t::badge, {area.x + 4, y + 2, state_w + 2, 20}, on ? section.color : t::muted);
+        app.tint = section.color;
+        switch_control(std::string("section-") + section.key, x + width, y + 12, on, area, [key = section.key, on] { set_value(key, !on); });
+        line_end = area.x - 6;
+    }
+    canvas.fill({x + 36 + label, y + 11, line_end - x - 36 - label, 2}, on ? section.color : t::line, 1);
+    y += 34;
+    const auto all = tiles(page);
+    constexpr float gap = 12;
+    const int columns = std::min<int>(width >= 520 ? 3 : 2, static_cast<int>(all.size()));
+    const float tile_w = (width - gap * (columns - 1)) / columns, text_w = tile_w - 32;
+    float tile_h = 74;
+    for (const auto& tile : all) tile_h = std::max(tile_h, 60 + canvas.measure_height(tile.text, t::detail, text_w));
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const auto& tile = all[i];
+        Rect r{x + (tile_w + gap) * (i % columns), y + (tile_h + gap) * (i / columns), tile_w, tile_h};
+        if (i + 1 == all.size()) r.w = x + width - r.x; // The last one fills its row.
+        const bool hot = over(r);
+        canvas.fill(r, tile.warning ? t::warning_surface : hot ? t::raised : t::surface, t::radius);
+        if (hot) canvas.fill({r.x, r.y, r.w, 3}, tile.warning ? t::warning : section.color, 1);
+        canvas.text(tile.title, t::heading, {r.x + 16, r.y + 14, text_w - 14, 24}, tile.warning ? t::warning : on ? t::text : t::muted);
+        chevron(r.right() - 18, r.y + 26, hot ? t::text : t::muted, false);
+        canvas.text(tile.text, t::detail, {r.x + 16, r.y + 42, text_w, r.h - 42}, tile.warning ? t::text : on ? t::muted : t::disabled, Align::leading, true);
+        add_hit({r, "tile-" + std::to_string(static_cast<int>(page)) + std::to_string(i),
+            [page, heading = tile.heading, click = tile.click] { if (click) click(); else go(page, heading); }, {}, {}, true}, t::radius);
+    }
+    return y + (tile_h + gap) * ((all.size() + columns - 1) / columns) + 10;
 }
 float draw_overview(const Game& game, float x, float y, float width) {
-    const bool side_by_side = width >= 760;
-    constexpr float gap = 20;
-    const float left = side_by_side ? 300 : width;
-    // The game: its switch, its frame rate and where its settings are.
-    const auto& title = app.canvas.measure(game.name, t::title) > left - 48 ? t::title_small : t::title;
-    const float name_height = app.canvas.measure_height(game.name, title, left - 48), hero = 84 + name_height;
-    const std::wstring help = game.pid ? (game.enabled ? L"Running now with Cheeky." : L"Running now. Cheeky stays off from the next start.")
-        : game.enabled ? L"Cheeky starts with this OpenXR game." : L"Turn on to start Cheeky with this OpenXR game.";
-    const float switch_height = 64 + app.canvas.measure_height(help, t::detail, left - 120), total = hero + switch_height + 96 + 70;
-    app.canvas.fill({x, y, left, total}, t::surface, t::radius);
-    app.canvas.fill({x, y, left, hero}, t::accent, t::radius);
-    app.canvas.fill({x, y + hero - t::radius, left, t::radius}, t::accent);
-    app.canvas.text(L"Selected game", t::section, {x + 24, y + 22, left - 48, 16}, t::on_accent);
-    app.canvas.text(game.name, title, {x + 24, y + 42, left - 48, name_height}, t::on_accent, Align::leading, true);
-    app.canvas.text(game.executable, t::detail, {x + 24, y + 44 + name_height, left - 48, 20}, t::on_accent);
-    float at = y + hero;
-    app.canvas.text(L"Start Cheeky in this game", t::strong, {x + 24, at + 18, left - 100, 24}, t::text);
-    app.canvas.text(help, t::detail, {x + 24, at + 43, left - 120, switch_height}, t::muted, Align::leading, true);
-    switch_control("enable", x + left - 24, at + switch_height / 2, game.enabled, {x, at, left, switch_height}, [game] { toggle_game(game); });
-    at += switch_height;
-    app.canvas.line(x + 24, at, x + left - 24, at, t::line, 1);
-    const auto stat = [&](float sx, const wchar_t* label, double fps) {
-        app.canvas.text(label, t::detail, {sx, at + 18, left / 2, 18}, t::muted);
-        app.canvas.text(fps > 0 ? format(L"%.0f", fps) : L"\x2013", t::number, {sx, at + 40, left / 2 - 30, 36}, fps > 0 ? t::text : t::disabled);
-    };
-    stat(x + 24, L"Game FPS", app.status.game_fps);
-    stat(x + left / 2 + 6, L"Headset FPS", app.status.headset_fps);
-    at += 96;
-    button("folder", {x + 24, at + 8, left - 48, t::control_height}, L"Open settings folder", false, [game] { open_folder(config_directory(game.executable)); }, true);
-
-    // One card per page, with what it is set to.
-    const float cards_x = side_by_side ? x + left + gap : x, cards_w = side_by_side ? width - left - gap : width;
-    float cards_y = side_by_side ? y : y + total + gap;
-    if (!app.nr_installed) cards_y = draw_nr_card(cards_x, cards_y, cards_w) + gap - 14;
-    const float card_w = (cards_w - gap) / 2;
-    constexpr float card_h = 146;
-    const auto all = summaries();
-    for (std::size_t i = 0; i < all.size(); ++i) {
-        const auto& card = all[i];
-        const auto& page = pages[static_cast<int>(card.page)];
-        const Rect r{cards_x + (card_w + gap) * (i % 2), cards_y + (card_h + gap) * (i / 2), card_w, card_h};
-        const bool hot = over(r);
-        app.canvas.fill(r, hot ? t::raised : t::surface, t::radius);
-        app.canvas.fill({r.x + 20, r.y + 20, 22, 4}, page.color, 2);
-        app.canvas.text(page.name, t::heading, {r.x + 20, r.y + 30, r.w - 60, 24}, t::text);
-        chevron(r.right() - 24, r.y + 42, hot ? t::text : t::muted, false);
-        app.canvas.text(card.state, t::strong, {r.x + 20, r.y + 58, r.w - 40, 22}, card.on ? page.color : t::muted);
-        app.canvas.text(card.first, t::detail, {r.x + 20, r.y + 86, r.w - 40, 18}, t::muted);
-        app.canvas.text(card.second, t::detail, {r.x + 20, r.y + 106, r.w - 40, 18}, t::muted);
-        add_hit({r, "card-" + std::to_string(i), [to = card.page] { go(to); }, {}, {}, true}, t::radius);
-    }
-    return std::max(side_by_side ? y + total : 0.F, cards_y + (card_h + gap) * 2 - gap);
+    const bool side_by_side = width >= 720;
+    const float left = side_by_side ? std::min(330.F, width * .36F) : width;
+    float bottom = draw_game(game, x, y, left);
+    if (side_by_side) bottom = draw_focus_card(x, bottom + 16, left);
+    const float right_x = side_by_side ? x + left + 24 : x, right_w = side_by_side ? width - left - 24 : width;
+    float at = draw_hint(game, right_x, side_by_side ? y : bottom + 20, right_w);
+    for (const auto page : {Page::upscaling, Page::frame_gen, Page::dlss5, Page::headset}) at = draw_section(page, right_x, at, right_w);
+    return std::max(bottom, at - 10);
 }
 float draw_welcome(float x, float y, float width) {
-    app.canvas.text(L"Add your first game", t::title, {x, y + 40, width, 40}, t::text);
+    const Rect card{x, y, std::min(width, 720.F), 250};
+    app.canvas.fill(card, t::accent, t::radius);
+    rings(card, card.right() - 90, y + 80, 190, t::on_accent);
+    app.canvas.text(L"Add your first game", t::hero, {x + 30, y + 30, card.w - 60, 40}, t::on_accent);
     app.canvas.text(L"Choose an OpenXR game's program file. Cheeky then starts with that game, with no files in its folder. "
         L"Do not add a game that already uses Cheeky's dxgi.dll, the ReShade add-on or the UEVR plugin.",
-        t::body, {x, y + 88, std::min(width, 560.F), 100}, t::muted, Align::leading, true);
-    button("first", {x, y + 170, 150, t::control_height + 4}, L"Add a game...", true, add_game, true);
-    return y + 220;
+        t::body, {x + 30, y + 80, std::min(card.w - 60, 470.F), 100}, t::on_accent, Align::leading, true);
+    button("first", {x + 30, y + 186, 150, t::control_height + 4}, L"Add a game...", false, add_game, true);
+    return card.bottom();
 }
 
 // ---- Window ----
 void draw_rail(float height) {
-    app.canvas.fill({0, 0, t::rail_width, height}, t::rail);
-    app.canvas.text(L"Cheeky", t::brand, {24, 18, 180, 30}, t::accent);
-    app.canvas.text(L"Companion " + wide(CHEEKY_VERSION), t::detail, {24, 47, 190, 18}, t::muted);
-    app.canvas.text(L"Games", t::section, {24, 92, 180, 16}, t::muted);
-    const Rect list{0, 116, t::rail_width, height - 116 - 70};
-    constexpr float row = 58;
+    auto& canvas = app.canvas;
+    canvas.fill({0, 0, t::rail_width, height}, t::rail);
+    canvas.text(L"Cheeky", t::brand, {16, 12, t::rail_width, 32}, t::accent);
+    canvas.text(L"Companion " + wide(CHEEKY_VERSION), t::rail_name, {17, 43, t::rail_width - 20, 14}, t::muted);
+    const Rect list{0, t::topbar_height + 6, t::rail_width, height - t::topbar_height - 68};
+    constexpr float row = 84;
     app.rail_scroll_max = std::max(0.F, row * app.games.size() - list.h);
     app.rail_scroll = std::clamp(app.rail_scroll, 0.F, app.rail_scroll_max);
-    app.canvas.push_clip(list);
+    canvas.push_clip({0, list.y, t::rail_width + 12, list.h});
     for (std::size_t i = 0; i < app.games.size(); ++i) {
         const auto& game = app.games[i];
-        const Rect r{12, list.y + row * i - app.rail_scroll, t::rail_width - 24, row - 4};
+        const Rect r{0, list.y + row * i - app.rail_scroll, t::rail_width, row};
         if (r.bottom() < list.y || r.y > list.bottom()) continue;
-        const bool chosen = game.executable == app.selected;
-        if (chosen) app.canvas.fill(r, t::raised, t::radius);
-        else if (over(r) && list.contains(app.x, app.y)) app.canvas.fill(r, t::surface, t::radius);
-        if (chosen) app.canvas.fill({r.x, r.y + 12, 4, r.h - 24}, t::accent, 2);
-        app.canvas.text(game.name, t::strong, {r.x + 16, r.y + 7, r.w - 28, 20}, t::text);
-        app.canvas.circle(r.x + 20, r.y + 37, 3.5F, game.pid ? t::live : game.enabled ? t::accent : t::disabled);
-        app.canvas.text(game.pid ? L"Running" : game.enabled ? L"On" : L"Off", t::detail, {r.x + 30, r.y + 28, r.w - 44, 18}, game.pid ? t::live : t::muted);
+        const bool chosen = game.executable == app.selected, next_chosen = i + 1 < app.games.size() && app.games[i + 1].executable == app.selected;
+        if (chosen) {
+            canvas.fill(r, t::accent);
+            const float tip = r.y + row / 2;
+            canvas.polygon({D2D1::Point2F(r.right() - 1, tip - 10), D2D1::Point2F(r.right() + 9, tip), D2D1::Point2F(r.right() - 1, tip + 10)}, t::accent);
+        } else {
+            if (over(r) && list.contains(app.x, app.y)) canvas.fill(r, t::surface);
+            canvas.fill({0, r.y, 4, r.h}, game.pid ? t::live : game.enabled ? t::accent : t::switch_off);
+            if (!next_chosen) canvas.fill({16, r.bottom() - 1, r.w - 28, 1}, t::line);
+        }
+        canvas.text(short_code(game.name), t::rail_code, {16, r.y + 12, r.w - 20, 28}, chosen ? t::on_accent : game.enabled || game.pid ? t::text : t::muted);
+        canvas.text(game.name, t::rail_name, {16, r.y + 42, r.w - 26, 28}, chosen ? t::on_accent : t::muted, Align::leading, true);
+        if (game.pid) canvas.circle(r.w - 17, r.y + 20, 4.5F, chosen ? t::on_accent : t::live);
         Rect visible = r;
         visible.y = std::max(r.y, list.y);
         visible.h = std::min(r.bottom(), list.bottom()) - visible.y;
-        add_hit({visible, "game-" + std::to_string(i), [name = game.executable] { select_game(name); }}, t::radius);
+        add_hit({visible, "game-" + std::to_string(i), [name = game.executable] { select_game(name); }}, 0);
     }
-    app.canvas.pop_clip();
-    button("add", {16, height - 54, t::rail_width - 32, t::control_height + 4}, L"Add a game...", false, add_game);
+    canvas.pop_clip();
+    button("add", {12, height - 50, t::rail_width - 24, t::control_height + 4}, L"+  Add game", false, add_game);
 }
 void draw_topbar(float width) {
+    auto& canvas = app.canvas;
     const Rect bar{t::rail_width, 0, width - t::rail_width, t::topbar_height};
-    app.canvas.fill(bar, t::background);
-    app.canvas.line(bar.x, bar.bottom() - .5F, bar.right(), bar.bottom() - .5F, t::line, 1);
+    canvas.fill(bar, t::background);
+    canvas.line(bar.x, bar.bottom() - .5F, bar.right(), bar.bottom() - .5F, t::line, 1);
     const auto* game = current_game();
     if (!game) return;
     float x = bar.x + 28;
     for (const auto& page : pages) {
-        const float w = app.canvas.measure(page.name, t::tab);
-        const Rect r{x - 10, 14, w + 20, 38};
+        const float w = canvas.measure(page.name, t::tab) + 19;
+        const Rect r{x - 8, 14, w + 16, 38};
         const bool chosen = app.page == page.page;
-        app.canvas.text(page.name, t::tab, {x, r.y, w + 4, r.h}, chosen || over(r) ? t::text : t::muted);
-        if (chosen) app.canvas.fill({x, t::topbar_height - 4, w, 4}, page.color, 2);
+        mark(page.page, x + 6, r.y + r.h / 2, 11, page.color, t::background);
+        canvas.text(page.name, t::tab, {x + 19, r.y, w, r.h}, chosen || over(r) ? t::text : t::muted);
+        if (chosen) canvas.fill({x, t::topbar_height - 4, w, 4}, page.color);
         add_hit({r, "tab-" + std::to_string(static_cast<int>(page.page)), [to = page.page] { go(to); }});
-        x += w + 28;
+        x += w + 24;
+    }
+    float right = bar.right() - 20;
+    if (!game->pid) {
+        const bool busy = starting(game->executable);
+        const std::wstring label = busy ? L"Starting..." : L"Launch " + short_code(game->name);
+        const float w = canvas.measure(label, t::launch) + (busy ? 36.F : 58.F);
+        const Rect r{right - w, 12, w, 42};
+        canvas.fill(r, busy ? t::raised : over(r) ? t::accent_hover : t::accent, t::radius);
+        const auto ink = busy ? t::muted : t::on_accent;
+        if (!busy) canvas.polygon({D2D1::Point2F(r.x + 19, r.y + 14.5F), D2D1::Point2F(r.x + 30, r.y + 21), D2D1::Point2F(r.x + 19, r.y + 27.5F)}, ink);
+        canvas.text(label, t::launch, {r.x + (busy ? 18.F : 39.F), r.y, w, r.h}, ink);
+        add_hit({r, "launch", [name = game->executable] { launch_game(name); }}, t::radius);
+        right = r.x - 14;
     }
     const bool live = app.status.reachable, silent = game->pid && app.loaded && !live;
-    const std::wstring label = live ? L"Live" : silent ? L"Not answering" : L"Saved for next launch";
-    const auto color = live ? t::live : silent ? t::warning : t::muted;
-    const Rect badge{bar.right() - 60 - app.canvas.measure(label, t::badge), 20, app.canvas.measure(label, t::badge) + 32, 26};
-    if (badge.x < x) return;
-    app.canvas.fill(badge, live ? t::live_surface : silent ? t::warning_surface : t::surface, 13);
-    app.canvas.circle(badge.x + 13, badge.y + 13, 3.5F, color);
-    app.canvas.text(label, t::badge, {badge.x + 22, badge.y, badge.w - 24, badge.h}, color);
+    const std::wstring label = live ? L"Live" : silent ? L"Not answering" : game->enabled ? L"Ready" : L"Off";
+    const auto color = live ? t::live : silent ? t::warning : game->enabled ? t::accent : t::muted;
+    const float w = canvas.measure(label, t::badge) + 16;
+    if (right - w < x) return;
+    canvas.circle(right - w + 4, t::topbar_height / 2, 4, color);
+    canvas.text(label, t::badge, {right - w + 14, 20, w, 26}, color);
 }
 void draw_failure(float x, float bottom, float width) {
     if (!app.failed || app.message.empty()) return;
@@ -508,16 +754,18 @@ void draw_popup() {
         const Rect item{r.x + 6, r.y + 6 + 32 * i, r.w - 12, 32};
         if (static_cast<int>(i) == app.popup.hover) app.canvas.fill(item, t::raised_hover, 4);
         const bool chosen = option.value == value_of(app.values, app.popup.row->key);
-        app.canvas.text(option.label, t::value, {item.x + 10, item.y, item.w - 20, item.h}, chosen ? t::accent : t::text);
+        app.canvas.text(option.label, t::value, {item.x + 10, item.y, item.w - 20, item.h}, chosen ? app.tint : t::text);
     }
 }
 void draw() {
     app.hits.clear();
+    app.tint = app.page == Page::overview ? t::accent : info(app.page).color;
     if (!app.canvas.begin()) return;
     const float width = app.canvas.width(), height = app.canvas.height();
     app.canvas.fill({0, 0, width, height}, t::background);
     const Rect view{t::rail_width, t::topbar_height, width - t::rail_width, height - t::topbar_height};
-    const float column = std::min(view.w - 56, 1080.F), page_width = std::min(column, 820.F), x = view.x + 28, top = view.y + 24 - app.scroll;
+    const float column = std::min(view.w - 56, 1240.F), preview_w = column >= 860 && app.loaded && app.page != Page::overview ? 300.F : 0.F,
+        page_width = preview_w > 0 ? column - preview_w - 24 : std::min(column, 820.F), x = view.x + 28, top = view.y + 24 - app.scroll;
     app.canvas.push_clip(view);
     float bottom = top;
     const auto* selected = current_game();
@@ -526,8 +774,11 @@ void draw() {
     else if (app.page == Page::overview) bottom = draw_overview(*selected, x, top, column);
     else {
         const auto& page = pages[static_cast<int>(app.page)];
-        if (app.page == Page::dlss5) bottom = draw_nr_card(x, top, page_width);
+        bottom = draw_header(page, x, top, page_width);
+        if (app.page == Page::dlss5) bottom = draw_nr_card(x, bottom, page_width);
         bottom = draw_rows(page.rows(), page.color, x, bottom, page_width);
+        app.jump.clear();
+        if (preview_w > 0) draw_preview(app.page, x + page_width + 24, view.y + 24, preview_w); // Stays while the rows scroll.
     }
     app.scroll_max = std::max(0.F, bottom + app.scroll + 24 - view.bottom());
     if (app.scroll > app.scroll_max) { app.scroll = app.scroll_max; redraw(); }
@@ -620,10 +871,17 @@ void receive_update() {
     if (!app.worker->take(update)) return;
     app.games = std::move(update.games);
     app.nr_installed = update.nr_installed;
+    for (const auto& game : app.games) if (game.pid && game.executable == app.launching) app.launching.clear();
     redraw();
     if (app.selected.empty() && !app.games.empty()) { select_game(app.games.front().executable); return; }
     if (update.executable != app.selected) return;
     app.status = std::move(update.status);
+    if (!app.status.reachable) app.rates.clear();
+    else if (const auto now = GetTickCount64(); app.status.game_fps > 0 && now - app.last_rate >= 900) {
+        app.rates.emplace_back(static_cast<float>(app.status.game_fps), static_cast<float>(app.status.headset_fps));
+        if (app.rates.size() > 60) app.rates.pop_front();
+        app.last_rate = now;
+    }
     // Values read before the latest edit, or under a moving slider, are old.
     if (update.edits < app.last_edit || !app.dragging.empty()) return;
     if (!update.values.empty()) { app.values = std::move(update.values); app.loaded = true; }
@@ -676,6 +934,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
     case WM_KILLFOCUS: app.popup = {}; redraw(); return 0;
     case worker_message: if (app.worker) receive_update(); return 0;
     case install_message: installed_nr_result(static_cast<DWORD>(wparam)); return 0;
+    case launch_message: launch_result(std::unique_ptr<std::wstring>(reinterpret_cast<std::wstring*>(lparam))); return 0;
     case show_message: ShowWindow(window, IsIconic(window) ? SW_RESTORE : SW_SHOW); SetForegroundWindow(window); return 0;
     case WM_DESTROY: app.worker.reset(); PostQuitMessage(0); return 0; // Waits for the last edit to be saved.
     }
@@ -708,7 +967,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     RegisterClassExW(&type);
     const int dpi = static_cast<int>(GetDpiForSystem());
     app.window = CreateWindowExW(0, window_class, L"Cheeky Companion", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
-        MulDiv(1220, dpi, 96), MulDiv(780, dpi, 96), nullptr, nullptr, instance, nullptr);
+        MulDiv(1320, dpi, 96), MulDiv(860, dpi, 96), nullptr, nullptr, instance, nullptr);
     if (!app.window || !app.canvas.initialize(app.window)) {
         MessageBoxW(nullptr, L"Could not start Direct2D.", L"Cheeky Companion", MB_ICONERROR);
         return 1;

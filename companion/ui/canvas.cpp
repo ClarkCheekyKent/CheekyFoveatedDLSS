@@ -16,7 +16,7 @@ namespace {
 D2D1_COLOR_F convert(Color c) {
     return D2D1::ColorF(((c.rgb >> 16) & 255) / 255.F, ((c.rgb >> 8) & 255) / 255.F, (c.rgb & 255) / 255.F, c.alpha);
 }
-constexpr int font_resources[]{IDR_FONT_INTER_REGULAR, IDR_FONT_INTER_MEDIUM, IDR_FONT_INTER_SEMIBOLD, IDR_FONT_JOST_BOLD, IDR_FONT_JOST_HEAVY};
+constexpr int font_resources[]{IDR_FONT_INTER_REGULAR, IDR_FONT_INTER_MEDIUM, IDR_FONT_INTER_SEMIBOLD, IDR_FONT_JOST_BOLD, IDR_FONT_JOST_HEAVY, IDR_FONT_JOST_BLACK};
 bool find_family(IDWriteFontCollection* fonts, const wchar_t* name, UINT32& index) {
     BOOL exists{};
     return fonts && SUCCEEDED(fonts->FindFamilyName(name, &index, &exists)) && exists;
@@ -140,6 +140,18 @@ void Canvas::line(float x0, float y0, float x1, float y1, Color c, float width) 
 }
 void Canvas::circle(float cx, float cy, float radius, Color c) {
     target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius, radius), brush(c));
+}
+void Canvas::ring(float cx, float cy, float radius, Color c, float width) {
+    target_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius, radius), brush(c), width);
+}
+void Canvas::polygon(std::initializer_list<D2D1_POINT_2F> points, Color c) {
+    ComPtr<ID2D1PathGeometry> shape;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (points.size() < 3 || FAILED(factory_->CreatePathGeometry(&shape)) || FAILED(shape->Open(&sink))) return;
+    sink->BeginFigure(*points.begin(), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLines(points.begin() + 1, static_cast<UINT32>(points.size() - 1));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    if (SUCCEEDED(sink->Close())) target_->FillGeometry(shape.Get(), brush(c));
 }
 void Canvas::push_clip(const Rect& r) { target_->PushAxisAlignedClip(r.d2d(), D2D1_ANTIALIAS_MODE_ALIASED); }
 void Canvas::pop_clip() { target_->PopAxisAlignedClip(); }

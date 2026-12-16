@@ -92,5 +92,11 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
     require(other_cheeky(game / "Rally.exe").empty(), "No other Cheeky beside the game");
     write(game / "CheekyFoveatedDLSS.asi", "");
     require(other_cheeky(game / "Rally.exe") == game / "CheekyFoveatedDLSS.asi", "Another Cheeky beside the game is found");
+    require(readable_name(L"ZeroCaliber_2-Win64-Shipping") == L"Zero Caliber 2" && readable_name(L"FlightSimulator2024") == L"Flight Simulator 2024" &&
+        readable_name(L"LMUltimate") == L"LMUltimate", "Program names become readable");
+    require(short_code(L"Zero Caliber 2") == L"ZC2" && short_code(L"Flight Simulator 2024") == L"FS24" && short_code(L"LMUltimate") == L"LMU" &&
+        short_code(L"dirtrally2") == L"DIRT2" && short_code(L"X") == L"X" && short_code(L"2048") == L"2048" && short_code(L" _ ") == L"?", "Short names for the game list");
+    const auto paced = read_status(R"({"protocol":1,"ready":true,"frame":{"present_ms":20},"settings":{}})");
+    require(paced.game_fps == 50 && paced.headset_fps == 0, "The game's own frame rate without frame generation");
     std::puts("PASS: companion setting tables, status, DLSS 5 file copy, game launch");
 }

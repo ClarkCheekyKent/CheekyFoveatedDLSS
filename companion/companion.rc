@@ -9,6 +9,7 @@ IDR_FONT_INTER_MEDIUM RCDATA "fonts/inter/Inter-Medium.woff2"
 IDR_FONT_INTER_SEMIBOLD RCDATA "fonts/inter/Inter-SemiBold.woff2"
 IDR_FONT_JOST_BOLD RCDATA "fonts/jost/Jost-700-Bold.ttf"
 IDR_FONT_JOST_HEAVY RCDATA "fonts/jost/Jost-800-Heavy.ttf"
+IDR_FONT_JOST_BLACK RCDATA "fonts/jost/Jost-900-Black.ttf"
 
 VS_VERSION_INFO VERSIONINFO
 FILETYPE 1

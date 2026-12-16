@@ -9,6 +9,7 @@
 #include <Windows.h>
 #include <d2d1.h>
 #include <dwrite.h>
+#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <string>
@@ -48,6 +49,8 @@ public:
     void stroke(const Rect&, Color, float width, float radius = 0); // Inside the rectangle.
     void line(float x0, float y0, float x1, float y1, Color, float width);
     void circle(float cx, float cy, float radius, Color);
+    void ring(float cx, float cy, float radius, Color, float width);
+    void polygon(std::initializer_list<D2D1_POINT_2F>, Color);
     void push_clip(const Rect&);
     void pop_clip();
 

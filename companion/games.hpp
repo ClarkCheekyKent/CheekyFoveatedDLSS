@@ -43,6 +43,41 @@ inline void remember_path(const std::filesystem::path& path) {
     if (valid_executable_name(name) && known_path(name) != path)
         RegSetKeyValueW(HKEY_CURRENT_USER, paths_key, name.c_str(), REG_SZ, text.c_str(), static_cast<DWORD>((text.size() + 1) * sizeof(wchar_t)));
 }
+// "AssettoCorsaRally-Win64-Shipping" -> "Assetto Corsa Rally"
+inline std::wstring readable_name(std::wstring stem) {
+    if (const auto tail = lower(stem).find(L"-win64-shipping"); tail != stem.npos) stem.resize(tail);
+    std::wstring out;
+    for (std::size_t i = 0; i < stem.size(); ++i) {
+        const bool separator = stem[i] == L'_' || stem[i] == L' ';
+        const bool year = i && iswdigit(stem[i]) && !iswdigit(stem[i - 1]) && stem.size() - i >= 4 && iswdigit(stem[i + 3]);
+        if ((separator || year || (i && iswupper(stem[i]) && iswlower(stem[i - 1]))) && !out.empty() && out.back() != L' ') out += L' ';
+        if (!separator) out += stem[i];
+    }
+    return out;
+}
+// What the game list shows large: "Zero Caliber 2" -> "ZC2", "dirtrally2" -> "DIRT2", "LMUltimate" -> "LMU".
+inline std::wstring short_code(const std::wstring& name) {
+    std::vector<std::wstring> words(1);
+    for (const auto c : name) {
+        if (iswalnum(c)) words.back() += c;
+        else if (!words.back().empty() && c != L'\'' && c != L'\x2019') words.emplace_back();
+    }
+    if (words.back().empty()) words.pop_back();
+    if (words.empty()) return L"?";
+    std::wstring code;
+    if (words.size() == 1) {
+        const auto& word = words.front();
+        std::size_t capitals{}, digits = word.size();
+        while (capitals < word.size() && iswupper(word[capitals])) ++capitals;
+        while (digits && iswdigit(word[digits - 1])) --digits;
+        code = word.substr(0, std::min<std::size_t>(capitals > 1 ? capitals : 4, digits ? digits : 4));
+        if (digits) code += word.substr(digits).substr(0, 2);
+    } else for (const auto& word : words) // A year keeps its last two digits.
+        code += iswdigit(word.front()) ? word.substr(word.size() > 2 ? word.size() - 2 : 0) : word.substr(0, 1);
+    code.resize(std::min<std::size_t>(code.size(), 5));
+    for (auto& c : code) c = static_cast<wchar_t>(towupper(c));
+    return code;
+}
 inline std::wstring display_name(const std::wstring& executable) {
     const auto path = known_path(executable);
     if (!path.empty())
@@ -50,7 +85,7 @@ inline std::wstring display_name(const std::wstring& executable) {
             // Engines often leave a placeholder here.
             if (const auto name = version_text(path, field); name.size() > 2 && name.size() < 48 && lower(name) != L"unreal engine" &&
                 lower(name) != L"bootstrappackagedgame" && !lower(name).ends_with(L".exe")) return name;
-    return (path.empty() ? std::filesystem::path(executable) : path).stem().wstring();
+    return readable_name((path.empty() ? std::filesystem::path(executable) : path).stem().wstring());
 }
 // Enabled and running games, and any with saved settings. `kept` adds those
 // listed earlier in this session, so turning a game off does not remove it.

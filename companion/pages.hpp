@@ -96,7 +96,7 @@ constexpr Row choice(const char* key, const wchar_t* label, std::span<const Opti
 
 inline const std::vector<Row>& upscaling() {
     static const std::vector<Row> rows{
-        toggle("Enabled", L"Foveated DLSS", L"Full quality where you look, less work around it. Needs a game that uses DLSS."),
+        toggle("Enabled", L"Foveated DLSS", L"Needs a game that uses DLSS."),
         heading(L"Quality"),
         choice("CenterPreset", L"Center preset", choices::center_preset),
         slider("CenterSupersampling", L"Center supersampling", 1, 2, .05F, Unit::times, L"Sharper center, more GPU work."),
