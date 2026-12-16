@@ -184,10 +184,10 @@ std::shared_ptr<RuntimeQueueOrder> active_runtime_order() noexcept {
     std::lock_guard lock(runtime_order_mutex);
     return runtime_order;
 }
-// Every swapchain call of a D3D11 session that has had frame generation on the
-// D3D12 bridge takes the dispatch gate: the application's, the menu's and the
-// retired presenters'. The presenter holds the gate and, with DLSS 5, the
-// game's D3D11 lock while it calls the runtime. A runtime that takes its own
+// Every swapchain call of a D3D11 session that has had frame generation takes
+// the dispatch gate: the application's, the menu's and the retired presenters'.
+// The presenter holds the gate and the game's D3D11 lock (on the D3D12 bridge
+// only with DLSS 5) while it calls the runtime. A runtime that takes its own
 // lock first and then the game's D3D11 context (Pimax, xrDestroySwapchain)
 // deadlocks with it when another thread makes such a call outside the gate.
 // Lock order: gate, then state_mutex or the D3D11 lock, then the runtime.
@@ -4510,6 +4510,7 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
                 &cheeky::quad_capture::d3d11_dispatch_mutex)){
                 candidate->set_native_frame_pending(owner.native_waits_pending!=0||owner.native_frame_begun);
                 owner.fg=std::move(candidate);owner.fg_state=CheekyFgState::waiting_for_history;
+                gate_swapchain_calls.store(true,std::memory_order_release);
                 log_startup("Shader FG buffered presenter initialized with native D3D11 backend; no D3D12 bridge session=%p\n",owner.session);
             }else {owner.fg_requested=false;owner.fg_state=CheekyFgState::presenter_failed;
                 log_startup("Shader FG native D3D11 initialization failed: %s\n",candidate->diagnostic_text());}

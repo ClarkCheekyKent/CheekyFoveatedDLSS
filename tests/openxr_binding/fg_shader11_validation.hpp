@@ -294,6 +294,16 @@ inline void fg_backend11_dispatch_gate(){
         copy.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout;
     CheekyQuad_ReleaseD3D11V1(ticket); // Release before any assertion can throw.
     const bool completed=runtime.get()==XR_SUCCESS&&bool(copy.get());
+    // The native presenter's runtime calls hold the game's D3D11 context, from
+    // its own threads and from the game's.
+    const auto native_waits=[&](auto&& call){
+        std::future<void> game;bool waited{};ComPtr<ID3D11Multithread> lock=presenter->native11->protection;
+        call([&]{game=std::async(std::launch::async,[&]{lock->Enter();lock->Leave();});
+            waited=game.wait_for(std::chrono::milliseconds(50))==std::future_status::timeout;return XR_SUCCESS;});
+        game.get();return waited;
+    };
+    const bool native_held=native_waits([&](auto&& f){return presenter->native11->runtime_call(f);})&&
+        native_waits([&](auto&& f){return presenter->runtime_dispatch(f);});
     // The bridge route shares the same gate even without quad_input.
     auto backend=std::move(presenter->native11);
     presenter->interop11=std::make_shared<D3D11Bridge>();presenter->interop11->dispatch_mutex=&gate;
@@ -341,6 +351,7 @@ inline void fg_backend11_dispatch_gate(){
     auto* inactive_ticket=CheekyQuad_AcquireD3D11V1(context.Get());
     const bool inactive=inactive_ticket==nullptr;CheekyQuad_ReleaseD3D11V1(inactive_ticket);
     check(open&&held,"DLSS 5 with FG on the D3D11 bridge holds the game's context across runtime calls; otherwise it stays free");
+    check(native_held,"Frame generation alone holds the game's context across runtime calls");
     check(froze&&fixed,"Retired images are destroyed behind the dispatch gate, without deadlocking a presenter that holds the game's context");
     check(admitted&&excluded&&completed&&bridged&&inactive,
         "Stereo NGX excludes native GPU/runtime and bridge submissions; inactive sessions remain ungated");

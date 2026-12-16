@@ -153,9 +153,11 @@ struct Backend11 {
     template<class Submit> auto runtime_submit(Submit&& submit) {auto result=runtime_call(submit);flush();return result;}
     // Gated runtime call whose caller owns the trailing flush. Each flush of the
     // game's immediate context costs ~0.5 ms; a batch flushes once before it returns.
+    // It holds the game's context, so never block in one: the game could not render.
     template<class Submit> auto runtime_call(Submit&& submit) {
         const auto wait_start=TimingClock::now();
         std::unique_lock<std::recursive_mutex> serialized;if(dispatch)serialized=std::unique_lock(*dispatch);
+        Guard guard(protection.Get());
         sample_cpu(runtime_gate,elapsed_ms(wait_start));const auto start=TimingClock::now();
         auto result=submit();sample_cpu(runtime_cpu,elapsed_ms(start));return result;
     }

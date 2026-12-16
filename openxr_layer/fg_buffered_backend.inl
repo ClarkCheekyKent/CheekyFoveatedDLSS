@@ -60,6 +60,9 @@ inline void BufferedPresenter::reset() noexcept {
 inline std::recursive_mutex* BufferedPresenter::dispatch_mutex11() const noexcept {
     return native11?native11->dispatch:Presenter::dispatch_mutex11();
 }
+inline ID3D11Multithread* BufferedPresenter::held_context11() const noexcept {
+    return native11?native11->protection.Get():Presenter::held_context11();
+}
 
 inline BufferedPresenter::ProducerElapsed::~ProducerElapsed() {std::lock_guard capture_lock(owner.capture_mutex);std::lock_guard lock(owner.mx);
             owner.producer_cpu.add(elapsed_ms(begin)+owner.capture_cpu_accumulator);owner.capture_cpu_accumulator=0;

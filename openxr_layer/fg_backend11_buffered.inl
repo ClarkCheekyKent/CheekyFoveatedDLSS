@@ -134,10 +134,11 @@ inline bool BufferedPresenter::upload_batch11(const std::vector<std::pair<Chain*
         if(XR_FAILED(native11->runtime_call([&]{return xr.acquire(chain->handle,&acquire,&index);}))) {prepared=false;break;}
         acquired.push_back({chain,source,index});
         // The image is normally free already. If a runtime needs work it queued
-        // on the context to free it, a short wait times out: flush, then block.
+        // on the context to free it, a short wait times out: flush, then wait in
+        // slices that leave the gate and the context open to the game.
         XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};wait.timeout=1000000;
         const auto wait_begin=TimingClock::now();auto result=native11->runtime_call([&]{return xr.wait_image(chain->handle,&wait);});
-        if(result==XR_TIMEOUT_EXPIRED){native11->flush();wait.timeout=XR_INFINITE_DURATION;
+        while(result==XR_TIMEOUT_EXPIRED){native11->flush();Sleep(1);
             result=native11->runtime_call([&]{return xr.wait_image(chain->handle,&wait);});}
         {std::lock_guard lock(mx);present_image_wait.add(elapsed_ms(wait_begin));}
         if(XR_FAILED(result)||result==XR_TIMEOUT_EXPIRED||index>=chain->images11.size()){prepared=false;break;}
