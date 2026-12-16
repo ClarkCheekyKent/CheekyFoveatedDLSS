@@ -6,7 +6,8 @@
 #include "inspect.hpp"
 #include "worker.hpp"
 #include "launch.hpp"
-#include "../shared/version.h"
+#include "support.hpp"
+#include "../uevr/support_bundle.hpp"
 #include <cmath>
 #include <commdlg.h>
 #include <deque>
@@ -30,9 +31,9 @@ namespace t = cheeky::companion::ui::tokens;
 
 constexpr wchar_t window_class[] = L"CheekyCompanion";
 constexpr UINT worker_message = WM_APP + 1, install_message = WM_APP + 2, show_message = WM_APP + 3, launch_message = WM_APP + 4,
-    finding_message = WM_APP + 5;
+    finding_message = WM_APP + 5, check_message = WM_APP + 6, report_message = WM_APP + 7;
 
-enum class Page { overview, upscaling, frame_gen, dlss5, headset };
+enum class Page { overview, upscaling, frame_gen, dlss5, headset, diagnostics };
 struct PageInfo {
     Page page;
     const wchar_t* name;
@@ -45,7 +46,8 @@ const PageInfo pages[]{{Page::overview, L"Overview", L"", t::accent, t::maroon, 
     {Page::upscaling, L"Upscaling", L"Full quality where you look, less work around it", t::upscaling, t::upscaling_block, rows::upscaling, "Enabled"},
     {Page::frame_gen, L"Frame Gen", L"Extra frames between the game's own", t::frame_gen, t::frame_gen_block, rows::frame_gen, "FgEnabled"},
     {Page::dlss5, L"DLSS 5", L"Neural rendering for the headset image", t::dlss5, t::dlss5_block, rows::dlss5, "NrEnabled"},
-    {Page::headset, L"Headset", L"Focus area, eye tracking and the performance overlay", t::headset, t::headset_block, rows::headset, nullptr}};
+    {Page::headset, L"Headset", L"Where the focus area sits, and eye tracking", t::headset, t::headset_block, rows::headset, nullptr},
+    {Page::diagnostics, L"Diagnostics", L"How the game runs, and what to do when it doesn't", t::diagnostics, t::diagnostics_block, rows::diagnostics, nullptr}};
 // What is left of Upscaling in a game without DLSS.
 const PageInfo focus_page{Page::upscaling, L"Focus area", L"Where Cheeky works at full quality", t::upscaling, t::upscaling_block, rows::upscaling, nullptr};
 
@@ -75,6 +77,10 @@ struct Details {
     bool no_dlss() const { return dlss.state == GameDlss::none && !seen_running; }
 };
 
+// What was wrong with a game's setup, and what it was then.
+struct Checked { SetupCheck setup; std::vector<Problem> problems; };
+struct Report { bool issue{}; SupportZip zip; std::string error; };
+
 struct App {
     HWND window{};
     Canvas canvas;
@@ -96,6 +102,10 @@ struct App {
     std::set<std::string> folds;               // The open ones.
     std::string pressed;                       // The button pressed last, which says so for a moment.
     std::uint64_t pressed_at{};
+    std::unique_ptr<Checked> checked; // Null: not known yet.
+    std::uint64_t checked_at{};
+    bool checking{}, reporting{};
+    std::wstring report_error;
     Page page{Page::overview};
     std::uint32_t tint{t::accent}; // Controls take the color of the page they are on.
     float scroll{}, scroll_max{}, rail_scroll{}, rail_scroll_max{};
@@ -138,7 +148,13 @@ const Game* current_game() {
 }
 void redraw() { InvalidateRect(app.window, nullptr, FALSE); }
 void fail(const char* message) { app.message = message; app.failed = true; redraw(); }
-void go(Page page, const wchar_t* heading = L"") { app.page = page; app.scroll = 0; app.popup = {}; app.jump = heading; redraw(); }
+void check_setup();
+void go(Page page, const wchar_t* heading = L"") {
+    app.page = page; app.scroll = 0; app.popup = {}; app.jump = heading;
+    app.worker->watch(page == Page::diagnostics); // The numbers cost the game a little, so only while they show.
+    check_setup();
+    redraw();
+}
 void update_shown() {
     const auto found = app.details.find(app.selected);
     app.game_dlss = found == app.details.end() || !found->second.no_dlss() || found->second.show_all;
@@ -203,6 +219,7 @@ void select_game(const std::wstring& executable) {
     app.selected = executable;
     app.loaded = app.failed = false;
     app.values.clear(); app.rates.clear(); app.status = {}; app.popup = {}; app.scroll = 0;
+    app.checked.reset(); app.report_error.clear();
     app.worker->select(executable);
     search_dlss(false); // Quick unless the game's files changed since the last time.
     redraw();
@@ -248,15 +265,9 @@ std::filesystem::path choose_file(const wchar_t* title, const wchar_t* filter, c
     dialog.lpstrTitle = title; dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_EXPLORER;
     return GetOpenFileNameW(&dialog) ? std::filesystem::path(path.data()) : std::filesystem::path{};
 }
-void add_game() {
-    const auto path = choose_file(L"Choose the game's program", L"Programs (*.exe)\0*.exe\0");
-    if (path.empty()) return;
+// Adds a program to the list, or finds it there, and turns it on.
+void include_game(const std::filesystem::path& path) {
     const auto name = lower(path.filename().wstring());
-    if (const auto other = other_cheeky(path); !other.empty()) {
-        MessageBoxW(app.window, (L"This game already loads Cheeky another way:\n" + other.wstring() +
-            L"\n\nRemove that installation first, or keep using its F8 menu instead of this app.").c_str(), L"Cheeky Companion", MB_ICONINFORMATION);
-        return;
-    }
     if (!set_opted_in(name, true)) { fail("Could not add this program"); return; }
     remember_path(path);
     const auto listed = std::find_if(app.games.begin(), app.games.end(), [&](const Game& game) { return game.executable == name; });
@@ -265,6 +276,12 @@ void add_game() {
     select_game(name);
     inspect_games();
     app.worker->refresh();
+}
+void add_game() {
+    const auto path = choose_file(L"Choose the game's program", L"Programs (*.exe)\0*.exe\0");
+    if (path.empty()) return;
+    include_game(path);
+    if (!other_cheeky(path).empty()) go(Page::diagnostics); // It offers to move that installation away.
 }
 // Windows or Steam can take a moment to answer, so this never waits for them.
 bool starting(const std::wstring& executable) { return app.launching == executable && GetTickCount64() - app.launched < 45000; }
@@ -400,6 +417,11 @@ void mark(Page page, float cx, float cy, float size, std::uint32_t color, std::u
     case Page::headset:
         canvas.fill({cx - r * 1.2F, cy - r * .75F, size * 1.2F, size * .75F}, color, r * .4F);
         canvas.polygon({at(-.3F, .8F), at(0, .25F), at(.3F, .8F)}, behind);
+        break;
+    case Page::diagnostics: // Three bars, as in a chart.
+        canvas.fill({cx - r * 1.1F, cy + r * .1F, r * .56F, r * .9F}, color);
+        canvas.fill({cx - r * .28F, cy - r * .9F, r * .56F, r * 1.9F}, color);
+        canvas.fill({cx + r * .54F, cy - r * .35F, r * .56F, r * 1.35F}, color);
         break;
     }
 }
@@ -657,7 +679,6 @@ float draw_reset(const PageInfo& page, float x, float y, float width) {
     if (sure) app.canvas.text(std::wstring(L"Puts everything on ") + page.name + L" back to its default.", t::detail, {x, y + 8, width - w - 16, 20}, t::warning);
     button("reset", {x + width - w, y, w, t::control_height}, label, sure, [which = page.page, sure] {
         if (!sure) { note_press("reset"); return; }
-        if (which == Page::headset) send("defaults_overlay");
         send(which == Page::upscaling ? "defaults_sr" : which == Page::frame_gen ? "defaults_fg" : which == Page::dlss5 ? "defaults_nr" : "defaults_gaze");
         note_press("reset-done");
     }, true);
@@ -768,7 +789,7 @@ float draw_game(const Game& game, float x, float y, float width) {
     const bool measured = !app.rates.empty();
     const std::wstring empty = L"Play with Cheeky on and the frame rate shows up here.";
     const float rates_h = measured ? 104 + chart_h : 62 + canvas.measure_height(empty, t::detail, room);
-    const Rect card{x, y, width, hero + switch_h + dlss_h + rates_h + 62};
+    const Rect card{x, y, width, hero + switch_h + dlss_h + rates_h + 20};
     panel(card);
     // The game's icon on a green band, its name on a maroon one below.
     const Rect sky{x, y, width, 66}, all{x, y, width, hero};
@@ -805,8 +826,6 @@ float draw_game(const Game& game, float x, float y, float width) {
         if (app.rates.back().second > 0) stat(x + pad + room / 2, L"headset", app.rates.back().second, t::frame_gen);
         draw_rates({x + pad, at + 84, room, chart_h - 8});
     } else canvas.text(empty, t::detail, {x + pad, at + 40, room, 60}, t::muted, Align::leading, true);
-    button("folder", {x + pad, card.bottom() - pad - t::control_height, room, t::control_height}, L"Open settings folder", false,
-        [game] { open_folder(config_directory(game.executable)); }, true);
     return card.bottom();
 }
 
@@ -817,7 +836,8 @@ float draw_focus_card(float x, float y, float width) {
     panel(card, hot ? t::raised : t::surface);
     draw_eye({x + 18, y + 18, 136, 130}, f, !app.game_dlss || is_on(app.shown, "Enabled") ? t::upscaling : t::muted);
     const float at = x + 172, room = width - 190;
-    app.canvas.text(L"Focus area", t::section, {at, y + 20, room, 18}, t::text);
+    const auto* title = app.canvas.measure(L"Focus area", t::section) <= room ? L"Focus area" : L"Focus";
+    app.canvas.text(title, t::section, {at, y + 20, room, 18}, t::text);
     app.canvas.text(percent(f.w * f.h), t::number, {at, y + 46, room, 36}, t::accent);
     app.canvas.text(f.follows ? L"of the image, following your eyes" : L"of the image, in a fixed place", t::detail, {at, y + 86, room, 52}, t::muted, Align::leading, true);
     add_hit({card, "focus-card", [] { go(Page::upscaling, L"Focus area"); }, {}, {}, true}, t::radius);
@@ -855,7 +875,7 @@ std::vector<Tile> tiles(Page page) {
         {L"Focus follows", value_of(v, "CenterMode") != 0 ? chosen("CenterMode", choices::center_mode) + L"\nSmoothing " + format(L"%.0f ms", value_of(v, "GazeSmoothingMs"))
             : std::wstring(L"Nothing, it stays in place"), L""},
         {L"Eye alignment", is_on(v, "AutoStereoAlignment") ? L"Automatic" : L"Set by hand", L""},
-        {L"Performance overlay", chosen("PerformanceOverlay", choices::overlay), L"Performance overlay"}};
+        {L"Performance overlay", chosen("PerformanceOverlay", choices::overlay), L"", false, [] { go(Page::diagnostics, L"Performance overlay"); }}};
     }
 }
 float draw_section(Page page, float x, float y, float width) {
@@ -899,38 +919,125 @@ float draw_section(Page page, float x, float y, float width) {
     }
     return y + (tile_h + gap) * ((all.size() + columns - 1) / columns) + 10;
 }
-void copy_text(const std::string& text) {
-    const auto copy = wide(text);
-    const auto memory = GlobalAlloc(GMEM_MOVEABLE, (copy.size() + 1) * sizeof(wchar_t));
-    if (!memory) return;
-    bool copied{};
-    if (auto* target = GlobalLock(memory); target && OpenClipboard(app.window)) {
-        memcpy(target, copy.c_str(), (copy.size() + 1) * sizeof(wchar_t));
-        GlobalUnlock(memory);
-        EmptyClipboard();
-        copied = SetClipboardData(CF_UNICODETEXT, memory) != nullptr;
-        CloseClipboard();
-    }
-    if (copied) note_press("copy-status"); else GlobalFree(memory);
+// ---- Diagnostics ----
+SetupCheck setup_of(const Game& game) { return {game.executable, game.path, app.nr_path, game.enabled, game.pid != 0, is_on(app.values, "NrEnabled")}; }
+// Looks again when something about the game changes, and every few seconds while the page is open.
+void check_setup() {
+    const auto* game = current_game();
+    if (app.page != Page::diagnostics || !game || !app.loaded || app.checking) return;
+    auto wanted = setup_of(*game);
+    if (app.checked && app.checked->setup == wanted && GetTickCount64() - app.checked_at < 5000) return;
+    app.checking = true;
+    std::thread([wanted = std::move(wanted), window = app.window] {
+        auto result = std::make_unique<Checked>(Checked{wanted, {}});
+        try { result->problems = find_problems(wanted, openxr_layers()); } catch (...) {}
+        if (PostMessageW(window, check_message, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
+    }).detach();
 }
-float draw_support(float x, float y, float width) {
-    auto& canvas = app.canvas;
+void receive_check(std::unique_ptr<Checked> checked) {
+    app.checking = false; app.checked_at = GetTickCount64();
+    if (checked->setup.executable == app.selected) app.checked = std::move(checked);
+    redraw();
+    check_setup(); // The choice may have changed meanwhile.
+}
+void create_report(bool issue) {
+    const auto* game = current_game();
+    if (!game || app.reporting) return;
+    app.reporting = true; app.report_error.clear();
+    redraw();
+    std::thread([setup = setup_of(*game), issue, window = app.window] {
+        auto report = std::make_unique<Report>();
+        report->issue = issue;
+        try { report->zip = support_zip(setup); }
+        catch (const std::exception& error) { report->error = error.what(); }
+        catch (...) { report->error = "Unknown error"; }
+        if (PostMessageW(window, report_message, 0, reinterpret_cast<LPARAM>(report.get()))) report.release();
+    }).detach();
+}
+void show_in_folder(const std::filesystem::path& file) {
+    std::error_code ignored;
+    if (!std::filesystem::exists(file, ignored)) { open_folder(file.parent_path()); return; }
+    ShellExecuteW(app.window, L"open", L"explorer.exe", (L"/select,\"" + file.wstring() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+}
+void receive_report(std::unique_ptr<Report> report) {
+    app.reporting = false;
+    redraw();
+    if (!report->error.empty()) { app.report_error = wide(report->error); return; }
+    show_in_folder(report->zip.file);
+    if (report->issue) ShellExecuteW(app.window, L"open", cheeky::foveated_dlss::support_issue_url(report->zip.file, report->zip.summary, CheekyRuntimeHost::openxr_layer).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+void repair(const Problem& problem) {
+    const auto* game = current_game();
+    if (!game) return;
+    switch (problem.fix) {
+    case Fix::turn_on: if (!game->enabled) toggle_game(*game); break;
+    case Fix::locate_nr: locate_nr(); break;
+    case Fix::use_program: include_game(problem.files.front()); return;
+    case Fix::move_files: {
+        if (game->pid) { MessageBoxW(app.window, L"Close the game first.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
+        std::wstring list;
+        for (const auto& file : problem.files) list += L"\n" + file.wstring();
+        if (MessageBoxW(app.window, (L"Move these to a backup folder beside the game?\n" + list +
+                L"\n\nNothing is deleted. To undo it, move them back from the folder \"Cheeky backup\".").c_str(), L"Cheeky Companion", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
+        std::filesystem::path backup;
+        if (const auto failed = move_to_backup(problem.files, backup); !failed.empty()) MessageBoxW(app.window, failed.c_str(), L"Cheeky Companion", MB_ICONWARNING);
+        break;
+    }
+    default: break;
+    }
+    app.checked_at = 0;
+    check_setup();
+}
+
+float draw_title(const wchar_t* title, float x, float y, float width) {
     sparkle(x + 8, y + 12, 8, t::cream);
-    const float label = canvas.text(L"Get help", t::section, {x + 24, y + 2, width, 20}, t::text);
+    const float label = app.canvas.text(title, t::section, {x + 23, y + 2, width, 20}, t::text);
     rule(x + 36 + label, y + 12, width - 36 - label, t::cream);
-    y += 34;
-    const bool live = app.status.reachable, busy = app.status.report_busy;
-    const auto zip = std::filesystem::path(wide(app.status.report_zip));
-    const std::wstring text = !live ? L"These need the game running with Cheeky on." : busy ? L"Collecting logs and pictures of both eyes. This takes a few seconds."
-        : !zip.empty() ? L"Ready: " + zip.filename().wstring() + L". Look through it before you share it."
-        : L"The support ZIP holds Cheeky's logs, your settings and pictures of both eyes. Look through it before you share it.";
-    struct Entry { const char* id; std::wstring label; bool enabled; std::function<void()> click; };
-    const Entry entries[]{
-        {"report", busy ? L"Creating..." : L"Create support ZIP", live && !busy, [] { send("report"); }},
-        {"show-report", L"Show support ZIP", live && !busy && !zip.empty(), [zip] { ShellExecuteW(app.window, L"open", L"explorer.exe", (L"/select,\"" + zip.wstring() + L"\"").c_str(), nullptr, SW_SHOWNORMAL); }},
-        {"copy-status", just_pressed("copy-status") ? L"Copied" : L"Copy diagnostics", live, [] { copy_text(app.status.text); }},
-        {"report-issue", L"Report an issue...", live && !busy, [] { send("report_issue"); }}};
+    return y + 34;
+}
+float draw_problems(float x, float y, float width) {
+    auto& canvas = app.canvas;
+    y = draw_title(L"Problems found", x, y, width);
+    const float room = width - 40;
+    if (!app.checked) {
+        panel({x, y, width, 48});
+        canvas.text(L"Checking...", t::detail, {x + 20, y, room, 48}, t::muted);
+        return y + 66;
+    }
+    const auto& all = app.checked->problems;
+    if (std::none_of(all.begin(), all.end(), [](const Problem& problem) { return !problem.harmless; })) {
+        panel({x, y, width, 48}, t::live_surface);
+        canvas.text(L"No problems found", t::strong, {x + 20, y, room, 48}, t::live);
+        y += 58;
+    }
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const auto& problem = all[i];
+        const wchar_t* label = problem.fix == Fix::turn_on ? L"Turn on" : problem.fix == Fix::use_program ? L"Use that program" : problem.fix == Fix::move_files ? L"Move to backup..."
+            : problem.fix == Fix::locate_nr ? L"Locate nvngx_dlssnr.dll..." : nullptr;
+        const float title_h = canvas.measure_height(problem.title, t::strong, room), text_h = canvas.measure_height(problem.text, t::detail, room),
+            height = 12 + title_h + 4 + text_h + (label ? t::control_height + 12 : 0) + 16;
+        panel({x, y, width, height}, problem.harmless ? t::surface : t::warning_surface);
+        canvas.text(problem.title, t::strong, {x + 20, y + 12, room, title_h + 2}, problem.harmless ? t::text : t::warning, Align::leading, true);
+        canvas.text(problem.text, t::detail, {x + 20, y + 16 + title_h, room, text_h + 4}, problem.harmless ? t::muted : t::text, Align::leading, true);
+        if (label) button("repair-" + std::to_string(i), {x + 20, y + height - 14 - t::control_height, button_width(label), t::control_height}, label, !problem.harmless,
+            [problem] { repair(problem); }, true);
+        y += height + 10;
+    }
+    return y + 8;
+}
+struct Entry { const char* id; std::wstring label; bool primary, enabled; std::function<void()> click; };
+float draw_help(const Game& game, float x, float y, float width) {
+    auto& canvas = app.canvas;
+    y = draw_title(L"Get help", x, y, width);
+    const bool failed = !app.report_error.empty();
+    const std::wstring text = app.reporting ? (app.status.reachable ? L"Collecting logs, settings and pictures of both eyes. This takes a few seconds." : L"Collecting logs, settings and crash reports...")
+        : failed ? L"Could not create the ZIP: " + app.report_error
+        : L"The ZIP holds Cheeky's logs, this game's settings and recent crashes" + std::wstring(app.status.reachable ? L", and pictures of both eyes" : L"") + L". Look through it before you share it.";
     const float room = width - 40, text_h = canvas.measure_height(text, t::detail, room);
+    const Entry entries[]{{"report", app.reporting ? L"Creating..." : L"Create support ZIP", true, !app.reporting, [] { create_report(false); }},
+        {"report-issue", L"Report an issue...", false, !app.reporting, [] { create_report(true); }},
+        {"folder", L"Open settings folder", false, true, [file = settings_file(game.executable)] { show_in_folder(file); }},
+        {"logs", L"Open logs folder", false, true, [file = config_directory(game.executable) / L"CheekyFoveatedDLSS-OpenXR.log"] { show_in_folder(file); }}};
     std::vector<Rect> places;
     float bx = x + 20, by = y + 28 + text_h;
     for (const auto& entry : entries) {
@@ -940,9 +1047,161 @@ float draw_support(float x, float y, float width) {
         bx += w + 10;
     }
     panel({x, y, width, by + t::control_height + 18 - y});
-    canvas.text(text, t::detail, {x + 20, y + 14, room, text_h + 4}, t::muted, Align::leading, true);
-    for (std::size_t i = 0; i < places.size(); ++i) button(entries[i].id, places[i], entries[i].label, false, entries[i].click, true, entries[i].enabled);
+    canvas.text(text, t::detail, {x + 20, y + 14, room, text_h + 4}, failed ? t::danger : t::muted, Align::leading, true);
+    for (std::size_t i = 0; i < places.size(); ++i) button(entries[i].id, places[i], entries[i].label, entries[i].primary, entries[i].click, true, entries[i].enabled);
     return by + t::control_height + 36;
+}
+float draw_restore(float x, float y, float width) {
+    const bool sure = just_pressed("restore", 5000);
+    const std::wstring label = sure ? L"Press again to restore" : just_pressed("restore-done") ? L"Done" : L"Restore all defaults";
+    const std::wstring text = sure ? L"Every Cheeky setting of this game goes back to its default." : L"Every page of this game, not only one.";
+    y = draw_title(L"Start over", x, y, width);
+    const float w = button_width(label), room = width - w - 56, text_h = app.canvas.measure_height(text, t::detail, room), height = std::max(62.F, text_h + 28);
+    panel({x, y, width, height});
+    app.canvas.text(text, t::detail, {x + 20, y + (height - text_h) / 2, room, text_h + 4}, sure ? t::warning : t::muted, Align::leading, true);
+    button("restore", {x + width - w - 18, y + (height - t::control_height) / 2, w, t::control_height}, label, sure, [sure] {
+        if (!sure) { note_press("restore"); return; }
+        for (const auto* group : {"defaults_sr", "defaults_fg", "defaults_nr", "defaults_gaze", "defaults_overlay"}) send(group);
+        note_press("restore-done");
+    }, true);
+    return y + height + 18;
+}
+
+// The numbers of the headset overlay's Full card.
+float draw_dashboard(const Game& game, float x, float y, float width) {
+    namespace card = cheeky::performance_card;
+    using card::RunState;
+    auto& canvas = app.canvas;
+    y = draw_title(L"Live performance", x, y, width);
+    if (!app.status.performance) {
+        const std::wstring text = app.status.reachable ? L"Waiting for the game's first numbers. They come once it draws in the headset."
+            : game.pid ? L"The game is running, but Cheeky in it is not answering yet." : L"Start the game to see its frame rate, GPU load and memory here.";
+        const float text_h = canvas.measure_height(text, t::detail, width - 40);
+        panel({x, y, width, text_h + 30});
+        canvas.text(text, t::detail, {x + 20, y + 14, width - 40, text_h + 4}, t::muted, Align::leading, true);
+        return y + text_h + 48;
+    }
+    const auto& n = *app.status.performance;
+    const auto& load = n.load;
+    const float pad = 20, room = width - 2 * pad, left = x + pad;
+    const auto ms = [](double value) { return value > 0 ? format(L"%.1f ms", value) : std::wstring{}; };
+    const auto gb = [](std::uint64_t bytes) { return bytes / 1073741824.0; };
+    const auto heat = [](double percent) { return percent >= 95 ? t::danger : percent >= 85 ? t::accent : t::text; };
+    const bool behind = n.budget_ms > 0 && n.frame_ms > n.budget_ms * 1.08, memory = load.vram_total_used && load.vram_capacity;
+    const double used = memory ? 100.0 * load.vram_total_used / load.vram_capacity : 0;
+    struct Stat { const wchar_t* label; std::wstring value; const wchar_t* unit; std::uint32_t color; std::wstring first, second; };
+    const Stat stats[]{{L"Game", n.game_fps > 0 ? format(L"%.0f", n.game_fps) : L"--", L"fps", behind ? t::danger : t::accent, ms(n.frame_ms), {}},
+        {L"Target", n.budget_ms > 0 ? format(L"%.0f", 1000 / n.budget_ms) : L"--", L"fps", t::text, ms(n.budget_ms), {}},
+        {L"GPU", load.gpu_valid ? format(L"%.0f", load.gpu_busy) : L"--", L"%", heat(load.gpu_valid ? load.gpu_busy : 0), ms(card::gpu_time(n)), {}},
+        {L"VRAM", memory ? format(L"%.0f", used) : L"--", L"%", heat(used), memory ? format(L"%.1f", gb(load.vram_total_used)) + format(L" of %.1f GB", gb(load.vram_capacity)) : L"",
+            load.vram_used ? format(L"Game %.1f GB", gb(load.vram_used)) : L""},
+        {L"CPU", load.cpu_valid ? format(L"%.0f", load.cpu_total) : L"--", L"%", t::text, ms(n.cpu_ms), load.cpu_valid ? format(L"Top core %.0f%%", load.cpu_busiest_core) : L""}};
+    const float chart_y = y + 170, chart_h = 100, engines_y = chart_y + chart_h + 58;
+    float passes_h = 28;
+    for (const auto& pass : n.passes) passes_h = std::max(passes_h, pass.split ? 94.F : pass.focus_only ? 72.F : 28.F);
+    const float passes_y = engines_y + 118, height = passes_y + 26 + passes_h + 12 - y;
+    panel({x, y, width, height});
+    const float each = room / std::size(stats);
+    for (std::size_t i = 0; i < std::size(stats); ++i) {
+        const auto& stat = stats[i];
+        const float at = left + each * i + (i ? 12 : 0);
+        if (i) canvas.fill({left + each * i, y + 18, 1, 102}, {t::cream, .26F});
+        canvas.text(stat.label, t::section, {at, y + 16, each, 18}, t::muted);
+        const float w = canvas.text(stat.value, t::number, {at, y + 38, each, 36}, stat.color);
+        canvas.text(stat.unit, t::detail, {at + w + 5, y + 50, 40, 20}, t::muted);
+        canvas.text(stat.first, t::detail, {at, y + 80, each, 20}, t::text);
+        canvas.text(stat.second, t::detail, {at, y + 100, each, 20}, t::muted);
+    }
+    // What is really running, over the chart.
+    canvas.text(L"Frame times", t::section, {left, chart_y - 26, room, 18}, t::text);
+    float right = room;
+    const auto state = [&](const std::wstring& text, bool running) {
+        const float w = canvas.measure(text, t::badge);
+        const auto color = running ? t::live : t::danger;
+        canvas.text(text, t::badge, {left + right - w, chart_y - 26, w + 4, 18}, color);
+        canvas.circle(left + right - w - 10, chart_y - 17, 3.5F, color);
+        right -= w + 32;
+    };
+    if (n.dlss5 != Dlss5RunState::off) state(n.dlss5 == Dlss5RunState::running ? L"DLSS 5 running" : L"DLSS 5 on, not running", n.dlss5 == Dlss5RunState::running);
+    if (n.frame_gen != RunState::off)
+        state(n.frame_gen != RunState::running ? std::wstring(L"Frame Gen on, not running") : n.headset_fps > 0 ? format(L"Frame Gen running, %.0f fps", n.headset_fps) : L"Frame Gen running",
+            n.frame_gen == RunState::running);
+    const Rect chart{left, chart_y, room, chart_h};
+    canvas.fill(chart, t::rail, 3);
+    double highest = n.budget_ms > 0 ? n.budget_ms * 2.2 : 0;
+    if (highest <= 0) for (const auto frame : n.frames) highest = std::max<double>(highest, frame * 1.3);
+    const float step = room / card::shown_frames;
+    const std::size_t count = std::min(n.frames.size(), card::shown_frames);
+    for (std::size_t i = 0; highest > 0 && i < count; ++i) {
+        const auto frame = n.frames[n.frames.size() - count + i];
+        const float bar = std::min(1.F, static_cast<float>(frame / highest)) * chart_h;
+        canvas.fill({left + step * (card::shown_frames - count + i), chart.bottom() - bar, std::max(1.F, step - 1), bar},
+            n.budget_ms <= 0 ? t::accent : frame > n.budget_ms * card::late ? t::danger : frame > n.budget_ms * 1.08 ? t::accent : t::live);
+    }
+    if (n.budget_ms > 0)
+        for (float at = left, line = chart.bottom() - static_cast<float>(n.budget_ms / highest) * chart_h; at < left + room; at += 14)
+            canvas.fill({at, line - .5F, std::min(8.F, left + room - at), 1.5F}, t::text);
+    canvas.fill({left, chart.bottom(), room, 2}, t::line);
+    const auto pair = [&](float at, const wchar_t* label, const std::wstring& value, std::uint32_t color) {
+        const float w = canvas.text(label, t::detail, {at, chart.bottom() + 12, room / 3, 20}, t::muted);
+        canvas.text(value, t::value, {at + w + 8, chart.bottom() + 12, room / 3, 20}, color);
+    };
+    pair(left, L"1% low", n.low_fps > 0 ? format(L"%.0f fps", n.low_fps) : L"--", t::text);
+    pair(left + room / 3, L"Late frames", n.missed >= 0 ? format(L"%.1f%%", n.missed) : L"--", n.missed >= 5 ? t::danger : t::text);
+    pair(left + room * 2 / 3, L"Time per frame", n.budget_ms > 0 ? format(L"%.1f ms", n.budget_ms) : L"--", t::text);
+
+    canvas.line(left, engines_y - 12, left + room, engines_y - 12, t::line, 1);
+    canvas.text(L"GPU engines", t::section, {left, engines_y, room, 18}, t::text);
+    struct Engine { const wchar_t* name; double percent; };
+    const Engine engines[]{{L"3D", load.gpu_3d}, {L"Graphics", load.gpu_graphics}, {L"Compute", load.gpu_compute}, {L"Optical flow", load.gpu_flow}, {L"Video encode", load.gpu_encode}, {L"Copy", load.gpu_copy}};
+    const float third = (room - 48) / 3;
+    for (std::size_t i = 0; i < std::size(engines); ++i) {
+        const float at = left + (third + 24) * (i % 3), top = engines_y + 24 + 38 * static_cast<float>(i / 3);
+        canvas.text(engines[i].name, t::detail, {at, top, third, 20}, t::muted);
+        canvas.text(load.gpu_valid ? format(L"%.0f%%", engines[i].percent) : L"--", t::value, {at, top, third, 20}, t::text, Align::trailing);
+        canvas.fill({at, top + 23, third, 5}, t::rail, 2);
+        if (load.gpu_valid && engines[i].percent > 0)
+            canvas.fill({at, top + 23, third * static_cast<float>(std::min(engines[i].percent, 100.) / 100), 5}, engines[i].percent >= 95 ? t::accent : t::live, 2);
+    }
+
+    canvas.line(left, passes_y - 12, left + room, passes_y - 12, t::line, 1);
+    canvas.text(L"GPU time per game frame", t::section, {left, passes_y, room, 18}, t::text);
+    canvas.text(L"both eyes, in ms", t::detail, {left, passes_y, room, 18}, t::muted, Align::trailing);
+    const std::size_t columns = std::clamp<std::size_t>(n.passes.size(), 1, 4);
+    const float column = (room - 20.F * (columns - 1)) / columns;
+    for (std::size_t i = 0; i < n.passes.size() && i < columns; ++i) {
+        const auto& pass = n.passes[i];
+        const float at = left + (column + 20) * i;
+        float top = passes_y + 26;
+        const auto row = [&](const std::wstring& name, const std::wstring& value, std::uint32_t color, bool part) {
+            canvas.text(name, part ? t::detail : t::strong, {at + (part ? 10 : 0), top, column, 20}, part ? t::muted : t::text);
+            canvas.text(value, t::value, {at, top, column, 20}, color, Align::trailing);
+            top += part ? 22.F : 26.F;
+        };
+        row(pass.name == L"GAME RENDER" ? L"Game" : pass.name == L"FRAME GEN" ? L"Frame Gen" : pass.name, pass.total > 0 ? format(L"%.1f", pass.total) : L"--", t::accent, false);
+        if (pass.total <= 0) continue;
+        if (pass.focus_only) { row(L"Focus", format(L"%.1f", pass.focus), t::text, true); row(L"Periphery", L"off", t::muted, true); }
+        if (!pass.split) continue;
+        row(L"Focus", format(L"%.1f", pass.focus), t::text, true);
+        row(L"Periphery", format(L"%.1f", pass.periphery), t::text, true);
+        if (const auto rest = pass.total - pass.focus - pass.periphery; rest >= .05) row(L"Flow, setup", format(L"%.1f", rest), t::text, true);
+    }
+    return y + height + 18;
+}
+float draw_diagnostics(const Game& game, float x, float y, float width) {
+    const auto& page = info(Page::diagnostics);
+    y = draw_header(page, x, y, width) + 4;
+    const bool side_by_side = width >= 960;
+    const float right_w = side_by_side ? 372.F : width, left_w = side_by_side ? width - right_w - 24 : width;
+    float left = draw_dashboard(game, x, y, left_w);
+    app.tint = page.color;
+    left = draw_rows(page.rows(), nullptr, page.color, x, left, left_w);
+    app.jump.clear();
+    const float right_x = side_by_side ? x + left_w + 24 : x;
+    float right = draw_problems(right_x, side_by_side ? y : left + 8, right_w);
+    right = draw_help(game, right_x, right, right_w);
+    right = draw_restore(right_x, right, right_w);
+    return std::max(left, right) - 18;
 }
 float draw_overview(const Game& game, float x, float y, float width) {
     const bool side_by_side = width >= 720;
@@ -954,7 +1213,6 @@ float draw_overview(const Game& game, float x, float y, float width) {
     at = draw_dlss_note(game, right_x, at, right_w);
     for (const auto page : {Page::upscaling, Page::frame_gen, Page::dlss5, Page::headset})
         if (page != Page::upscaling || app.game_dlss) at = draw_section(page, right_x, at, right_w);
-    at = draw_support(right_x, at, right_w);
     return std::max(bottom, at - 10);
 }
 float draw_welcome(float x, float y, float width) {
@@ -1028,22 +1286,29 @@ void draw_topbar(float width) {
     canvas.fill({bar.x, bar.bottom() - 1, bar.w, 1}, {t::cream, .4F});
     const auto* game = current_game();
     if (!game) return;
+    const bool busy = starting(game->executable);
+    const std::wstring launch_label = game->pid ? L"" : busy ? L"Starting..." : L"Launch " + short_code(game->name);
+    // In a narrow window the tabs move together, then lose their marks.
+    float names{};
+    for (const auto& listed : pages) names += canvas.measure(info(listed.page).name, t::tab);
+    const float tabs_room = bar.w - 48 - (launch_label.empty() ? 0 : canvas.measure(launch_label, t::launch) + 72), count = static_cast<float>(std::size(pages));
+    const bool marks = names + count * (19 + 14) <= tabs_room;
+    const float before = marks ? 19.F : 0.F, between = std::clamp((tabs_room - names) / count - before, 10.F, 24.F);
     float x = bar.x + 28;
     for (const auto& listed : pages) {
         const auto& page = info(listed.page);
-        const float w = canvas.measure(page.name, t::tab) + 19;
-        const Rect r{x - 8, 14, w + 16, 38};
+        const float w = canvas.measure(page.name, t::tab) + before;
+        const Rect r{x - between / 3, 14, w + between * 2 / 3, 38};
         const bool chosen = app.page == page.page;
-        mark(page.page, x + 6, r.y + r.h / 2, 11, page.color, t::background);
-        canvas.text(page.name, t::tab, {x + 19, r.y, w, r.h}, chosen || over(r) ? t::text : t::muted);
+        if (marks) mark(page.page, x + 6, r.y + r.h / 2, 11, page.color, t::background);
+        canvas.text(page.name, t::tab, {x + before, r.y, w, r.h}, chosen || over(r) ? t::text : t::muted);
         if (chosen) canvas.fill({x, t::topbar_height - 4, w, 4}, page.color);
         add_hit({r, "tab-" + std::to_string(static_cast<int>(page.page)), [to = page.page] { go(to); }});
-        x += w + 24;
+        x += w + between;
     }
     float right = bar.right() - 20;
     if (!game->pid) {
-        const bool busy = starting(game->executable);
-        const std::wstring label = busy ? L"Starting..." : L"Launch " + short_code(game->name);
+        const auto& label = launch_label;
         const float w = canvas.measure(label, t::launch) + (busy ? 36.F : 58.F);
         const Rect r{right - w, 12, w, 42};
         canvas.fill(r, busy ? t::raised : over(r) ? t::accent_hover : t::accent, t::radius);
@@ -1102,7 +1367,7 @@ void draw() {
     app.canvas.fill({0, 0, width, height}, t::background);
     app.canvas.wear({0, 0, width, height}, .09F, t::cream);
     const Rect view{t::rail_width, t::topbar_height, width - t::rail_width, height - t::topbar_height};
-    const float column = std::min(view.w - 56, 1240.F), preview_w = column >= 860 && app.loaded && app.page != Page::overview ? 300.F : 0.F,
+    const float column = std::min(view.w - 56, 1240.F), preview_w = column >= 860 && app.loaded && app.page != Page::overview && app.page != Page::diagnostics ? 300.F : 0.F,
         page_width = preview_w > 0 ? column - preview_w - 24 : std::min(column, 820.F), x = view.x + 28, top = view.y + 24 - app.scroll;
     app.canvas.push_clip(view);
     float bottom = top;
@@ -1110,6 +1375,7 @@ void draw() {
     if (!selected) bottom = draw_welcome(x, top, column);
     else if (!app.loaded) {} // The first read takes a moment; a failure is shown below.
     else if (app.page == Page::overview) bottom = draw_overview(*selected, x, top, column);
+    else if (app.page == Page::diagnostics) bottom = draw_diagnostics(*selected, x, top, column);
     else {
         const auto& page = info(app.page);
         bottom = draw_header(page, x, top, page_width);
@@ -1244,6 +1510,7 @@ void receive_update() {
     if (!update.values.empty()) { app.values = std::move(update.values); app.loaded = true; }
     app.failed = update.failed;
     app.message = std::move(update.message);
+    check_setup();
 }
 
 LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -1293,6 +1560,8 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
     case install_message: installed_nr_result(static_cast<DWORD>(wparam)); return 0;
     case launch_message: launch_result(std::unique_ptr<std::wstring>(reinterpret_cast<std::wstring*>(lparam))); return 0;
     case finding_message: receive_finding(std::unique_ptr<Finding>(reinterpret_cast<Finding*>(lparam))); return 0;
+    case check_message: receive_check(std::unique_ptr<Checked>(reinterpret_cast<Checked*>(lparam))); return 0;
+    case report_message: receive_report(std::unique_ptr<Report>(reinterpret_cast<Report*>(lparam))); return 0;
     case show_message: ShowWindow(window, IsIconic(window) ? SW_RESTORE : SW_SHOW); SetForegroundWindow(window); return 0;
     case WM_DESTROY: app.inspector.reset(); app.worker.reset(); PostQuitMessage(0); return 0; // Waits for the last edit to be saved.
     }

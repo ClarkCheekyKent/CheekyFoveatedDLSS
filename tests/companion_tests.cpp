@@ -3,6 +3,7 @@
 // layer-dx11 and layer-dx12 modes.
 #include "../companion/launch.hpp"
 #include "../companion/snapshot.hpp"
+#include "../companion/support.hpp"
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -76,7 +77,7 @@ std::string read(const std::filesystem::path& path) { std::ifstream file(path, s
 void run_companion_test(const std::filesystem::path& bin, const std::filesystem::path& root) {
     namespace fs = std::filesystem;
     std::set<std::string> keys;
-    for (const auto* rows : {&rows::upscaling(), &rows::frame_gen(), &rows::dlss5(), &rows::headset()}) check_rows(*rows, keys);
+    for (const auto* rows : {&rows::upscaling(), &rows::frame_gen(), &rows::dlss5(), &rows::headset(), &rows::diagnostics()}) check_rows(*rows, keys);
 
     for (const auto& [key, value] : settings_values(Settings{}))
         require(keys.contains(key) || key.starts_with("Afw") || key == "D3D11D3D12Transport" || key == "FgPacingClock" || key == "FgCarryMissedTicks" ||
@@ -130,7 +131,7 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
     dlss_settings.fg.peripheral_method = cheeky_fg_optical_depth;
     auto left = without_game_dlss(settings_values(dlss_settings));
     require(left == settings_values(cheeky::foveated_dlss::without_game_inputs(dlss_settings, true, true)), "A game without DLSS shows what Cheeky falls back to");
-    for (const auto* rows : {&rows::upscaling(), &rows::frame_gen(), &rows::dlss5(), &rows::headset()})
+    for (const auto* rows : {&rows::upscaling(), &rows::frame_gen(), &rows::dlss5(), &rows::headset(), &rows::diagnostics()})
         for (const auto& row : *rows) {
             if (row.kind != RowKind::choice || !is_shown(row, left, false)) continue;
             const auto options = offered(row, left, false);
@@ -156,7 +157,7 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
     const auto quad = read_status(quad_text);
     require(quad.quad && quad.quad_fg && quad.full_crop && quad.dx11 == Seen::yes && quad.hdr == Seen::yes && quad.ray_reconstruction == Seen::yes && quad.calibration == "Ready" &&
         quad.quad_session == "7" && quad.quad_state == "Verified" && quad.views.size() == 2 && quad.views[0].name == "Center Left" && quad.views[1].id == "22" &&
-        quad.views[1].generation == "3" && quad.views[1].role == 4 && quad.report_zip == "C:\\a b\\x.zip" && !quad.report_busy && quad.text == quad_text, "What the game does is read");
+        quad.views[1].generation == "3" && quad.views[1].role == 4 && quad.report_zip == "C:\\a b\\x.zip" && !quad.report_busy, "What the game does is read");
     require(status.ray_reconstruction == Seen::unknown && status.hdr == Seen::unknown && !status.quad && status.views.empty(), "What is not reported stays unknown");
     for (std::size_t length = 0; length < quad_text.size(); ++length) read_status(std::string_view(quad_text).substr(0, length));
     for (std::size_t length = 0; length < text.size(); ++length) read_status(std::string_view(text).substr(0, length)); // A cut reply is harmless.
@@ -237,5 +238,93 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
 
     const auto paced = read_status(R"({"protocol":1,"ready":true,"frame":{"present_ms":20},"settings":{}})");
     require(paced.game_fps == 50 && paced.headset_fps == 0, "The game's own frame rate without frame generation");
-    std::puts("PASS: companion setting tables, status, DLSS 5 file copy, game launch");
+    {
+        namespace card = cheeky::performance_card;
+        card::Numbers sent;
+        sent.game_fps = 44.5; sent.headset_fps = 89; sent.frame_ms = 22.47; sent.low_fps = 31; sent.budget_ms = 11.1; sent.missed = 3.25; sent.cpu_ms = 9.5;
+        sent.load.gpu_valid = sent.load.cpu_valid = true; sent.load.gpu_busy = 97.5; sent.load.vram_total_used = 12ULL << 30; sent.load.vram_capacity = 24ULL << 30; sent.load.gpu_flow = 12;
+        sent.dlss5 = Dlss5RunState::running; sent.frame_gen = card::RunState::waiting;
+        sent.frames = {22.5F, 11, 30.25F};
+        sent.passes = {{L"GAME RENDER", 12.5}, {L"FRAME \"GEN\"", 5, 2, 1.5, 1, true, false}, {L"DLSS 5", 6, 6, 0, 0, false, true}};
+        const auto got = read_status("{\"protocol\":1,\"ready\":true,\"settings\":{},\"performance_overlay\":" + card::to_json(sent) + "}").performance;
+        require(got && got->game_fps == 44.5 && got->budget_ms == 11.1 && got->missed == 3.25 && got->load.gpu_valid && got->load.gpu_busy == 97.5 &&
+            got->load.vram_total_used == sent.load.vram_total_used && got->load.vram_capacity == sent.load.vram_capacity && got->load.gpu_flow == 12 &&
+            got->dlss5 == Dlss5RunState::running && got->frame_gen == card::RunState::waiting, "The headset overlay's numbers arrive");
+        require(got->frames.size() == 3 && std::abs(got->frames[2] - 30.25F) < .1F && got->passes.size() == 3 && got->passes[0].total == 12.5 && got->passes[1].name == L"FRAME GEN" &&
+            got->passes[1].split && got->passes[1].periphery == 1.5 && got->passes[2].focus_only, "With the frame times and the parts");
+        require(!paced.performance, "No numbers without asking for them");
+        sent.frames.assign(150, 12345.6F);
+        require(card::to_json(sent).size() < 65536 && read_performance(card::to_json(card::Numbers{})).frames.empty(), "They fit the pipe");
+    }
+    {
+        const auto folder = root / "old_cheeky"; // With older installations in the game's folder.
+        fs::create_directories(folder / "CheekyFoveatedDLSS");
+        const auto program = folder / "Game.exe";
+        write(program, "");
+        const std::wstring marked = L"xx CheekyFoveatedDLSS xx";
+        const std::string mark(reinterpret_cast<const char*>(marked.data()), marked.size() * sizeof(wchar_t));
+        write(folder / "dxgi.dll", "another mod");
+        write(folder / "CheekyFoveatedDLSS" / "CheekyFoveatedDLSSHost.dll", "host");
+        require(cheeky_loaders(folder).empty() && cheeky_folder(folder) == folder / "CheekyFoveatedDLSS", "Another mod's loader is not Cheeky's");
+
+        const std::vector<Layer> fine{{bin / "xr_apilayer_cheeky_foveated_dlss.json", L"CHEEKY", true, true}, {L"C:\\other.json", L"other", false, false}};
+        SetupCheck setup{L"game.exe", program, {}, true, false, false};
+        auto problems = find_problems(setup, fine);
+        require(problems.size() == 1 && problems[0].harmless && problems[0].fix == Fix::move_files && problems[0].files.size() == 1, "A folder without its loader is harmless");
+        require(find_problems(setup, {}).size() == 2 && find_problems(setup, {{fine[0].manifest, L"", false, true}}).front().title == L"Cheeky's OpenXR layer is turned off", "The layer must be installed and on");
+        write(folder / "version.dll", "xx" + mark);
+        write(folder / "CheekyFoveatedDLSS.asi", "");
+        setup.enabled = false; setup.nr_on = true;
+        auto layers = fine; layers[1].enabled = true;
+        problems = find_problems(setup, layers);
+        require(problems.size() == 4 && problems[0].fix == Fix::turn_on && problems[1].fix == Fix::move_files && !problems[1].harmless && problems[1].files.size() == 3 &&
+            problems[2].fix == Fix::locate_nr && problems[3].harmless && problems[3].text.find(L"1. Cheeky, 2. other") != std::wstring::npos, "Problems come first, then what is good to know");
+
+        auto files = problems[1].files, gone = files;
+        gone.push_back(folder / "gone.dll");
+        fs::path backup;
+        require(!move_to_backup(gone, backup).empty() && !fs::exists(backup) && fs::exists(files[0]) && fs::exists(files[2]), "All of them move, or none");
+        require(move_to_backup(files, backup).empty() && backup.parent_path() == folder && !fs::exists(files[0]) && read(backup / "version.dll") == "xx" + mark &&
+            read(backup / "CheekyFoveatedDLSS" / "CheekyFoveatedDLSSHost.dll") == "host" && read(folder / "dxgi.dll") == "another mod", "Cheeky's files move to a backup, others stay");
+        require(cheeky_loaders(folder).empty() && cheeky_folder(folder).empty(), "Then nothing is left to find");
+        write(folder / "version.dll", "xx" + mark);
+        const auto first = backup;
+        require(move_to_backup({folder / "version.dll"}, backup).empty() && backup != first && fs::exists(first / "version.dll"), "A second backup keeps the first");
+    }
+    {
+        const auto folder = root / "launchers";
+        const auto shipping = folder / "Game" / "Binaries" / "Win64" / "Game-Win64-Shipping.exe";
+        fs::create_directories(shipping.parent_path());
+        fs::create_directories(folder / "Content");
+        write(folder / "Game.exe", ""); write(shipping, ""); write(folder / "Content" / "Real.exe", "");
+        write(folder / "Content" / "gamelaunchhelper.exe", "");
+        write(folder / "Content" / "MicrosoftGame.Config", "<Game><ExecutableList><Executable Name=\"Real.exe\" Id=\"Game\"/></ExecutableList></Game>");
+        require(real_program(folder / "Game.exe") == shipping && real_program(shipping).empty(), "Unreal Engine's launcher names the game");
+        require(real_program(folder / "Content" / "gamelaunchhelper.exe") == folder / "Content" / "Real.exe" && real_program(folder / "Content" / "Real.exe").empty(), "So does the Xbox app's");
+        const auto problems = find_problems({L"game.exe", folder / "Game.exe", {}, false, false, false}, {{bin / "xr_apilayer_cheeky_foveated_dlss.json", L"", true, true}});
+        require(problems.size() == 1 && problems[0].fix == Fix::use_program && problems[0].files.front() == shipping, "A launcher is explained");
+    }
+    {
+        const auto before = environment(L"LOCALAPPDATA"), profile = environment(L"USERPROFILE");
+        const auto data = root / "data", temporary = root / "temp";
+        fs::create_directories(temporary);
+        SetEnvironmentVariableW(L"LOCALAPPDATA", data.c_str());
+        const auto settings = config_directory(L"zipped.exe");
+        fs::create_directories(settings);
+        write(settings / "CheekyFoveatedDLSS.ini", "[CheekyFoveatedDLSS]\r\nEnabled=1\r\n");
+        write(settings / "CheekyFoveatedDLSS-OpenXR.log", "opened " + narrow(profile) + "\\secret\\game");
+        write(temporary / "CheekyOpenXR-1-2.log", "config=C:\\x\\zipped");
+        write(temporary / "CheekyOpenXR-3-4.log", "config=C:\\x\\another");
+        const auto zip = create_support_zip({L"zipped.exe", {}, {}, true, false, false}, {}, temporary);
+        SetEnvironmentVariableW(L"LOCALAPPDATA", before.c_str());
+        const auto files = read_support_zip(zip.file);
+        const auto contents = [&](const char* name) { for (const auto& file : files) if (file.name == name) return file.contents; return std::string{}; };
+        require(zip.file.parent_path() == settings / "support" && contents("settings.ini").find("Enabled=1") != std::string::npos, "A closed game's settings are in the ZIP");
+        require(contents("CheekyFoveatedDLSS-OpenXR.log") == "opened %USERPROFILE%\\secret\\game", "Its logs, without the user's name");
+        require(!contents("CheekyOpenXR-1-2.log").empty() && contents("CheekyOpenXR-3-4.log").empty(), "Only this game's starts");
+        require(contents("companion.txt").find("zipped.exe, closed") != std::string::npos && contents("companion.txt").find("OpenXR layers") != std::string::npos &&
+            contents("windows-events.txt").find("Graphics driver messages") != std::string::npos, "What the companion knows, and Windows' crash reports");
+        for (const auto& file : files) if (file.name != "companion.txt") require(file.contents.find(narrow(profile) + "\\") == std::string::npos, "No user folder in " + file.name);
+    }
+    std::puts("PASS: companion setting tables, status, DLSS 5 file copy, game launch, problems, support ZIP");
 }

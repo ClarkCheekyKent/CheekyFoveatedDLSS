@@ -960,9 +960,20 @@ static void overlay_passes(CheekyPerformanceOverlayLoadV1& out) {
         ? (settings.nr_foveated ? d.before_foveated_nr_gpu_ms : d.before_full_nr_gpu_ms)
         : (settings.nr_foveated ? d.foveated_dlss_nr_gpu_ms : d.full_dlss_nr_gpu_ms);
 }
+// A companion shows the overlay's numbers on the desktop as long as it keeps asking for them.
+static std::atomic<std::uint64_t> performance_watched_at{};
+static struct { std::mutex mutex; std::string json; std::uint64_t at{}; } performance_numbers;
+extern "C" __declspec(dllexport) void __cdecl CheekyPerformance_PublishV1(const char* json, std::size_t length) noexcept {
+    try {
+        if (!json || length < 2 || length > 65536) return;
+        std::lock_guard lock(performance_numbers.mutex);
+        performance_numbers.json.assign(json, length); performance_numbers.at = GetTickCount64();
+    } catch (...) {}
+}
 extern "C" __declspec(dllexport) bool __cdecl CheekyPerformanceOverlay_GetOptionsV1(CheekyPerformanceOverlayOptionsV1* out) noexcept {
-    if (!out || out->abi != 1 || out->size < sizeof(*out)) return false;
+    if (!out || out->abi != 1 || out->size < performance_overlay_first_options_size) return false;
     const auto settings = configured_settings();
+    if (const auto at = performance_watched_at.load(); out->size >= sizeof(*out)) out->watched = at && GetTickCount64() - at < 4000;
     out->mode = settings.performance_overlay;
     out->degrees = settings.performance_overlay_size; out->height = settings.performance_overlay_height; out->side = settings.performance_overlay_side;
     return true;
@@ -1222,6 +1233,14 @@ static std::string companion_request(const std::string& request) {
     auto& s = state();
     try {
         if (request == "snapshot") { std::lock_guard lock(s.mutex); return "ok\n" + snapshot_locked(s); }
+        if (request == "watch") { // The same, with the performance overlay's numbers.
+            performance_watched_at = GetTickCount64();
+            std::string text, numbers;
+            { std::lock_guard lock(s.mutex); text = snapshot_locked(s); }
+            { std::lock_guard lock(performance_numbers.mutex); if (GetTickCount64() - performance_numbers.at < 3000) numbers = performance_numbers.json; }
+            if (const auto end = text.rfind('}'); end != text.npos && !numbers.empty()) text.insert(end, ",\"performance_overlay\":" + numbers);
+            return "ok\n" + text;
+        }
         const bool ok = CheekyRuntime_Command(active_attachment.load(), request.c_str());
         std::string shown = request.substr(0, 200);
         std::replace_if(shown.begin(), shown.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');

@@ -45,16 +45,6 @@ inline std::optional<std::uint32_t> steam_app(const std::filesystem::path& execu
     }
     return {};
 }
-// Another way of loading Cheeky beside the game. The layer then stays off, so
-// the app could not control it. Empty when there is none.
-inline std::filesystem::path other_cheeky(const std::filesystem::path& executable) {
-    const auto folder = executable.parent_path();
-    std::error_code error;
-    for (const auto* name : {L"CheekyFoveatedDLSS\\CheekyFoveatedDLSSHost.dll", L"CheekyFoveatedDLSS.asi", L"CheekyFoveatedDLSS.addon64"})
-        if (std::filesystem::is_regular_file(folder / name, error)) return folder / name;
-    return {};
-}
-
 struct LaunchCommand { std::wstring target, directory, problem; };
 inline LaunchCommand launch_command(const std::filesystem::path& executable) {
     std::error_code error;

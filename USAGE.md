@@ -86,7 +86,7 @@ card adds frame times, the slowest 1% of frames, late frames and video memory.
 A frame counts as late when it takes 1.3 times the time the headset gives it.
 The dashed line in the graph is that time.
 
-Turn it on in the Companion app under **Headset**, or in the F8 menu under
+Turn it on in the Companion app under **Diagnostics**, or in the F8 menu under
 **General**. It is off by default, and works in OpenXR games in DX11 and DX12.
 Straight ahead is where the headset was last recentered.
 
@@ -99,8 +99,15 @@ while the game runs or before it starts.
   the game last used: DLSS Super Resolution or Ray Reconstruction. Quad-view
   settings appear once the running game draws four views.
 - **Reset this page** puts one page back to its defaults. It asks for a second press.
-- **Get help**, at the bottom of **Overview**, creates the support ZIP, copies the
-  diagnostics and starts an issue report while the game runs.
+- **Diagnostics** shows the performance overlay's numbers on the desktop while the
+  game runs, with the overlay itself on or off. **Problems found** checks the
+  selected game: an older Cheeky in its folder, a missing DLSS 5 file, the OpenXR
+  layer, and a launcher in place of the game. **Move to backup** only moves files to
+  a new folder beside the game.
+- **Create support ZIP** also works while the game is closed. It collects Cheeky's
+  logs, the game's settings, recent crashes and graphics driver resets from Windows,
+  and the DLSS versions in the game's folder. Your user folder's name is removed from
+  the text files. Look through the ZIP before you share it.
 
 ## Experimental DLSS-NR support
 

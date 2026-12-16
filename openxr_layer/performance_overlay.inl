@@ -1,6 +1,7 @@
 // The performance overlay in the headset: times the game's frames, has a worker
 // draw the card twice a second, and submits it as one quad. Included after the
-// menu's swapchain helpers. With the overlay off, only a settings check runs.
+// menu's swapchain helpers. With the overlay off, only a settings check runs,
+// unless a companion shows the numbers on the desktop.
 namespace performance_overlay {
 constexpr ULONGLONG options_every = 250, redraw_every = 500;
 struct Shared {
@@ -12,7 +13,7 @@ struct Shared {
     bool bgra{}, srgb{true};   // What the session's swapchain takes.
     std::atomic<std::uint32_t> mode{};
     std::atomic<std::int64_t> period_ns{};
-    std::atomic<bool> working{}, quad_views{};
+    std::atomic<bool> working{}, quad_views{}, watched{};
     std::uint64_t frame_count{}; // Game frames since the overlay came on.
     // CPU cycles of the threads that call xrWaitFrame, xrBeginFrame and
     // xrEndFrame, since the last picture.
@@ -26,7 +27,7 @@ Shared& shared() { static auto* const state = new Shared; return *state; }
 // that thread has worked since its last such call, without any waiting.
 void frame_call(std::size_t call) noexcept {
     auto& s = shared();
-    if (s.mode.load(std::memory_order_relaxed) < static_cast<std::uint32_t>(PerformanceOverlayMode::detailed)) return;
+    if (s.mode.load(std::memory_order_relaxed) < static_cast<std::uint32_t>(PerformanceOverlayMode::detailed) && !s.watched.load(std::memory_order_relaxed)) return;
     ULONG64 now{};
     if (!QueryThreadCycleTime(GetCurrentThread(), &now)) return;
     std::lock_guard lock(s.mutex);
@@ -102,8 +103,9 @@ DWORD WINAPI work(void* module) {
         std::uint64_t last_tsc = __rdtsc();
         LARGE_INTEGER last_time{}, frequency{};
         QueryPerformanceCounter(&last_time); QueryPerformanceFrequency(&frequency);
-        while (s.mode.load()) {
+        while (s.mode.load() || s.watched.load()) {
             const auto mode = static_cast<PerformanceOverlayMode>(s.mode.load());
+            const bool watched = s.watched.load(), everything = watched || mode == PerformanceOverlayMode::full;
             std::vector<float> frames;
             bool bgra{}, srgb{};
             std::uint64_t count{};
@@ -132,8 +134,8 @@ DWORD WINAPI work(void* module) {
             numbers.cpu_ms = cpu_time(threads, passed > 0 ? (tsc - last_tsc) / passed : 0);
             last_tsc = tsc; last_time = time;
             using Universal = cheeky::fg::UniversalNr12;
-            Universal::measure = mode == PerformanceOverlayMode::full;
-            if (mode == PerformanceOverlayMode::full) {
+            Universal::measure = everything;
+            if (everything) {
                 CheekyFgPerformance fg; CheekyFgBatchTimingsV2 batch;
                 CheekyFG_GetPerformance(&fg); CheekyFG_GetBatchTimingsV2(&batch);
                 const bool fresh = GetTickCount64() - Universal::measured_at.load() < 2000;
@@ -147,20 +149,25 @@ DWORD WINAPI work(void* module) {
             last_calls = numbers.load.sr_calls; last_count = count;
             if (++pictures % 20 == 5) {
                 char costs[200]{}; int at{};
-                for (const auto& p : numbers.passes) at += std::max(0, _snprintf_s(costs + at, sizeof(costs) - at, _TRUNCATE, "; %ls %.2f ms, focus %.2f, periphery %.2f", p.name, p.total, p.focus, p.periphery));
+                for (const auto& p : numbers.passes) at += std::max(0, _snprintf_s(costs + at, sizeof(costs) - at, _TRUNCATE, "; %ls %.2f ms, focus %.2f, periphery %.2f", p.name.c_str(), p.total, p.focus, p.periphery));
                 log_startup("Performance overlay: game=%.1f fps headset=%.1f target=%.1f ms gpu=%.0f%% %.1f ms cpu=%.0f%% %.1f ms top_core=%.0f%% vram=%.1f of %.1f GB game=%.1f GB dlss5=%u frame_gen=%u%s\n",
                     numbers.game_fps, numbers.headset_fps, numbers.budget_ms, numbers.load.gpu_busy, cheeky::performance_card::gpu_time(numbers), numbers.load.cpu_total, numbers.cpu_ms,
                     numbers.load.cpu_busiest_core, numbers.load.vram_total_used / 1073741824.0, numbers.load.vram_capacity / 1073741824.0, numbers.load.vram_used / 1073741824.0,
                     unsigned(numbers.dlss5), unsigned(numbers.frame_gen), costs);
             }
-            cheeky::performance_card::Image image;
-            if (!painter.paint(numbers, mode, image)) break;
-            cheeky::performance_card::to_swapchain(image, bgra, srgb);
-            {
+            if (const auto runtime = watched ? GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll") : nullptr)
+                if (const auto hand_over = reinterpret_cast<CheekyPerformancePublishFn>(GetProcAddress(runtime, "CheekyPerformance_PublishV1"))) {
+                    const auto json = cheeky::performance_card::to_json(numbers);
+                    hand_over(json.data(), json.size());
+                }
+            if (mode != PerformanceOverlayMode::off) {
+                cheeky::performance_card::Image image;
+                if (!painter.paint(numbers, mode, image)) break;
+                cheeky::performance_card::to_swapchain(image, bgra, srgb);
                 std::lock_guard lock(s.mutex);
                 s.image = std::move(image); s.image_mode = mode; ++s.serial;
             }
-            for (ULONGLONG waited{}; waited < redraw_every && s.mode.load() == static_cast<std::uint32_t>(mode); waited += 50) Sleep(50);
+            for (ULONGLONG waited{}; waited < redraw_every && s.mode.load() == static_cast<std::uint32_t>(mode) && s.watched.load() == watched; waited += 50) Sleep(50);
         }
     } catch (...) {}
     cheeky::fg::UniversalNr12::measure = false;
@@ -329,16 +336,21 @@ bool update(SessionState& state, const Dispatch& d, XrCompositionLayerQuad& quad
     const auto mode = static_cast<PerformanceOverlayMode>(card.options.mode);
     const bool usable = mode != PerformanceOverlayMode::off && !card.failed && state.running && state.calibration_local_space &&
         (state.graphics_api == 11 || state.graphics_api == 12);
+    const bool watched = card.options.watched && state.running;
     s.mode = usable ? card.options.mode : 0;
+    s.watched = watched;
     s.quad_views = bool(state.quad_capture);
-    if (!usable) {
-        if (card.serial || card.next.swapchain) {
-            hide(state, d);
-            std::lock_guard lock(s.mutex);
-            s.frames.clear(); s.serial = 0;
-        }
+    if (!usable && (card.serial || card.next.swapchain)) {
+        hide(state, d);
+        std::lock_guard lock(s.mutex);
+        s.serial = 0;
+    }
+    if (!usable && !watched) {
+        if (card.counting) { std::lock_guard lock(s.mutex); s.frames.clear(); }
+        card.counting = false;
         return false;
     }
+    card.counting = true;
     cheeky::performance_card::Image image;
     {
         std::lock_guard lock(s.mutex);
@@ -350,6 +362,7 @@ bool update(SessionState& state, const Dispatch& d, XrCompositionLayerQuad& quad
         if (s.serial && s.serial != card.serial && s.image_mode == mode) image = s.image;
     }
     start_worker();
+    if (!usable) return false;
     const auto size = cheeky::performance_card::card_size(mode);
     if (card.next.swapchain && (card.next.width != static_cast<UINT>(size.cx) || card.next.height != static_cast<UINT>(size.cy))) { hide(state, d); return false; }
     if (!create_chain(state, d, card.next, card.next_uploads, size.cx, size.cy) || !create_chain(state, d, card.shown, card.shown_uploads, size.cx, size.cy)) {

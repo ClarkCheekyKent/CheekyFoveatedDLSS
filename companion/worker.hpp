@@ -3,6 +3,7 @@
 // the app. Edits are merged by key and sent before the next status read.
 #include "games.hpp"
 #include "snapshot.hpp"
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -29,6 +30,8 @@ public:
     }
     void select(const std::wstring& executable) { { std::lock_guard lock(mutex_); selected_ = executable; refresh_ = true; } wake_.notify_all(); }
     void refresh() { { std::lock_guard lock(mutex_); refresh_ = true; } wake_.notify_all(); }
+    // Also asks a running game for the performance overlay's numbers.
+    void watch(bool on) { if (watching_.exchange(on) != on) refresh(); }
     // Returns the edit's number; values in an Update with a lower one are older.
     std::uint64_t edit(const std::wstring& executable, const std::string& key, const std::string& value) {
         std::uint64_t number{};
@@ -86,7 +89,7 @@ private:
                 for (const auto& game : next.games) kept.push_back(game.executable);
                 const auto selected = std::find_if(next.games.begin(), next.games.end(), [&](const Game& game) { return game.executable == next.executable; });
                 next.nr_path = find_nr(layer_directory(), selected == next.games.end() ? std::filesystem::path{} : selected->path);
-                load(next);
+                load(next, watching_);
                 if (const auto found = refused.find(next.executable); found != refused.end() && !next.failed) { next.failed = true; next.message = found->second; }
             } catch (const std::exception& error) { next.failed = true; next.message = error.what(); }
             {
@@ -96,11 +99,11 @@ private:
             PostMessageW(window_, message_, 0, 0);
         }
     }
-    static void load(Update& next) {
+    static void load(Update& next, bool watching) {
         for (const auto& game : next.games) {
             if (game.executable != next.executable) continue;
             std::string text;
-            if (game.pid && send_request(game.pid, "snapshot", text)) {
+            if (game.pid && send_request(game.pid, watching ? "watch" : "snapshot", text)) {
                 next.status = read_status(text);
                 next.values = next.status.settings;
                 return;
@@ -125,6 +128,7 @@ private:
     Update update_;
     std::uint64_t edits_{};
     bool ready_{}, refresh_{true}, stopping_{};
+    std::atomic<bool> watching_{};
     std::thread thread_; // Last: it uses everything above.
 };
 }

@@ -609,7 +609,7 @@ struct SessionState {
         std::uint64_t serial{}; // Of the shown picture; 0: none yet.
         ULONGLONG next_options{};
         std::int64_t last_frame{};
-        bool failed{};
+        bool failed{}, counting{};
     } performance_card;
     Microsoft::WRL::ComPtr<ID3D12Resource> cursor_upload;
     bool cursor_ready{}, cursor_failed{}, cursor_controller_drag{};

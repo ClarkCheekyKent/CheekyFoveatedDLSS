@@ -3,7 +3,7 @@
 // No OpenXR or game graphics here, so tests can render it to a file. The idea
 // of a compact and a full card follows Sim-QVFR's overlay by Williem3; the
 // code and the look are Cheeky's own.
-#include "../shared/performance_overlay.hpp"
+#include "../shared/performance_numbers.hpp"
 #include "performance_card_resources.h"
 #include <Windows.h>
 #include <algorithm>
@@ -23,30 +23,6 @@
 
 namespace cheeky::performance_card {
 using Microsoft::WRL::ComPtr;
-
-enum class RunState { off, waiting, running };
-// GPU time per game frame for both eyes, in ms. `split`: focus and periphery
-// were measured apart; what is left of the total is preparation and flow.
-struct Pass {
-    const wchar_t* name{};
-    double total{}, focus{}, periphery{}, flow{}; // flow: the optical flow in the total.
-    bool split{}, focus_only{}; // focus_only: the periphery is left as it is.
-};
-struct Numbers {
-    double game_fps{}, headset_fps{};  // headset_fps is 0 without frame generation.
-    double frame_ms{}, low_fps{};      // Average frame time, and the slowest 1% of frames as a rate.
-    double budget_ms{};                // Time the headset gives each game frame; 0: unknown.
-    double missed{-1};                 // Percent of frames that took longer; -1: unknown.
-    std::vector<float> frames;         // Recent frame times in ms, oldest first.
-    double cpu_ms{};                   // CPU time of the game's busiest frame thread; 0: unknown.
-    CheekyPerformanceOverlayLoadV1 load;
-    Dlss5RunState dlss5{};
-    RunState frame_gen{};
-    std::vector<Pass> passes;          // Only those in use.
-};
-inline constexpr std::size_t shown_frames = 150;
-// A frame counts as late when it clearly missed its refresh, not for jitter.
-inline constexpr double late = 1.3;
 
 inline Numbers summarize(const std::vector<float>& frames, double budget_ms) {
     Numbers n;
@@ -72,8 +48,6 @@ struct Image { UINT width{}, height{}; std::vector<std::uint32_t> pixels; }; // 
 inline SIZE card_size(PerformanceOverlayMode mode) {
     return mode == PerformanceOverlayMode::full ? SIZE{960, 784} : mode == PerformanceOverlayMode::detailed ? SIZE{960, 530} : SIZE{800, 150};
 }
-// How long the GPU worked on one game frame, for whichever program.
-inline double gpu_time(const Numbers& n) { return n.load.gpu_valid ? n.frame_ms * n.load.gpu_busy / 100 : 0; }
 
 // One thread only, with COM initialized.
 class Painter {
@@ -283,7 +257,7 @@ private:
                 write_text(value, Style::detail, left, top, each, color, DWRITE_TEXT_ALIGNMENT_TRAILING);
                 top += part ? 26.F : 30.F;
             };
-            row(pass.name, pass.total > 0 ? number(L"%.1f", pass.total) : L"--", mustard, false);
+            row(pass.name.c_str(), pass.total > 0 ? number(L"%.1f", pass.total) : L"--", mustard, false);
             if (pass.total <= 0) continue;
             if (pass.focus_only) { row(L"Focus", number(L"%.1f", pass.focus), text, true); row(L"Periphery", L"off", muted, true); }
             if (!pass.split) continue;

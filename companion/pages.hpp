@@ -404,6 +404,12 @@ inline const std::vector<Row>& headset() {
         info("@calibration", L"Now", {}, shown::calibration_state),
         button("calibration_recalibrate", L"Calibrate again", L"Recalibrate now", L"", shown::eyes_measured),
         button("calibration_forget", L"Start over", L"Reset learned", L"Forgets what worked the last time.", shown::eyes_measured),
+    };
+    return rows;
+}
+inline const std::vector<Row>& diagnostics() {
+    using namespace parts;
+    static const std::vector<Row> rows{
         heading(L"Performance overlay"),
         choice("PerformanceOverlay", L"Show in the headset", choices::overlay, L"For OpenXR games in DX11 or DX12."),
         slider("PerformanceOverlaySize", L"Size", performance_overlay_min_size, performance_overlay_max_size, 1, Unit::degrees, L"", shown::overlay),

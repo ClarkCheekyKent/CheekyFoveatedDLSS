@@ -14,7 +14,9 @@ struct CheekyPerformanceOverlayOptionsV1 {
     std::uint32_t abi{1}, size{sizeof(CheekyPerformanceOverlayOptionsV1)};
     std::uint32_t mode{};
     float degrees{22}, height{-22}, side{};
+    std::uint32_t watched{}; // A companion is showing these numbers, even with mode off. Later field.
 };
+inline constexpr std::size_t performance_overlay_first_options_size = offsetof(CheekyPerformanceOverlayOptionsV1, watched);
 using CheekyPerformanceOverlayOptionsFn = bool(__cdecl*)(CheekyPerformanceOverlayOptionsV1*);
 
 // Takes the runtime's lock, so never call it while holding the layer's.
@@ -36,6 +38,8 @@ struct CheekyPerformanceOverlayLoadV1 {
 };
 inline constexpr std::size_t performance_overlay_first_load_size = offsetof(CheekyPerformanceOverlayLoadV1, vram_total_used);
 using CheekyPerformanceOverlayLoadFn = bool(__cdecl*)(CheekyPerformanceOverlayLoadV1*);
+// The layer's numbers for a companion: one JSON object, see performance_numbers.hpp.
+using CheekyPerformancePublishFn = void(__cdecl*)(const char* json, std::size_t length);
 
 // Whether DLSS 5 is really processing the picture, not just switched on:
 // runtime export CheekyNR_GetRunStateV1. Takes the runtime's lock, as above.

@@ -2,7 +2,10 @@
 // Reads the few parts of the runtime's status JSON that the companion shows.
 #include "client.hpp"
 #include "pages.hpp"
+#include "../shared/performance_numbers.hpp"
 #include <charconv>
+#include <initializer_list>
+#include <optional>
 
 namespace cheeky::companion {
 // The raw text after "key": in this object, not in nested ones. Empty when absent.
@@ -86,10 +89,38 @@ struct Status {
     bool quad{}, quad_fg{}, full_crop{}; // As in pages.hpp, namespace fact.
     std::string quad_session, quad_state, calibration;
     std::vector<QuadView> views;
+    std::optional<cheeky::performance_card::Numbers> performance; // While Diagnostics is open.
     bool report_busy{};
     std::string report_zip;
-    std::string text; // All of it, for a bug report.
 };
+// The other side of performance_card::to_json.
+inline cheeky::performance_card::Numbers read_performance(std::string_view json) {
+    cheeky::performance_card::Numbers n;
+    auto& load = n.load;
+    const auto number = [&](const char* name) { return parse_number(json_member(json, name)); };
+    const auto state = [&](const char* name) { return std::clamp(static_cast<int>(number(name)), 0, 2); };
+    for (const auto& [name, value] : std::initializer_list<std::pair<const char*, double*>>{{"game_fps", &n.game_fps}, {"headset_fps", &n.headset_fps}, {"frame_ms", &n.frame_ms},
+            {"low_fps", &n.low_fps}, {"budget_ms", &n.budget_ms}, {"missed", &n.missed}, {"cpu_ms", &n.cpu_ms}, {"cpu_total", &load.cpu_total}, {"cpu_busiest_core", &load.cpu_busiest_core},
+            {"gpu_busy", &load.gpu_busy}, {"gpu_3d", &load.gpu_3d}, {"gpu_graphics", &load.gpu_graphics}, {"gpu_compute", &load.gpu_compute}, {"gpu_flow", &load.gpu_flow},
+            {"gpu_encode", &load.gpu_encode}, {"gpu_copy", &load.gpu_copy}}) *value = number(name);
+    load.cpu_valid = number("cpu_valid") != 0; load.gpu_valid = number("gpu_valid") != 0;
+    load.vram_used = static_cast<std::uint64_t>(number("vram_used")); load.vram_total_used = static_cast<std::uint64_t>(number("vram_total_used"));
+    load.vram_capacity = static_cast<std::uint64_t>(number("vram_capacity"));
+    n.dlss5 = static_cast<Dlss5RunState>(state("dlss5")); n.frame_gen = static_cast<cheeky::performance_card::RunState>(state("frame_gen"));
+    for (const auto pass : json_objects(json_member(json, "passes"))) {
+        const auto name = json_text(json_member(pass, "name"));
+        const auto part = [&](const char* key) { return parse_number(json_member(pass, key)); };
+        n.passes.push_back({std::wstring(name.begin(), name.end()), part("total"), part("focus"), part("periphery"), 0, part("split") != 0, part("focus_only") != 0});
+    }
+    auto frames = json_member(json, "frames");
+    if (!frames.empty()) frames.remove_prefix(1); // [
+    while (!frames.empty() && frames.front() != ']' && n.frames.size() < 600) {
+        const auto end = std::min(frames.find_first_of(",]"), frames.size());
+        n.frames.push_back(static_cast<float>(parse_number(frames.substr(0, end))));
+        frames.remove_prefix(end < frames.size() && frames[end] == ',' ? end + 1 : end);
+    }
+    return n;
+}
 inline Status read_status(std::string_view snapshot) {
     Status status;
     status.running = true;
@@ -127,7 +158,7 @@ inline Status read_status(std::string_view snapshot) {
     const auto support = json_member(snapshot, "support");
     status.report_busy = parse_number(json_member(support, "busy")) != 0;
     status.report_zip = json_text(json_member(support, "zip"));
-    status.text = snapshot;
+    if (const auto numbers = json_member(snapshot, "performance_overlay"); !numbers.empty()) status.performance = read_performance(numbers);
     // The same parser as the settings file, so unknown keys are dropped.
     const auto settings = json_member(snapshot, "settings");
     status.settings = settings_values(Settings{});
