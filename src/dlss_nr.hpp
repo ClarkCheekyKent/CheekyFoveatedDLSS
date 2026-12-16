@@ -4,6 +4,7 @@
 #include "ngx_abi.hpp"
 #include "settings.hpp"
 #include "dlss_nr_contract.hpp"
+#include "../shared/performance_overlay.hpp"
 
 #include <cstdint>
 
@@ -132,6 +133,8 @@ void release_dlss_nr_resources() noexcept;
 void reset_dlss_nr() noexcept;
 
 [[nodiscard]] DlssNrSnapshot dlss_nr_snapshot() noexcept;
+// Off, switched on but not processing the picture, or processing it.
+[[nodiscard]] Dlss5RunState dlss_nr_run_state(const DlssNrSnapshot& nr) noexcept;
 [[nodiscard]] const char* dlss_nr_state_name(DlssNrState state) noexcept;
 [[nodiscard]] const char* dlss_nr_route_name(DlssNrRoute route) noexcept;
 

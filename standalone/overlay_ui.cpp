@@ -1504,6 +1504,12 @@ void draw_system_load(std::string_view snapshot) {
     const auto vram = member(member(snapshot, "gpu_memory"), "local");
     const auto fg=member(snapshot,"fg");
     const auto cadence = member(fg, "cadence");
+    const auto nr = member(snapshot, "nr_details");
+    if (const auto run = number(nr, "run_state"); run == 2) ImGui::TextUnformatted("DLSS 5: running");
+    else if (run == 1) {
+        const auto reason = plain(member(nr, "skip_reason"));
+        ImGui::TextWrapped("DLSS 5: on, but not running%s%s", reason.empty() ? "" : " - ", reason.c_str());
+    } else ImGui::TextUnformatted("DLSS 5: off");
     if (flag(load, "valid")) {
         ImGui::Text("CPU: %.0f%% total, busiest core %.0f%%, game %.0f%%", number(load, "cpu_total_percent"),
             number(load, "cpu_busiest_core_percent"), number(load, "cpu_game_percent"));

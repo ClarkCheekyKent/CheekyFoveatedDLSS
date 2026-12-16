@@ -1724,6 +1724,13 @@ DlssNrSnapshot dlss_nr_snapshot() noexcept {
     return snapshot;
 }
 
+Dlss5RunState dlss_nr_run_state(const DlssNrSnapshot& nr) noexcept {
+    if (!configured_settings().nr_enabled) return Dlss5RunState::off;
+    const auto& u = nr.universal;
+    const bool running = u.requested ? u.layer_reporting && u.evaluated[0] && u.evaluated[1] : nr.state == DlssNrState::active;
+    return running ? Dlss5RunState::running : Dlss5RunState::waiting;
+}
+
 const char* dlss_nr_state_name(const DlssNrState state) noexcept {
     switch (state) {
     case DlssNrState::waiting: return "Waiting for a compatible DLSS frame";
@@ -1980,6 +1987,11 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyNR_EvaluateUniversalV1(const
     }
     return cheeky::foveated_dlss::evaluate_universal_nr(*eye);
 }
+extern "C" __declspec(dllexport) std::uint32_t __cdecl CheekyNR_GetRunStateV1() noexcept {
+    using namespace cheeky::foveated_dlss;
+    try { return static_cast<std::uint32_t>(dlss_nr_run_state(dlss_nr_snapshot())); } catch (...) { return 0; }
+}
+
 extern "C" __declspec(dllexport) void __cdecl CheekyNR_ReportUniversalV1(const CheekyNrUniversalStatusV1* status) noexcept {
     if (!status || status->abi != CHEEKY_NR_UNIVERSAL_ABI || status->size != sizeof(*status)) return;
     cheeky::foveated_dlss::report_universal_nr(*status);

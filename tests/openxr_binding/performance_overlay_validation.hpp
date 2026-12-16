@@ -179,6 +179,7 @@ void pictures(const std::filesystem::path& folder, const wchar_t* layer) {
     n.headset_fps = 90; n.load.cpu_valid = n.load.gpu_valid = 1; n.load.cpu_total = 34; n.load.cpu_busiest_core = 81; n.load.gpu_busy = 88;
     n.load.vram_used = 11ULL * 1073741824 + 400000000; n.load.vram_budget = 15ULL * 1073741824;
     auto none = summarize({}, 0);
+    n.dlss5 = Dlss5RunState::running; none.dlss5 = Dlss5RunState::waiting;
     ComPtr<IWICImagingFactory> wic; check(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))), "WIC");
     const auto save = [&](const wchar_t* name, const Numbers& values, PerformanceOverlayMode mode) {
         Image image; check(painter.paint(values, mode, image), "Overlay picture");

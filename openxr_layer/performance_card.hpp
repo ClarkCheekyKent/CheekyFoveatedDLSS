@@ -31,6 +31,7 @@ struct Numbers {
     double missed{-1};                 // Percent of frames that took longer; -1: unknown.
     std::vector<float> frames;         // Recent frame times in ms, oldest first.
     CheekyPerformanceOverlayLoadV1 load;
+    Dlss5RunState dlss5{};
 };
 inline constexpr std::size_t shown_frames = 150;
 // A frame counts as late when it clearly missed its refresh, not for jitter.
@@ -163,7 +164,7 @@ private:
         struct Tile { const wchar_t* label; std::wstring value; const wchar_t* unit; std::wstring detail; UINT32 color; };
         const auto heat = [](double percent) { return percent >= 95 ? red : percent >= 85 ? mustard : text; };
         const std::array<Tile, 4> all{{
-            {L"GAME", n.game_fps > 0 ? number(L"%.0f", n.game_fps) : L"--", L"fps", n.frame_ms > 0 ? number(L"%.1f ms", n.frame_ms) : L"", behind ? red : mustard},
+            {n.dlss5 == Dlss5RunState::running && !details ? L"GAME + DLSS 5" : L"GAME", n.game_fps > 0 ? number(L"%.0f", n.game_fps) : L"--", L"fps", n.frame_ms > 0 ? number(L"%.1f ms", n.frame_ms) : L"", behind ? red : mustard},
             n.headset_fps > 0 ? Tile{L"HEADSET", number(L"%.0f", n.headset_fps), L"fps", L"with generated", sage}
                 : Tile{L"TARGET", n.budget_ms > 0 ? number(L"%.0f", 1000 / n.budget_ms) : L"--", L"fps", n.budget_ms > 0 ? number(L"%.1f ms", n.budget_ms) : L"", text},
             {L"GPU", load.gpu_valid ? number(L"%.0f", load.gpu_busy) : L"--", L"%", load.vram_used && load.vram_budget ? memory(load) : L"", heat(load.gpu_valid ? load.gpu_busy : 0)},
@@ -186,6 +187,10 @@ private:
         // Each bar is one frame; the dashed line is the time the headset gives it.
         const float top = 218, height = 200, bottom = top + height;
         write_text(L"FRAME TIMES", Style::label, x, 182, width, muted);
+        if (n.dlss5 != Dlss5RunState::off) {
+            const bool running = n.dlss5 == Dlss5RunState::running;
+            write_text(running ? L"DLSS 5 RUNNING" : L"DLSS 5 ON, NOT RUNNING", Style::label, x, 182, width, running ? sage : red, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        }
         box(x, top, width, height, deep, .75F);
         double highest = n.budget_ms > 0 ? n.budget_ms * 2.2 : 0;
         if (highest <= 0) for (const auto ms : n.frames) highest = std::max<double>(highest, ms * 1.3);

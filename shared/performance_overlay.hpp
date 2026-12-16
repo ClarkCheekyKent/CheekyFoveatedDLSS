@@ -24,3 +24,8 @@ struct CheekyPerformanceOverlayLoadV1 {
     std::uint64_t vram_used{}, vram_budget{};           // Bytes; 0: unknown.
 };
 using CheekyPerformanceOverlayLoadFn = bool(__cdecl*)(CheekyPerformanceOverlayLoadV1*);
+
+// Whether DLSS 5 is really processing the picture, not just switched on:
+// runtime export CheekyNR_GetRunStateV1. Takes the runtime's lock, as above.
+enum class Dlss5RunState : std::uint32_t { off, waiting, running };
+using CheekyNrRunStateFn = std::uint32_t(__cdecl*)();

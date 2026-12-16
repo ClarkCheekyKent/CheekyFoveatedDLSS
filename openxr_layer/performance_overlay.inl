@@ -32,6 +32,8 @@ DWORD WINAPI work(void* module) {
             if (CheekyFG_GetCadenceV1(&cadence) && cadence.valid) numbers.headset_fps = cadence.unique_fps;
             if (const auto runtime = GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll"))
                 if (const auto load = reinterpret_cast<CheekyPerformanceOverlayLoadFn>(GetProcAddress(runtime, "CheekyPerformanceOverlay_GetLoadV1"))) load(&numbers.load);
+            if (const auto runtime = GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll"))
+                if (const auto run = reinterpret_cast<CheekyNrRunStateFn>(GetProcAddress(runtime, "CheekyNR_GetRunStateV1"))) numbers.dlss5 = static_cast<Dlss5RunState>(run());
             cheeky::performance_card::Image image;
             if (!painter.paint(numbers, mode, image)) break;
             cheeky::performance_card::to_swapchain(image, bgra, srgb);
