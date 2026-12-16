@@ -45,7 +45,11 @@ void set_opt_in(HKEY root, const wchar_t* name, DWORD value) {
 }
 struct OptIn {
     std::wstring name;
-    ~OptIn() { RegDeleteKeyValueW(HKEY_CURRENT_USER, cheeky::layer_host::games_key, name.c_str()); }
+    ~OptIn() {
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, cheeky::layer_host::games_key, name.c_str());
+        // A companion that was open during the test notes where this program is.
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\CheekyFoveatedDLSS\\Companion\\Games", name.c_str());
+    }
 };
 // Runs the command-line tool and returns its exit code and combined output.
 int run_tool(const std::filesystem::path& tool, const std::wstring& arguments, std::string& output) {
