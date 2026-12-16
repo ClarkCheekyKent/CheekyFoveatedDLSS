@@ -28,6 +28,8 @@ WizardStyle=modern
 LicenseFile=..\LICENSE
 CloseApplications=yes
 RestartApplications=no
+; Asks Explorer to refresh its icons, as it can keep showing those of the replaced version.
+ChangesAssociations=yes
 ; Keep the original identity, install path and mutex for upgrades from the old name.
 SetupMutex=CheekyOpenXREyeTrackingSetup
 
