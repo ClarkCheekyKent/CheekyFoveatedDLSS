@@ -53,7 +53,7 @@ struct Tile { const wchar_t* title; std::wstring text; const wchar_t* heading; b
 // What a game is known to do, now or the last time it ran.
 struct GameFacts {
     Seen ray_reconstruction{}, dx11{}, hdr{};
-    bool ray_reconstruction_file{}, no_dlss{}, show_all{};
+    bool ray_reconstruction_file{}, no_dlss{}, show_all{}, uevr{};
 };
 
 // ---- Text ----
@@ -122,6 +122,8 @@ struct View {
         shown[fact::rr] = rr == Seen::yes || (rr == Seen::unknown && facts.ray_reconstruction_file);
         shown[fact::dx11] = facts.dx11 == Seen::yes;
         shown[fact::hdr] = facts.hdr == Seen::yes;
+        shown[fact::uevr] = facts.uevr || status.uevr;
+        shown[fact::afw] = facts.dx11 != Seen::yes && (status.reachable ? status.afw_possible : facts.uevr);
         shown[fact::quad] = status.quad;
         shown[fact::quad_fg] = status.quad_fg;
         shown[fact::full_crop] = status.full_crop;

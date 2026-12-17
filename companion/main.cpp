@@ -124,9 +124,11 @@ void load_details() {
 }
 void refresh_shown() {
     const auto found = app.details.find(app.selected);
-    if (found == app.details.end()) { app.update_shown({}); return; }
+    const auto* game = current_game();
+    const bool uevr = game && !game->uevr.empty();
+    if (found == app.details.end()) { app.update_shown({.uevr = uevr}); return; }
     const auto& details = found->second;
-    app.update_shown({details.ray_reconstruction, details.dx11, details.hdr, (details.dlss.parts & dlss_ray_reconstruction) != 0, details.no_dlss(), details.show_all});
+    app.update_shown({details.ray_reconstruction, details.dx11, details.hdr, (details.dlss.parts & dlss_ray_reconstruction) != 0, details.no_dlss(), details.show_all, uevr});
 }
 void search_dlss(bool again) {
     const auto* game = current_game();

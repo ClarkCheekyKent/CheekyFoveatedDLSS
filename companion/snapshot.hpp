@@ -23,7 +23,8 @@ enum class Seen : DWORD { unknown, no, yes };
 struct QuadView { int number{}, role{}; std::string name, id, generation; };
 struct LoadedDlss { int kind{}; FileVersion version{}; std::filesystem::path path; }; // Kinds as in DlssFiles.
 struct Status {
-    bool running{}, reachable{}, ready{}, detached{}; // detached: turned off in UEVR's menu.
+    bool running{}, reachable{}, ready{}, detached{}; // detached: turned off while the game runs.
+    bool uevr{}, afw_possible{}; // UEVR runs it, and its AFW rendering is on or not known to be off.
     double game_fps{}, headset_fps{};
     std::string message, frame_gen, dlss5, game_dlss;
     std::vector<LoadedDlss> dlss_files; // In the running game.
@@ -98,6 +99,9 @@ inline Status read_status(std::string_view snapshot, bool details = false) {
         const auto feature = parse_number(json_member(api, "reconstruction_feature"));
         if (feature != 0 && status.ray_reconstruction != Seen::yes) status.ray_reconstruction = seen(true, feature == 13);
     }
+    const auto afw = json_member(snapshot, "afw_experiment");
+    status.uevr = json_member(snapshot, "host_supports_afw_projection") == "true";
+    status.afw_possible = status.uevr && (json_member(afw, "rendering_mode_known") != "true" || parse_number(json_member(afw, "rendering_mode")) == 3);
     status.dx11 = seen(status.ready, parse_number(json_member(snapshot, "renderer")) == 0);
     const auto nr = json_member(snapshot, "nr_details");
     status.hdr = seen(parse_number(json_member(nr, "evaluations")) > 0, json_member(nr, "hdr_input") == "true");

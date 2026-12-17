@@ -84,7 +84,8 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
     for (const auto* rows : {&rows::upscaling(), &rows::frame_gen(), &rows::dlss5(), &rows::headset(), &rows::diagnostics()}) check_rows(*rows, keys);
 
     for (const auto& [key, value] : settings_values(Settings{}))
-        require(keys.contains(key) || key.starts_with("Afw") || key == "D3D11D3D12Transport" || key == "FgPacingClock" || key == "FgCarryMissedTicks" ||
+        // The pacing ones no longer do anything.
+        require(keys.contains(key) || key == "FgPacingClock" || key == "FgCarryMissedTicks" ||
             key == "FgPacingHeadroom" || key.starts_with("EyeCalibrationLearned") || key == "QuadSavedSourceCount" || (key.starts_with("QuadView") && key.ends_with("Role")) ||
             key == "SchemaVersion", "Every setting has a place: " + key);
     for (unsigned method = 0; method <= cheeky_fg_previous; ++method)
@@ -114,6 +115,17 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         values["@look"] = 1;
         require(on(rows::dlss5(), "NrAutomaticMask") && !on(rows::dlss5(), "NrPaperWhiteScale"), "An open fold shows its rows");
         require(!on(rows::headset(), "@view1") && on(rows::headset(), "AutoStereoAlignment"), "Views are for games that draw them");
+        require(!on(rows::headset(), "AfwManualCoverage") && !on(rows::headset(), "AfwWarpMargin") && !on(rows::dlss5(), "D3D11D3D12Transport"), "AFW and the transport are for UEVR games");
+        values[fact::uevr] = values[fact::afw] = 1; values["AutoStereoAlignment"] = 1;
+        require(on(rows::dlss5(), "D3D11D3D12Transport") && on(rows::headset(), "AfwManualCoverage") && !on(rows::headset(), "AfwWarpMargin") && on(rows::headset(), "AlignedHeightOffset"), "Per eye, AFW changes nothing");
+        parts::write_afw(values, 1);
+        require(on(rows::headset(), "AfwWarpMargin") && on(rows::headset(), "XOffset") && on(rows::headset(), "HeightOffset") && !on(rows::headset(), "AlignedHeightOffset") &&
+            !on(rows::headset(), "AutoStereoAlignment") && !on(rows::headset(), "InvertStereoXOffset"), "Manual coverage is placed by hand");
+        values["CenterMode"] = 1;
+        require(on(rows::headset(), "XOffset") && !on(rows::headset(), "HeightOffset"), "Also the place without eye tracking");
+        values["CenterMode"] = 0; values["AfwAutomaticCoverage"] = 1;
+        require(parts::read_afw(values) == 2 && !on(rows::headset(), "XOffset") && on(rows::headset(), "AlignedHeightOffset"), "Automatic wins when both are on");
+        parts::write_afw(values, 0);
         values[fact::quad] = values[fact::quad_fg] = 1; values[fact::view(1)] = 3; values[fact::view(2)] = 0; values["ManualQuadViewAssignment"] = 1;
         require(on(rows::headset(), "@view1") && !on(rows::headset(), "@view3") && !on(rows::headset(), "AutoStereoAlignment") && !on(rows::headset(), "@view1.role"), "Quad views get roles");
         require(offered(find(rows::headset(), "@view1"), values, true).size() == 5 && offered(find(rows::headset(), "@view2"), values, true).size() == 4, "Each role is given once");

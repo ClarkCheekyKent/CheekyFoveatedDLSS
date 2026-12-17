@@ -24,6 +24,8 @@ namespace fact {
 inline constexpr char live[] = "@live", // The game answers.
     sr[] = "@sr", rr[] = "@rr", // The presets that apply; both if the game has not shown which it uses.
     dx11[] = "@dx11", hdr[] = "@hdr", // Seen now or the last time. Absent: no, or not known.
+    uevr[] = "@uevr", // UEVR makes it a VR game.
+    afw[] = "@afw", // As above, and UEVR's AFW rendering is on, or may be when the game does not run.
     quad[] = "@quad", // The running game draws separate center views.
     quad_fg[] = "@quad_fg", // As above, and Frame Gen works on each of them.
     full_crop[] = "@full_crop"; // Automatic eye calibration has arrived at the full search.
@@ -109,6 +111,7 @@ inline constexpr Option nr_style[]{{0, L"Standard"}, {1, L"Natural"}, {2, L"Cine
 inline constexpr Option passes[]{{1, L"1"}, {2, L"2"}, {3, L"3"}};
 inline constexpr Option center_mode[]{{0, L"Fixed"}, {1, L"Eye tracking"}, {2, L"Simulated", false, [](const Values&) { return !foveated_dlss::debug_controls; }}};
 inline constexpr Option overlay[]{{0, L"Off"}, {1, L"Compact"}, {2, L"Detailed"}, {3, L"Full"}};
+inline constexpr Option afw[]{{0, L"Per eye (calibrated)"}, {2, L"Automatic"}, {1, L"Manual"}};
 inline constexpr Option pattern[]{{0, L"Figure eight (8 s)"}, {1, L"Slow sweep (20 s)"}, {2, L"Jump every 2 s"}, {3, L"Jump every 8 s"}, {4, L"Tracking loss"}, {5, L"Hold center"}};
 inline constexpr Option calibration[]{{0, L"Automatic"}, {1, L"Standard corners"}, {2, L"Timing tolerant corners"}, {3, L"Full crop search"}, {4, L"By hand"}};
 inline constexpr Option learned[]{{0, L"Nothing yet"}, {1, L"Standard corners"}, {2, L"Timing tolerant corners"}, {3, L"Full crop search"}};
@@ -146,6 +149,9 @@ inline void write_calibration(Values& v, int method) {
     v["ManualStereoMapping"] = method == 4;
     if (method != 4) v["EyeCalibrationMethod"] = method;
 }
+// Older files can have both on; Automatic then wins.
+inline int read_afw(const Values& v) { return is_on(v, "AfwAutomaticCoverage") ? 2 : is_on(v, "AfwManualCoverage"); }
+inline void write_afw(Values& v, int mode) { v["AfwManualCoverage"] = mode == 1; v["AfwAutomaticCoverage"] = mode == 2; }
 }
 
 namespace shown {
@@ -187,9 +193,17 @@ inline bool fixed(V v) { return value_of(v, "CenterMode") == 0 && !quad(v); }
 inline bool gaze(V v) { return value_of(v, "CenterMode") != 0 && !quad(v); }
 inline bool simulated(V v) { return value_of(v, "CenterMode") == 2 && !quad(v); }
 inline bool simulated_jump(V v) { return simulated(v) && (value_of(v, "SimulationPattern") == 2 || value_of(v, "SimulationPattern") == 3); }
-inline bool by_hand(V v) { return !quad(v) && !is_on(v, "AutoStereoAlignment"); }
-inline bool fixed_aligned(V v) { return fixed(v) && is_on(v, "AutoStereoAlignment"); }
-inline bool fixed_manual(V v) { return fixed(v) && !is_on(v, "AutoStereoAlignment"); }
+// With coverage for UEVR's AFW, that places the area instead of the stereo alignment.
+inline bool afw(V v) { return is_on(v, fact::afw) && !quad(v); }
+inline bool afw_automatic(V v) { return afw(v) && parts::read_afw(v) == 2; }
+inline bool afw_manual(V v) { return afw(v) && parts::read_afw(v) == 1; }
+inline bool afw_margin(V v) { return afw(v) && (parts::read_afw(v) != 0 || gaze(v)); }
+inline bool stereo_alignment(V v) { return !quad(v) && !afw_automatic(v) && !afw_manual(v); }
+inline bool by_hand(V v) { return stereo_alignment(v) && !is_on(v, "AutoStereoAlignment"); }
+inline bool fixed_aligned(V v) { return fixed(v) && (afw_automatic(v) || (stereo_alignment(v) && is_on(v, "AutoStereoAlignment"))); }
+inline bool fixed_manual(V v) { return fixed(v) && (afw_manual(v) || by_hand(v)); }
+inline bool stereo_offset(V v) { return afw_manual(v) || (fixed(v) && by_hand(v)); }
+inline bool uevr_dx11(V v) { return is_on(v, fact::uevr) && is_on(v, fact::dx11); }
 inline bool quad_by_hand(V v) { return quad(v) && is_on(v, "ManualQuadViewAssignment"); }
 inline bool quad_automatic(V v) { return quad(v) && !is_on(v, "ManualQuadViewAssignment"); }
 inline bool eyes_by_hand(V v) { return !quad(v) && is_on(v, "ManualStereoMapping"); }
@@ -321,6 +335,7 @@ inline const std::vector<Row>& dlss5() {
         choice("NrOpticalPercent", L"Optical flow resolution", choices::quarter, L"", shown::nr_own_flow),
         choice("NrOpticalGrid", L"Optical flow blocks", choices::flow_grid, L"Smaller blocks follow finer detail.", shown::nr_own_flow),
         needs_game(choice("NrUniversalDepth", L"Depth", choices::nr_depth, L"", shown::universal)),
+        toggle("D3D11D3D12Transport", L"DX11 to DX12 transport", L"Runs the game's DLSS on DX12. DLSS 5 inside the game turns it on by itself.", shown::uevr_dx11),
         heading(L"Look"),
         choice("NrStyle", L"Style", choices::nr_style),
         slider("NrIntensity", L"Intensity", 0, 1, .05F, Unit::percent),
@@ -371,11 +386,15 @@ inline const std::vector<Row>& headset() {
         choice("CenterMode", L"Focus area follows", choices::center_mode, L"Eye tracking needs a headset that has it. Without a signal the area returns to its fixed place.", shown::not_quad),
         choice("SimulationPattern", L"Simulated movement", choices::pattern, L"", shown::simulated),
         toggle("ShowNextJumpTarget", L"Show where it jumps next", L"", shown::simulated_jump),
-        toggle("AutoStereoAlignment", L"Automatic stereo alignment", L"Lines the area up between both eyes.", shown::not_quad),
+        toggle("AutoStereoAlignment", L"Automatic stereo alignment", L"Lines the area up between both eyes.", shown::stereo_alignment),
         slider("AlignedHeightOffset", L"Height offset", -1, 1, .01F, Unit::offset, L"", shown::fixed_aligned),
         slider("HeightOffset", L"Height offset", -1, 1, .01F, Unit::offset, L"", shown::fixed_manual),
-        slider("XOffset", L"Stereo offset", -1, 1, .01F, Unit::offset, L"", shown::fixed_manual),
+        slider("XOffset", L"Stereo offset", -1, 1, .01F, Unit::offset, L"", shown::stereo_offset),
         toggle("InvertStereoXOffset", L"Swap the eyes", L"For packed images with the right eye first.", shown::by_hand),
+        heading(L"AFW in UEVR"),
+        part(choice("AfwManualCoverage", L"Stereo coverage", choices::afw, L"Automatic makes the area cover what both eyes need while AFW draws one of them at a time. With eye tracking it is used when there is no signal.", shown::afw),
+            read_afw, write_afw),
+        slider("AfwWarpMargin", L"Extra margin per edge", 0, .25F, .01F, Unit::percent, L"Share of the whole image. More costs more GPU work.", shown::afw_margin),
         heading(L"Quad views"),
         when(shown::quad, note(L"This game draws four views: a wide one and a sharp center one for each eye. Cheeky has to know which is which.")),
         info("@quad_status", L"Assignment", {}, shown::quad),
