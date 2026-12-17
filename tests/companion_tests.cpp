@@ -637,22 +637,26 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         const std::atomic<bool> go{};
         auto found = find_dlss(game, go).vr;
         std::sort(found.copies.begin(), found.copies.end());
-        require(found.game && found.copies == std::vector<fs::path>{library, other} && uses_openvr(shooter, found.copies), "The 64-bit copies that belong to the game, not those of mods");
+        const auto uses = [](const fs::path& program, std::vector<fs::path> copies) { OpenVr vr{std::move(copies)}; read_program(vr, program); return vr; };
+        read_program(found, shooter);
+        require(found.only_steamvr() && found.copies == std::vector<fs::path>{library, other}, "The 64-bit copies that belong to the game, not those of mods");
         write(programs / "flat.exe", binary("flat"));
         write(programs / "both.exe", binary("openvr_api.dll openxr_loader.dll"));
         write(programs / "old.exe", binary("openvr_api.dll", IMAGE_FILE_MACHINE_I386));
-        require(!uses_openvr(programs / "flat.exe", found.copies) && !uses_openvr(programs / "both.exe", found.copies) && !uses_openvr(programs / "old.exe", found.copies) && !uses_openvr(shooter, {}),
-            "Not a flat game that only has the file, one that also knows OpenXR, or a 32-bit one");
+        require(!uses(programs / "flat.exe", found.copies).game && !uses(programs / "old.exe", found.copies).game && !uses(shooter, {}).game,
+            "Not a flat game that only has the file, or a 32-bit one");
+        const auto both = uses(programs / "both.exe", found.copies);
+        require(both.game && both.openxr && !both.only_steamvr(), "A game that knows both starts in SteamVR");
         write(root / "Unity" / "Shooter.exe", binary("stub")); write(root / "Unity" / "Shooter_Data" / "Plugins" / openvr_file, valve);
-        require(uses_openvr(root / "Unity" / "Shooter.exe", {root / "Unity" / "Shooter_Data" / "Plugins" / openvr_file}), "Unity keeps it in its data folder");
+        require(uses(root / "Unity" / "Shooter.exe", {root / "Unity" / "Shooter_Data" / "Plugins" / openvr_file}).only_steamvr(), "Unity keeps it in its data folder");
         write(second / "openxr_loader.dll", "");
-        require(!find_dlss(game, go).vr.game, "A game that ships both is an OpenXR game");
+        require(find_dlss(game, go).vr.openxr, "A game that has both files");
         fs::remove(second / "openxr_loader.dll");
         fs::create_directories(game / "extension" / "internal"); write(game / "extension" / "internal" / "openxr_loader.dll", "");
         fs::create_directories(game / "system" / "x64"); write(game / "system" / "x64" / openvr_file, valve);
         const std::atomic<bool> halted{true};
         const auto early = find_dlss(game, halted).vr;
-        require(find_dlss(game, go).vr.game && find_dlss(game, go).vr.copies.size() == 3 && early.game && early.copies == std::vector<fs::path>{game / "system" / "x64" / openvr_file},
+        require(!find_dlss(game, go).vr.openxr && find_dlss(game, go).vr.copies.size() == 3 && early.copies == std::vector<fs::path>{game / "system" / "x64" / openvr_file},
             "A mod's OpenXR does not count, and the usual places are found even when the search ends early");
         fs::remove_all(game / "system");
 
@@ -666,6 +670,19 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         setup.vr = state();
         auto problems = find_problems(setup, fine);
         require(problems.size() == 1 && problems[0].fix == Fix::opencomposite && !problems[0].harmless, "Which is an error the app can fix");
+        require(problems[0].title == L"This game uses SteamVR, not OpenXR", "It has no OpenXR");
+        setup.vr.openxr = true;
+        require(find_problems(setup, fine)[0].title == L"This game starts in SteamVR", "Or it has, but SteamVR comes first");
+        setup.vr.game = setup.vr.openxr = false;
+        problems = find_problems(setup, fine);
+        require(problems.size() == 1 && problems[0].harmless && problems[0].fix == Fix::opencomposite, "A game that only has the file can still get it");
+        setup.vr.seen = true;
+        require(setup.vr.needs_opencomposite() && !find_problems(setup, fine)[0].harmless, "Once SteamVR was in it, it is a problem again");
+        setup.vr.works = true;
+        require(!setup.vr.needs_opencomposite() && find_problems(setup, fine).empty(), "Unless it was then seen on OpenXR");
+        setup.vr = state();
+        write(root / "vrclient_Cheeky Test Shooter.txt", "log");
+        require(steamvr_time(root, shooter) > 0 && !steamvr_time(root, library) && !steamvr_time({}, shooter), "SteamVR's log of a program");
         setup.uevr = root / "profile"; problems = find_problems(setup, fine);
         require(std::none_of(problems.begin(), problems.end(), [](const Problem& problem) { return problem.fix == Fix::opencomposite; }), "Not with UEVR");
         setup.uevr.clear();

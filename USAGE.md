@@ -113,7 +113,8 @@ with Cheeky's UEVR plugin. They can be changed while the game runs or before it 
   selected game: an older Cheeky in its folder, a missing DLSS 5 file and the OpenXR
   layer. **Clean up** moves an older Cheeky from the game's
   folder to the Recycle Bin, after showing the list.
-- The OpenXR layer cannot load in a game that only uses SteamVR. Overview and
+- The OpenXR layer cannot load in a game that runs in SteamVR. Some games know both
+  and try SteamVR first, such as many Unreal Engine 4 games. Overview and
   **Diagnostics** say so, and **Install OpenComposite** downloads the newest build from
   https://github.com/ClarkCheekyKent/OpenComposite/releases and puts it in the game's
   folder. The game's own file stays beside it as `openvr_api.dll_bak`. **Roll back** in

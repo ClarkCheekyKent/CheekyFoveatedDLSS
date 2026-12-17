@@ -64,7 +64,7 @@ inline DlssFiles find_dlss(const std::filesystem::path& folder, const std::atomi
     DlssFiles result;
     fs::recursive_directory_iterator entry(folder, fs::directory_options::skip_permission_denied, error), end;
     if (folder.empty() || error) return result;
-    bool complete = true, openxr{};
+    bool complete = true;
     result.vr.copies = usual_openvr(folder, beside);
     for (; entry != end; entry.increment(error)) {
         if (error || stop || std::chrono::steady_clock::now() > end_time) { complete = false; break; }
@@ -78,7 +78,7 @@ inline DlssFiles find_dlss(const std::filesystem::path& folder, const std::atomi
             auto& copies = result.vr.copies;
             if (std::find(copies.begin(), copies.end(), entry->path()) == copies.end() && is_game_openvr(entry->path(), folder)) copies.push_back(entry->path());
         } else if (is_openxr_file(lower(name))) {
-            openxr = true;
+            result.vr.openxr = true;
         } else if (const auto part = dlss_part(name)) {
             result.parts |= part;
             for (int kind = 0; kind < 3; ++kind) {
@@ -89,7 +89,6 @@ inline DlssFiles find_dlss(const std::filesystem::path& folder, const std::atomi
         }
     }
     if (error) complete = false;
-    result.vr.game = !openxr && !result.vr.copies.empty(); // As far as the folder says.
     result.read_versions();
     result.state = result.parts ? GameDlss::found : complete ? GameDlss::none : GameDlss::unknown;
     return result;
@@ -112,18 +111,35 @@ inline std::uint64_t dlss_stamp(const std::filesystem::path& executable) {
     const auto program = std::filesystem::last_write_time(executable, error).time_since_epoch().count();
     if (error) return 0;
     const auto folder = std::filesystem::last_write_time(executable.parent_path(), error).time_since_epoch().count();
-    constexpr std::uint64_t format = 3; // Of what is kept.
+    constexpr std::uint64_t format = 4; // Of what is kept.
     return error ? 0 : format + static_cast<std::uint64_t>(program) * 31 + static_cast<std::uint64_t>(folder) + std::hash<std::wstring>{}(lower(executable.wstring()));
+}
+// The start of the last run in which Cheeky's layer was in the game and SteamVR was not. 0: none.
+inline std::uint64_t openxr_time(const std::wstring& executable) {
+    std::uint64_t value{};
+    DWORD bytes = sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER, dlss_subkey(executable).c_str(), L"OpenXrTime", RRF_RT_REG_QWORD, nullptr, &value, &bytes) == ERROR_SUCCESS ? value : 0;
+}
+// For a running game that has its own openvr_api.dll.
+inline void note_openxr(const std::filesystem::path& executable, DWORD pid) {
+    const auto name = executable.filename().wstring();
+    const Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    const auto started = process ? creation_time(process.value) : 0;
+    if (!started || !valid_executable_name(name) || started <= openxr_time(name) || steamvr_time(steam_logs(), executable) >= started) return;
+    RegSetKeyValueW(HKEY_CURRENT_USER, dlss_subkey(name).c_str(), L"OpenXrTime", REG_QWORD, &started, sizeof(started));
 }
 inline void read_openvr(DlssFiles& found, const std::filesystem::path& executable) {
     const auto name = executable.filename().wstring();
     std::error_code error;
     const auto recorded = recorded_opencomposite(dlss_subkey(name).c_str());
     read_openvr(found.vr, recorded);
-    // The layer's log says that Cheeky was in it already, without any OpenComposite.
+    const auto steamvr = steamvr_time(steam_logs(), executable);
+    found.vr.seen = steamvr != 0;
+    // The layer's log says that Cheeky was in it already. That counts without any OpenComposite, and
+    // without SteamVR: a game that finds no headset there can go on to OpenXR.
     const bool replaced = !recorded.sha256.empty() || std::any_of(found.vr.copies.begin(), found.vr.copies.end(), [&](const auto& file) { return std::filesystem::exists(backup_of(file), error); });
     found.vr.works = std::filesystem::is_directory(uevr_folder(name), error) ||
-        (!replaced && std::filesystem::exists(settings_directory(lower(name)) / L"CheekyFoveatedDLSS-OpenXR.log", error));
+        openxr_time(name) > steamvr || (!replaced && !steamvr && std::filesystem::exists(settings_directory(lower(name)) / L"CheekyFoveatedDLSS-OpenXR.log", error));
 }
 inline DlssFiles game_dlss(const std::filesystem::path& executable, bool again, const std::atomic<bool>& stop) {
     const auto key = dlss_subkey(executable.filename().wstring());
@@ -148,11 +164,12 @@ inline DlssFiles game_dlss(const std::filesystem::path& executable, bool again, 
             kept.vr.copies.emplace_back(copies.substr(at, to - at));
         }
         kept.vr.game = dlss_flag(executable.filename().wstring(), L"OpenVrGame");
+        kept.vr.openxr = dlss_flag(executable.filename().wstring(), L"OpenXrToo");
         read_openvr(kept, executable);
         if (there) return kept;
     }
     auto result = find_dlss(game_folder(executable), stop, executable.parent_path());
-    result.vr.game = result.vr.game && uses_openvr(executable, result.vr.copies);
+    read_program(result.vr, executable);
     read_openvr(result, executable);
     if (stop) return result;
     for (int kind = 0; kind < 3; ++kind) {
@@ -163,6 +180,7 @@ inline DlssFiles game_dlss(const std::filesystem::path& executable, bool again, 
     for (const auto& file : result.vr.copies) copies += (copies.empty() ? L"" : L"|") + file.wstring();
     RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"OpenVr", REG_SZ, copies.c_str(), static_cast<DWORD>((copies.size() + 1) * sizeof(wchar_t)));
     set_dlss_flag(executable.filename().wstring(), L"OpenVrGame", result.vr.game);
+    set_dlss_flag(executable.filename().wstring(), L"OpenXrToo", result.vr.openxr);
     // A search that ran out of time is not repeated until something changes or the user asks.
     set_dlss_flag(executable.filename().wstring(), L"Incomplete", result.state == GameDlss::unknown);
     if (RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"Files", REG_DWORD, &result.parts, sizeof(result.parts)) == ERROR_SUCCESS)

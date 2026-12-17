@@ -607,8 +607,9 @@ float draw_hint(const Game& game, float x, float y, float width) {
     const bool held = held_off(game), steamvr = !live && !game.pid && !uevr && game.enabled && app.details[game.executable].dlss.vr.needs_opencomposite();
     const std::wstring text = live ? std::wstring(L"Live. Changes reach the game as you make them.") + (held ? L" The OpenXR layer is off from the next start." : L"")
         : game.pid ? (app.status.detached ? L"The game is running, but Cheeky is off in UEVR's menu." : L"The game is running, but Cheeky in it is not answering yet.")
+        : steamvr ? std::wstring(app.details[game.executable].dlss.vr.only_steamvr() ? L"This game uses SteamVR, not OpenXR, so Cheeky cannot load in it yet." : L"This game starts in SteamVR, where Cheeky cannot load.") +
+            L" OpenComposite makes it run on OpenXR. You can roll back in Diagnostics."
         : starting(game.executable) ? (uevr ? L"Starting the game. Inject UEVR once it runs, and this page connects by itself." : L"Starting the game. This can take a minute.")
-        : steamvr ? L"This game uses SteamVR, not OpenXR, so Cheeky cannot load in it yet. OpenComposite makes it run on OpenXR. You can roll back in Diagnostics."
         : held && app.windows_layer == LayerState::missing ? L"Cheeky's OpenXR layer is not installed. Run CheekyOpenXRSetup.exe again."
         : held ? L"The OpenXR layer is off, so Cheeky does not start in any OpenXR game. Turn it on at the bottom left."
         : game.enabled && uevr ? L"You're set. Press Launch, then inject UEVR as usual. This page connects by itself. Changes save as you make them."
@@ -1093,7 +1094,10 @@ void receive_update() {
     if (!app.worker->take(update)) return;
     app.games = std::move(update.games);
     read_layer(); // Other tools can change it too.
-    for (const auto& game : app.games) if (game.pid && game.executable == app.launching) app.launching.clear();
+    for (const auto& game : app.games) if (game.pid) {
+        if (game.executable == app.launching) app.launching.clear();
+        if (game.uevr.empty() && app.details[game.executable].dlss.vr.original) note_openxr(game.path, game.pid);
+    }
     app.redraw();
     inspect_games();
     for (const auto& [launcher, program] : update.replaced) if (app.selected == launcher) { select_game(program); return; }

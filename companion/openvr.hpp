@@ -10,12 +10,15 @@ namespace cheeky::companion {
 inline constexpr wchar_t openvr_file[] = L"openvr_api.dll";
 struct OpenVr {
     std::vector<std::filesystem::path> copies; // The game's own places for it, 64-bit. Not those of other mods.
-    bool game{};                               // The program uses them, and not OpenXR.
+    bool game{};                               // The program uses them.
+    bool openxr{};                             // It knows OpenXR too. Unreal Engine 4 still tries SteamVR first.
     // The rest is read again each time.
     bool original{}, installed{}, can_roll_back{};
-    bool works{};                              // Played another way: with UEVR, or a mod's own OpenXR.
+    bool works{};                              // Played another way: with UEVR, or seen on OpenXR without SteamVR.
+    bool seen{};                               // SteamVR has a log of the program.
     FileVersion version{};                     // Of what this app installed.
-    bool needs_opencomposite() const { return game && original && !works; }
+    bool needs_opencomposite() const { return (game || seen) && original && !works; }
+    bool only_steamvr() const { return game && !openxr; }
     bool operator==(const OpenVr&) const = default;
 };
 
@@ -91,12 +94,24 @@ inline std::vector<std::filesystem::path> usual_openvr(const std::filesystem::pa
 }
 // Flat games can have the file too, but then their program does not mention it.
 // Unity's program is only a stub, and its plugins are in a folder named after it.
-inline bool uses_openvr(const std::filesystem::path& program, const std::vector<std::filesystem::path>& copies) {
-    if (copies.empty() || !is_x64_file(program)) return false;
+inline void read_program(OpenVr& vr, const std::filesystem::path& program) {
+    vr.game = false;
+    if (vr.copies.empty() || !is_x64_file(program)) return;
     const auto data = lower((program.parent_path() / (program.stem().wstring() + L"_Data")).wstring()) + L'\\';
-    if (std::any_of(copies.begin(), copies.end(), [&](const auto& file) { return lower(file.wstring()).starts_with(data); })) return true;
+    vr.game = std::any_of(vr.copies.begin(), vr.copies.end(), [&](const auto& file) { return lower(file.wstring()).starts_with(data); });
     const auto found = names_in(program, {"openvr_api", "openxr_loader", "xrNegotiateLoaderRuntimeInterface"});
-    return found[0] && !found[1] && !found[2];
+    vr.game = vr.game || found[0];
+    vr.openxr = vr.openxr || found[1] || found[2];
+}
+// When SteamVR last started in the program, by the log that it writes for each. 0: never.
+inline std::uint64_t steamvr_time(const std::filesystem::path& logs, const std::filesystem::path& program) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (logs.empty() || !GetFileAttributesExW((logs / (L"vrclient_" + program.stem().wstring() + L".txt")).c_str(), GetFileExInfoStandard, &data)) return 0;
+    return std::uint64_t{data.ftLastWriteTime.dwHighDateTime} << 32 | data.ftLastWriteTime.dwLowDateTime;
+}
+inline std::filesystem::path steam_logs() {
+    const auto steam = registry_text(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath");
+    return steam.empty() ? std::filesystem::path{} : std::filesystem::path(steam) / L"logs";
 }
 
 // ---- What this app installed ----
