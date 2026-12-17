@@ -120,20 +120,15 @@ inline std::vector<Layer> openxr_layers() {
     return layers;
 }
 
-// UEVR's own folder for a game, whether or not Cheeky is in it.
-inline std::filesystem::path uevr_folder(const std::wstring& executable) {
-    std::wstring roaming(32768, L'\0');
-    roaming.resize(std::min<std::size_t>(GetEnvironmentVariableW(L"APPDATA", roaming.data(), static_cast<DWORD>(roaming.size())), roaming.size() - 1));
-    return roaming.empty() ? std::filesystem::path{} : std::filesystem::path(roaming) / L"UnrealVRMod" / std::filesystem::path(executable).stem();
-}
 
 // ---- Problems ----
-enum class Fix { none, turn_on, layer_on, layer_off, clean_up, download_nr, use_uevr };
+enum class Fix { none, turn_on, layer_on, layer_off, clean_up, download_nr, use_uevr, opencomposite, update_opencomposite, roll_back };
 struct Problem {
     std::wstring title, text;
     Fix fix{};
     std::vector<std::filesystem::path> files; // For clean_up and use_uevr.
     bool harmless{};                          // Good to know, nothing to repair.
+    Fix also{};                               // A second choice.
 };
 struct SetupCheck {
     std::wstring executable;
@@ -141,6 +136,8 @@ struct SetupCheck {
     bool enabled{}, running{}, nr_on{};
     std::filesystem::path uevr; // As in Game.
     bool layer_off{};           // By the app's own switch.
+    OpenVr vr;
+    FileVersion opencomposite{}; // The newest there is, if it was looked up.
     bool operator==(const SetupCheck&) const = default;
 };
 inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vector<Layer>& layers) {
@@ -175,6 +172,14 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
     // Only one can have the game, and the layer is there first.
     if (const auto profile = uevr ? game.uevr : uevr_folder(game.executable); opted_in(game.executable) && uevr_enabled(profile))
         problems.push_back({L"Cheeky is on in two ways", L"Both this app and UEVR's menu would start Cheeky in this game, and only one of them can. If you play it with UEVR, let UEVR do it.", Fix::use_uevr, {profile}});
+    if (game.vr.needs_opencomposite() && !uevr)
+        problems.push_back({L"This game uses SteamVR, not OpenXR", L"Cheeky cannot load in it like this. OpenComposite makes the game run on OpenXR. The game's own openvr_api.dll stays beside it as openvr_api.dll_bak, so you can roll back.", Fix::opencomposite});
+    else if (game.vr.installed && game.vr.can_roll_back) {
+        const bool known = game.vr.version != FileVersion{}, newer = known && game.vr.version < game.opencomposite;
+        problems.push_back({L"OpenComposite " + (known ? version_name(game.vr.version) + L" " : std::wstring{}) + L"is installed",
+            (newer ? L"Version " + version_name(game.opencomposite) + L" is available. " : std::wstring{}) + L"It makes this game run on OpenXR. A game update or Steam's file check can undo that. Then install it again here.",
+            newer ? Fix::update_opencomposite : Fix::roll_back, {}, true, newer ? Fix::roll_back : Fix::none});
+    }
     if (!game.path.empty()) {
         const auto folder = game.path.parent_path();
         const auto files = old_cheeky(folder);

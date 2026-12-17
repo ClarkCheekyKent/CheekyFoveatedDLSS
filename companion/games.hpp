@@ -2,6 +2,8 @@
 // The companion's game list, and where games find NVIDIA's files.
 #include "client.hpp"
 #include "../src/runtime_search.hpp"
+#include <set>
+#include <tlhelp32.h>
 #pragma comment(lib, "version.lib")
 
 namespace cheeky::companion {
@@ -30,6 +32,20 @@ inline std::wstring version_text(const std::filesystem::path& file, const wchar_
     result.erase(0, result.find_first_not_of(L' '));
     result.erase(result.find_last_not_of(L' ') + 1);
     return result;
+}
+// UEVR's own folder for a game, whether or not Cheeky is in it.
+inline std::filesystem::path uevr_folder(const std::wstring& executable) {
+    std::wstring roaming(32768, L'\0');
+    roaming.resize(std::min<std::size_t>(GetEnvironmentVariableW(L"APPDATA", roaming.data(), static_cast<DWORD>(roaming.size())), roaming.size() - 1));
+    return roaming.empty() ? std::filesystem::path{} : std::filesystem::path(roaming) / L"UnrealVRMod" / std::filesystem::path(executable).stem();
+}
+// The names of all running programs, in lower case.
+inline std::set<std::wstring> running_programs() {
+    std::set<std::wstring> names;
+    const Handle list(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    PROCESSENTRY32W entry{sizeof(entry)};
+    if (list) for (BOOL more = Process32FirstW(list.value, &entry); more; more = Process32NextW(list.value, &entry)) names.insert(lower(entry.szExeFile));
+    return names;
 }
 using FileVersion = std::array<unsigned, 4>; // All 0: unknown.
 inline FileVersion file_version(const std::filesystem::path& file) {

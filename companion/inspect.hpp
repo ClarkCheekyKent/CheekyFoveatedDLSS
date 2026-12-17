@@ -2,6 +2,7 @@
 // What the companion learns from a game's own files: its icon, and whether the
 // game brings NVIDIA DLSS. Both are read away from the window's thread.
 #include "games.hpp"
+#include "openvr.hpp"
 #include "ui/picture.hpp"
 #include <atomic>
 #include <chrono>
@@ -26,6 +27,7 @@ struct DlssFiles {
     DWORD parts{};
     std::array<std::filesystem::path, 3> files; // Super Resolution, Ray Reconstruction, frame generation.
     std::array<FileVersion, 3> versions{};
+    OpenVr vr; // Found on the same way through the game's folder.
     void read_versions() { for (int kind = 0; kind < 3; ++kind) versions[kind] = files[kind].empty() ? FileVersion{} : file_version(files[kind]); }
 };
 inline constexpr const wchar_t* dlss_names[]{L"nvngx_dlss.dll", L"nvngx_dlssd.dll", fg_file};
@@ -62,7 +64,8 @@ inline DlssFiles find_dlss(const std::filesystem::path& folder, const std::atomi
     DlssFiles result;
     fs::recursive_directory_iterator entry(folder, fs::directory_options::skip_permission_denied, error), end;
     if (folder.empty() || error) return result;
-    bool complete = true;
+    bool complete = true, openxr{};
+    result.vr.copies = usual_openvr(folder, beside);
     for (; entry != end; entry.increment(error)) {
         if (error || stop || std::chrono::steady_clock::now() > end_time) { complete = false; break; }
         const auto name = entry->path().filename().wstring();
@@ -70,7 +73,12 @@ inline DlssFiles find_dlss(const std::filesystem::path& folder, const std::atomi
         if (entry->is_directory(ignored)) {
             // Copies that belong to a mod say nothing about the game.
             const auto lowered = lower(name);
-            if (entry.depth() >= deepest || lowered == L"cheekyfoveateddlss" || lowered == L"qvfr") entry.disable_recursion_pending();
+            if (entry.depth() >= deepest || lowered == L"cheekyfoveateddlss" || lowered == L"qvfr" || (lowered == L"internal" && lower(entry->path().parent_path().filename().wstring()) == L"extension")) entry.disable_recursion_pending();
+        } else if (lower(name) == openvr_file) {
+            auto& copies = result.vr.copies;
+            if (std::find(copies.begin(), copies.end(), entry->path()) == copies.end() && is_game_openvr(entry->path(), folder)) copies.push_back(entry->path());
+        } else if (is_openxr_file(lower(name))) {
+            openxr = true;
         } else if (const auto part = dlss_part(name)) {
             result.parts |= part;
             for (int kind = 0; kind < 3; ++kind) {
@@ -81,6 +89,7 @@ inline DlssFiles find_dlss(const std::filesystem::path& folder, const std::atomi
         }
     }
     if (error) complete = false;
+    result.vr.game = !openxr && !result.vr.copies.empty(); // As far as the folder says.
     result.read_versions();
     result.state = result.parts ? GameDlss::found : complete ? GameDlss::none : GameDlss::unknown;
     return result;
@@ -103,8 +112,18 @@ inline std::uint64_t dlss_stamp(const std::filesystem::path& executable) {
     const auto program = std::filesystem::last_write_time(executable, error).time_since_epoch().count();
     if (error) return 0;
     const auto folder = std::filesystem::last_write_time(executable.parent_path(), error).time_since_epoch().count();
-    constexpr std::uint64_t format = 2; // Of what is kept.
+    constexpr std::uint64_t format = 3; // Of what is kept.
     return error ? 0 : format + static_cast<std::uint64_t>(program) * 31 + static_cast<std::uint64_t>(folder) + std::hash<std::wstring>{}(lower(executable.wstring()));
+}
+inline void read_openvr(DlssFiles& found, const std::filesystem::path& executable) {
+    const auto name = executable.filename().wstring();
+    std::error_code error;
+    const auto recorded = recorded_opencomposite(dlss_subkey(name).c_str());
+    read_openvr(found.vr, recorded);
+    // The layer's log says that Cheeky was in it already, without any OpenComposite.
+    const bool replaced = !recorded.sha256.empty() || std::any_of(found.vr.copies.begin(), found.vr.copies.end(), [&](const auto& file) { return std::filesystem::exists(backup_of(file), error); });
+    found.vr.works = std::filesystem::is_directory(uevr_folder(name), error) ||
+        (!replaced && std::filesystem::exists(settings_directory(lower(name)) / L"CheekyFoveatedDLSS-OpenXR.log", error));
 }
 inline DlssFiles game_dlss(const std::filesystem::path& executable, bool again, const std::atomic<bool>& stop) {
     const auto key = dlss_subkey(executable.filename().wstring());
@@ -115,7 +134,7 @@ inline DlssFiles game_dlss(const std::filesystem::path& executable, bool again, 
     if (!again && RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"Stamp", RRF_RT_REG_QWORD, nullptr, &saved, &saved_bytes) == ERROR_SUCCESS && saved == stamp &&
         RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"Files", RRF_RT_REG_DWORD, nullptr, &parts, &parts_bytes) == ERROR_SUCCESS)
     {
-        DlssFiles kept{parts ? GameDlss::found : GameDlss::none, parts};
+        DlssFiles kept{parts ? GameDlss::found : dlss_flag(executable.filename().wstring(), L"Incomplete") ? GameDlss::unknown : GameDlss::none, parts};
         std::error_code error;
         bool there = true;
         for (int kind = 0; kind < 3; ++kind) {
@@ -123,15 +142,30 @@ inline DlssFiles game_dlss(const std::filesystem::path& executable, bool again, 
             there = there && (kept.files[kind].empty() || std::filesystem::exists(kept.files[kind], error));
         }
         kept.read_versions(); // Another tool may have replaced a file.
+        const auto copies = registry_text(HKEY_CURRENT_USER, key.c_str(), L"OpenVr");
+        for (std::size_t at = 0, to; at < copies.size(); at = to + 1) {
+            to = std::min(copies.find(L'|', at), copies.size());
+            kept.vr.copies.emplace_back(copies.substr(at, to - at));
+        }
+        kept.vr.game = dlss_flag(executable.filename().wstring(), L"OpenVrGame");
+        read_openvr(kept, executable);
         if (there) return kept;
     }
-    const auto result = find_dlss(game_folder(executable), stop, executable.parent_path());
-    for (int kind = 0; kind < 3 && result.state != GameDlss::unknown; ++kind) {
+    auto result = find_dlss(game_folder(executable), stop, executable.parent_path());
+    result.vr.game = result.vr.game && uses_openvr(executable, result.vr.copies);
+    read_openvr(result, executable);
+    if (stop) return result;
+    for (int kind = 0; kind < 3; ++kind) {
         const auto file = result.files[kind].wstring();
         RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), dlss_names[kind], REG_SZ, file.c_str(), static_cast<DWORD>((file.size() + 1) * sizeof(wchar_t)));
     }
-    if (result.state != GameDlss::unknown &&
-        RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"Files", REG_DWORD, &result.parts, sizeof(result.parts)) == ERROR_SUCCESS)
+    std::wstring copies; // No file name has a | in it.
+    for (const auto& file : result.vr.copies) copies += (copies.empty() ? L"" : L"|") + file.wstring();
+    RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"OpenVr", REG_SZ, copies.c_str(), static_cast<DWORD>((copies.size() + 1) * sizeof(wchar_t)));
+    set_dlss_flag(executable.filename().wstring(), L"OpenVrGame", result.vr.game);
+    // A search that ran out of time is not repeated until something changes or the user asks.
+    set_dlss_flag(executable.filename().wstring(), L"Incomplete", result.state == GameDlss::unknown);
+    if (RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"Files", REG_DWORD, &result.parts, sizeof(result.parts)) == ERROR_SUCCESS)
         RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"Stamp", REG_QWORD, &stamp, sizeof(stamp));
     return result;
 }

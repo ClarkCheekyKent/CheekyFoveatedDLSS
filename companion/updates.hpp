@@ -4,13 +4,25 @@
 // (src/launcher/update_check.cpp and install.cpp); see THIRD-PARTY.txt.
 #include "json.hpp"
 #include "nvidia_files.hpp"
+#include "openvr.hpp"
 #include "../shared/version.h"
 #include <optional>
 #include <shellapi.h>
 
 namespace cheeky::companion {
-inline constexpr wchar_t releases_host[] = L"api.github.com", releases_path[] = L"/repos/ClarkCheekyKent/CheekyFoveatedDLSS/releases?per_page=100", downloads_host[] = L"github.com";
-inline constexpr std::string_view release_site = "https://github.com", release_pages = "https://github.com/ClarkCheekyKent/CheekyFoveatedDLSS/releases/";
+inline constexpr wchar_t releases_host[] = L"api.github.com", downloads_host[] = L"github.com";
+inline constexpr std::string_view release_site = "https://github.com";
+enum class Asset { none, zip, file }; // A file of its own is better than one in a ZIP.
+struct Project {
+    const wchar_t* releases;
+    std::string_view pages;
+    Asset (*asset)(std::string_view name);
+};
+inline constexpr Project cheeky_project{L"/repos/ClarkCheekyKent/CheekyFoveatedDLSS/releases?per_page=100", "https://github.com/ClarkCheekyKent/CheekyFoveatedDLSS/releases/", [](std::string_view name) {
+    return name.starts_with("CheekyOpenXRSetup") && name.ends_with(".exe") ? Asset::file
+        : name.starts_with("CheekyFoveatedDLSS-") && name.find("-Standalone") != name.npos && name.ends_with(".zip") ? Asset::zip : Asset::none; }};
+inline constexpr Project opencomposite_project{L"/repos/ClarkCheekyKent/OpenComposite/releases?per_page=100", "https://github.com/ClarkCheekyKent/OpenComposite/releases/",
+    [](std::string_view name) { return name == "openvr_api-x64.dll" ? Asset::file : Asset::none; }};
 inline constexpr std::uint32_t largest_update = 256U << 20; // Far more than a release.
 
 struct Release {
@@ -19,23 +31,10 @@ struct Release {
     std::uint32_t size{};
     bool zip{}; // With the installer in it.
 };
-// The numbers at the start of "v0.7.0" or "0.8.0.1-beta". All 0 without any.
-inline FileVersion parse_version(std::string_view text) {
-    if (!text.empty() && (text.front() == 'v' || text.front() == 'V')) text.remove_prefix(1);
-    FileVersion version{};
-    for (auto& number : version) {
-        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), number);
-        if (error != std::errc{}) return {};
-        text.remove_prefix(end - text.data());
-        if (text.size() < 2 || text.front() != '.' || text[1] < '0' || text[1] > '9') break;
-        text.remove_prefix(1);
-    }
-    return version;
-}
-// One of this project's own release addresses, of plain characters only.
-inline bool release_address(std::string_view url, std::string_view kind) {
-    if (!url.starts_with(release_pages) || url.size() > 512 || url.find("..") != url.npos || !url.substr(release_pages.size()).starts_with(kind)) return false;
-    return std::all_of(url.begin() + release_pages.size(), url.end(), [](char c) { return isalnum(static_cast<unsigned char>(c)) || std::string_view("-_./+").find(c) != std::string_view::npos; });
+// One of the project's own release addresses, of plain characters only.
+inline bool release_address(std::string_view url, std::string_view pages, std::string_view kind) {
+    if (!url.starts_with(pages) || url.size() > 512 || url.find("..") != url.npos || !url.substr(pages.size()).starts_with(kind)) return false;
+    return std::all_of(url.begin() + pages.size(), url.end(), [](char c) { return isalnum(static_cast<unsigned char>(c)) || std::string_view("-_./+").find(c) != std::string_view::npos; });
 }
 // GitHub may or may not put each value on a line of its own.
 inline std::string without_spaces(std::string_view json) {
@@ -50,35 +49,34 @@ inline std::string without_spaces(std::string_view json) {
     }
     return text;
 }
-// The highest version with an installer that GitHub knows the SHA-256 of, whatever
+// The highest version with a file for this app that GitHub knows the SHA-256 of, whatever
 // the order of the list. Throws when this is not a list of releases.
-inline std::optional<Release> newest_release(std::string_view json, bool test_versions) {
+inline std::optional<Release> newest_release(std::string_view json, bool test_versions, const Project& project = cheeky_project) {
     const auto list = without_spaces(json);
     if (!list.starts_with('[')) throw std::runtime_error("GitHub's answer is not a list of releases.");
     std::optional<Release> newest;
     for (const auto entry : json_objects(list)) {
         if (json_member(entry, "draft") != "false" || (!test_versions && json_member(entry, "prerelease") != "false")) continue;
         Release release{parse_version(json_text(json_member(entry, "tag_name"))), json_text(json_member(entry, "html_url"))};
-        if (release.version == FileVersion{} || (newest && release.version <= newest->version) || !release_address(release.page, "tag/")) continue;
+        if (release.version == FileVersion{} || (newest && release.version <= newest->version) || !release_address(release.page, project.pages, "tag/")) continue;
         for (const auto asset : json_objects(json_member(entry, "assets"))) {
             const auto name = json_text(json_member(asset, "name")), digest = json_text(json_member(asset, "digest")), address = json_text(json_member(asset, "browser_download_url"));
-            const bool installer = name.starts_with("CheekyOpenXRSetup") && name.ends_with(".exe");
-            const bool zip = name.starts_with("CheekyFoveatedDLSS-") && name.find("-Standalone") != name.npos && name.ends_with(".zip");
+            const auto kind = project.asset(name);
             const auto size = parse_number(json_member(asset, "size"));
-            if ((!installer && !zip) || (zip && !release.download.empty()) || !digest.starts_with("sha256:") || digest.size() != 71 || size < 1 || size > largest_update || !release_address(address, "download/")) continue;
-            release.download = address; release.sha256 = digest.substr(7); release.size = static_cast<std::uint32_t>(size); release.zip = zip;
+            if (kind == Asset::none || (kind == Asset::zip && !release.download.empty()) || !digest.starts_with("sha256:") || digest.size() != 71 || size < 1 || size > largest_update || !release_address(address, project.pages, "download/")) continue;
+            release.download = address; release.sha256 = digest.substr(7); release.size = static_cast<std::uint32_t>(size); release.zip = kind == Asset::zip;
         }
         if (!release.download.empty()) newest = std::move(release);
     }
     return newest;
 }
 // Asks GitHub. Sends nothing but the request itself.
-inline std::string fetch_releases() {
+inline std::string fetch_releases(const Project& project = cheeky_project) {
     const auto require = [](bool fine) { if (!fine) throw std::runtime_error("GitHub could not be reached."); };
     const Internet session(WinHttpOpen(L"cheeky-companion", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0));
     WinHttpSetTimeouts(session.value, 5000, 5000, 5000, 10000);
     const Internet connection(WinHttpConnect(session.value, releases_host, INTERNET_DEFAULT_HTTPS_PORT, 0));
-    const Internet request(WinHttpOpenRequest(connection.value, L"GET", releases_path, nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE));
+    const Internet request(WinHttpOpenRequest(connection.value, L"GET", project.releases, nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE));
     require(WinHttpSendRequest(request.value, L"Accept: application/vnd.github+json", static_cast<DWORD>(-1), nullptr, 0, 0, 0) && WinHttpReceiveResponse(request.value, nullptr));
     DWORD status{}, bytes = sizeof(status);
     require(WinHttpQueryHeaders(request.value, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status, &bytes, nullptr));
@@ -126,11 +124,26 @@ inline std::filesystem::path save_update(std::span<const BYTE> data, bool zip, c
         if (lower(entry->path().filename().wstring()) == L"cheekyopenxrsetup.exe") return entry->path();
     throw std::runtime_error("This release has no installer in it.");
 }
-inline std::filesystem::path download_update(const Release& release, const std::atomic<bool>& cancel, const std::function<void(std::uint32_t)>& progress) {
+// Refuses anything with another SHA-256.
+inline std::vector<BYTE> download_release(const Release& release, const std::atomic<bool>& cancel, const std::function<void(std::uint32_t)>& progress) {
     const auto path = std::wstring(release.download.begin() + release_site.size(), release.download.end()); // Plain characters only.
     const RemoteFile file{downloads_host, path.c_str(), 0, release.size, release.size, release.sha256.c_str()};
-    const auto data = unpack(file, fetch(file, cancel, progress)); // Refuses anything with another SHA-256.
+    auto data = unpack(file, fetch(file, cancel, progress));
     if (cancel) throw DownloadCancelled{};
+    return data;
+}
+// The newest OpenComposite, and where it is kept for the next game. All its releases are marked as test versions.
+inline std::pair<std::filesystem::path, Release> get_opencomposite() {
+    const auto release = newest_release(fetch_releases(opencomposite_project), true, opencomposite_project);
+    if (!release) throw std::runtime_error("GitHub has no OpenComposite for 64-bit games.");
+    if (shared_directory().empty()) throw std::runtime_error("Windows did not say where programs keep their data.");
+    const auto target = shared_directory().parent_path() / L"OpenComposite" / openvr_file;
+    if (sha256(read_file(target)) != release->sha256) save_shared(target, download_release(*release, {}, {}));
+    if (!is_opencomposite(read_file(target))) throw std::runtime_error("The download is not OpenComposite.");
+    return {target, *release};
+}
+inline std::filesystem::path download_update(const Release& release, const std::atomic<bool>& cancel, const std::function<void(std::uint32_t)>& progress) {
+    const auto data = download_release(release, cancel, progress);
     std::error_code error;
     const auto temporary = std::filesystem::temp_directory_path(error);
     if (error) throw std::runtime_error("Windows has no folder for temporary files.");

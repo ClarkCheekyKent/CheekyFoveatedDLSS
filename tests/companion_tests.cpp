@@ -595,7 +595,7 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         newest = newest_release("[" + release("v0.8.0", zip("v0.8.0", sha) + "," + asset("v0.8.0", "CheekyOpenXRSetup.exe", other) + "," + zip("v0.8.0", sha)) + "]", false);
         require(newest && !newest->zip && newest->sha256 == other, "The installer alone is the smaller download");
         require(!newest_release("[" + release("v0.8.0", asset("v0.8.0", "CheekyOpenXRSetup.exe", sha, "https://example.com/")) + "]", false) && !newest_release("[]", false), "Only from this project's releases");
-        require(!release_address(pages + "download/../x", "download/") && !release_address(pages + "tag/v1\" & calc", "tag/"), "Only plain addresses");
+        require(!release_address(pages + "download/../x", pages, "download/") && !release_address(pages + "tag/v1\" & calc", pages, "tag/"), "Only plain addresses");
         bool refused{};
         try { newest_release(R"({"message":"API rate limit exceeded"})", false); } catch (const std::exception&) { refused = true; }
         require(refused, "An error message is not a list");
@@ -616,5 +616,94 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         try { save_update({reinterpret_cast<const BYTE*>(empty.data()), empty.size()}, true, folder); } catch (const std::exception&) { refused = true; }
         require(refused, "A release without an installer is refused");
     }
-    std::puts("PASS: companion setting tables, status, DLSS 5 file, game launch, problems, support ZIP, UEVR games, updates");
+    {
+        // Pretend libraries and programs: only their header and a few names count.
+        const auto binary = [](const std::string& text, WORD machine = IMAGE_FILE_MACHINE_AMD64) {
+            std::string data(256, '\0');
+            IMAGE_DOS_HEADER dos{};
+            dos.e_magic = IMAGE_DOS_SIGNATURE; dos.e_lfanew = 128;
+            std::memcpy(data.data(), &dos, sizeof(dos));
+            std::memcpy(data.data() + 132, &machine, sizeof(machine));
+            return data + text;
+        };
+        const auto wide_text = [](const std::string& text) { std::string data; for (const char c : text) { data += c; data += '\0'; } return data; };
+        const auto game = root / "SteamVR Game", programs = game / "Shooter" / "Binaries" / "Win64", plugin = game / "Engine" / "Binaries" / "ThirdParty" / "OpenVR" / "Win64", second = game / "Other";
+        for (const auto& folder : {programs, plugin, second, game / "x86", game / "backup", game / "mod" / "qvfr", root / "Unity" / "Shooter_Data" / "Plugins"}) fs::create_directories(folder);
+        const auto shooter = programs / "Cheeky Test Shooter.exe", library = plugin / openvr_file, other = second / openvr_file;
+        const auto valve = binary("Valve"), composite = binary("OpenComposite 1"), newer = binary("OpenComposite 2"), own_build = binary("OpenOVR, the user's own");
+        write(shooter, binary(std::string(5U << 20, 'x') + wide_text("openvr_api.dll")));
+        write(library, valve); write(other, valve);
+        write(game / "x86" / openvr_file, binary("Valve", IMAGE_FILE_MACHINE_I386)); write(game / "backup" / openvr_file, valve); write(game / "mod" / openvr_file, valve);
+        const std::atomic<bool> go{};
+        auto found = find_dlss(game, go).vr;
+        std::sort(found.copies.begin(), found.copies.end());
+        require(found.game && found.copies == std::vector<fs::path>{library, other} && uses_openvr(shooter, found.copies), "The 64-bit copies that belong to the game, not those of mods");
+        write(programs / "flat.exe", binary("flat"));
+        write(programs / "both.exe", binary("openvr_api.dll openxr_loader.dll"));
+        write(programs / "old.exe", binary("openvr_api.dll", IMAGE_FILE_MACHINE_I386));
+        require(!uses_openvr(programs / "flat.exe", found.copies) && !uses_openvr(programs / "both.exe", found.copies) && !uses_openvr(programs / "old.exe", found.copies) && !uses_openvr(shooter, {}),
+            "Not a flat game that only has the file, one that also knows OpenXR, or a 32-bit one");
+        write(root / "Unity" / "Shooter.exe", binary("stub")); write(root / "Unity" / "Shooter_Data" / "Plugins" / openvr_file, valve);
+        require(uses_openvr(root / "Unity" / "Shooter.exe", {root / "Unity" / "Shooter_Data" / "Plugins" / openvr_file}), "Unity keeps it in its data folder");
+        write(second / "openxr_loader.dll", "");
+        require(!find_dlss(game, go).vr.game, "A game that ships both is an OpenXR game");
+        fs::remove(second / "openxr_loader.dll");
+        fs::create_directories(game / "extension" / "internal"); write(game / "extension" / "internal" / "openxr_loader.dll", "");
+        fs::create_directories(game / "system" / "x64"); write(game / "system" / "x64" / openvr_file, valve);
+        const std::atomic<bool> halted{true};
+        const auto early = find_dlss(game, halted).vr;
+        require(find_dlss(game, go).vr.game && find_dlss(game, go).vr.copies.size() == 3 && early.game && early.copies == std::vector<fs::path>{game / "system" / "x64" / openvr_file},
+            "A mod's OpenXR does not count, and the usual places are found even when the search ends early");
+        fs::remove_all(game / "system");
+
+        const auto source = root / "opencomposite.dll", update = root / "opencomposite2.dll";
+        write(source, composite); write(update, newer);
+        const auto bak = backup_of(library), other_bak = backup_of(other);
+        const auto state = [&](const std::string& hash = {}) { auto now = found; read_openvr(now, {{0, 1, 0, 0}, hash}); return now; };
+        require(state().needs_opencomposite() && !state().installed, "It needs OpenComposite");
+        SetupCheck setup{L"shooter.exe", {}, {}, true, false, false};
+        const std::vector<Layer> fine{{bin / "xr_apilayer_cheeky_foveated_dlss.json", L"CHEEKY", true, true}};
+        setup.vr = state();
+        auto problems = find_problems(setup, fine);
+        require(problems.size() == 1 && problems[0].fix == Fix::opencomposite && !problems[0].harmless, "Which is an error the app can fix");
+        setup.uevr = root / "profile"; problems = find_problems(setup, fine);
+        require(std::none_of(problems.begin(), problems.end(), [](const Problem& problem) { return problem.fix == Fix::opencomposite; }), "Not with UEVR");
+        setup.uevr.clear();
+
+        require(install_opencomposite(found.copies, shooter, {}) == ERROR_BAD_EXE_FORMAT && read(library) == valve, "Only OpenComposite is ever put in a game");
+        {
+            const auto used = CreateFileW(other.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            require(install_opencomposite(found.copies, source, {}) == ERROR_SHARING_VIOLATION && read(library) == valve && read(other) == valve && !fs::exists(bak) && !fs::exists(other_bak), "All of them change, or none");
+            CloseHandle(used);
+        }
+        const auto hash = sha256(composite), newer_hash = sha256(newer);
+        write(other_bak, "something older");
+        require(install_opencomposite(found.copies, source, {}) == ERROR_SUCCESS && read(library) == composite && read(bak) == valve && read(other) == composite && read(other_bak) == valve &&
+            read(other_bak.wstring() + L"2") == "something older", "The game's file is kept as _bak, and an earlier _bak is not lost");
+        auto now = state(hash);
+        require(now.installed && !now.original && now.can_roll_back && !now.needs_opencomposite() && now.version == FileVersion{0, 1, 0, 0} && state().version == FileVersion{}, "Installed, and by which version");
+        setup.vr = now; setup.opencomposite = {0, 1, 0, 0};
+        problems = find_problems(setup, fine);
+        require(problems.size() == 1 && problems[0].harmless && problems[0].fix == Fix::roll_back && problems[0].also == Fix::none, "Then it is only good to know, with the way back");
+        setup.opencomposite = {0, 2, 0, 0};
+        problems = find_problems(setup, fine);
+        require(problems.size() == 1 && problems[0].fix == Fix::update_opencomposite && problems[0].also == Fix::roll_back, "A newer one is offered");
+
+        write(library, valve); // As Steam's file check does.
+        require(state(hash).needs_opencomposite() && install_opencomposite(found.copies, source, hash) == ERROR_SUCCESS && read(library) == composite && read(bak) == valve && !fs::exists(bak.wstring() + L"2") &&
+            !fs::exists(library.wstring() + L"_old"), "Steam can undo it, and it installs again");
+        write(other, own_build);
+        require(install_opencomposite(found.copies, update, hash) == ERROR_SUCCESS && read(library) == newer && read(bak) == valve && read(other) == own_build, "An update replaces the app's own build, not the user's");
+        require(roll_back_opencomposite(found.copies, newer_hash) == ERROR_SUCCESS && read(library) == valve && !fs::exists(bak) && !fs::exists(library.wstring() + L"_opencomposite") &&
+            read(other) == valve && read(other.wstring() + L"_opencomposite") == own_build, "Rolling back restores the game's files and keeps the user's build");
+        require(state().needs_opencomposite() && roll_back_opencomposite(found.copies, newer_hash) == ERROR_SUCCESS && read(library) == valve, "Back to where it was");
+
+        const std::string pages = "https://github.com/ClarkCheekyKent/OpenComposite/releases/";
+        const auto list = "[{\"tag_name\":\"v0.1.0-experimental\",\"html_url\":\"" + pages + "tag/v0.1.0-experimental\",\"draft\":false,\"prerelease\":true,\"assets\":[{\"name\":\"openvr_api-x86.dll\",\"size\":5,\"digest\":\"sha256:" +
+            newer_hash + "\",\"browser_download_url\":\"" + pages + "download/v0.1.0-experimental/openvr_api-x86.dll\"},{\"name\":\"openvr_api-x64.dll\",\"size\":2530816,\"digest\":\"sha256:" + hash +
+            "\",\"browser_download_url\":\"" + pages + "download/v0.1.0-experimental/openvr_api-x64.dll\"}]}]";
+        const auto release = newest_release(list, true, opencomposite_project);
+        require(release && release->version == FileVersion{0, 1, 0, 0} && release->sha256 == hash && !release->zip && !newest_release(list, true), "Its releases have the file for 64-bit games");
+    }
+    std::puts("PASS: companion setting tables, status, DLSS 5 file, game launch, problems, support ZIP, UEVR games, updates, OpenComposite");
 }
