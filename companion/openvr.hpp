@@ -16,8 +16,10 @@ struct OpenVr {
     bool original{}, installed{}, can_roll_back{};
     bool works{};                              // Played another way: with UEVR, or seen on OpenXR without SteamVR.
     bool seen{};                               // SteamVR has a log of the program.
+    bool managed{};                            // Sim-QVFR put its own in place, and brings OpenComposite along.
+    bool other{};                              // The installed OpenComposite is not Cheeky's build.
     FileVersion version{};                     // Of what this app installed.
-    bool needs_opencomposite() const { return (game || seen) && original && !works; }
+    bool needs_opencomposite() const { return (game || seen) && original && !works && !managed; }
     bool only_steamvr() const { return game && !openxr; }
     bool operator==(const OpenVr&) const = default;
 };
@@ -61,6 +63,8 @@ inline bool is_x64_file(const std::filesystem::path& file) {
     return is_x64(start);
 }
 inline bool is_opencomposite(std::string_view library) { return is_x64(library) && (library.find("OpenComposite") != library.npos || library.find("OpenOVR") != library.npos); }
+// Cheeky's build has no version information, but this message of its eye tracking is in no other.
+inline constexpr std::string_view cheeky_build_mark = "eye tracking actions to OpenXR combined gaze";
 // Which of these names a program has in it, as plain or wide text. Programs can be very large.
 inline std::vector<bool> names_in(const std::filesystem::path& program, std::initializer_list<std::string_view> names) {
     std::vector<std::string> wide_names;
@@ -82,15 +86,18 @@ inline bool is_game_openvr(const std::filesystem::path& file, const std::filesys
     std::error_code error;
     return lower(file.lexically_relative(folder).wstring()).find(L"backup") == std::wstring::npos && !std::filesystem::exists(file.parent_path() / L"qvfr", error) && is_x64_file(file);
 }
+inline void add_openvr(OpenVr& vr, const std::filesystem::path& file, const std::filesystem::path& folder) {
+    std::error_code error;
+    if (std::filesystem::exists(file.parent_path() / L"qvfr", error)) vr.managed = true;
+    else if (std::find(vr.copies.begin(), vr.copies.end(), file) == vr.copies.end() && is_game_openvr(file, folder)) vr.copies.push_back(file);
+}
 // Where games keep it. Looked at first, as the search of a very large game can end early.
-inline std::vector<std::filesystem::path> usual_openvr(const std::filesystem::path& folder, const std::filesystem::path& beside) {
-    std::vector<std::filesystem::path> found;
+inline void add_usual_openvr(OpenVr& vr, const std::filesystem::path& folder, const std::filesystem::path& beside) {
     std::error_code error;
     for (const auto& place : {beside, folder, folder / L"x64", folder / L"system" / L"x64", folder / L"bin" / L"x64", folder / L"bin" / L"win64"}) {
         const auto file = place / openvr_file;
-        if (!place.empty() && std::filesystem::is_regular_file(file, error) && std::find(found.begin(), found.end(), file) == found.end() && is_game_openvr(file, folder)) found.push_back(file);
+        if (!place.empty() && std::filesystem::is_regular_file(file, error)) add_openvr(vr, file, folder);
     }
-    return found;
 }
 // Flat games can have the file too, but then their program does not mention it.
 // Unity's program is only a stub, and its plugins are in a folder named after it.
@@ -129,17 +136,20 @@ inline void record_opencomposite(const wchar_t* key, const Installed& installed)
     RegSetKeyValueW(HKEY_CURRENT_USER, key, opencomposite_value, REG_SZ, text.c_str(), static_cast<DWORD>((text.size() + 1) * sizeof(wchar_t)));
 }
 inline std::filesystem::path backup_of(const std::filesystem::path& file) { return file.wstring() + L"_bak"; }
+inline std::filesystem::path other_build_of(const std::filesystem::path& file) { return file.wstring() + L"_opencomposite"; }
 inline bool is_original(const std::filesystem::path& file) { const auto data = read_file(file); return is_x64(data) && !is_opencomposite(data); }
-inline void read_openvr(OpenVr& vr, const Installed& recorded) {
-    vr.original = vr.installed = vr.can_roll_back = false;
+// `switched`: this app put its build in place of another one, so that is what rolling back restores.
+inline void read_openvr(OpenVr& vr, const Installed& recorded, bool switched) {
+    vr.original = vr.installed = vr.can_roll_back = vr.other = false;
     vr.version = {};
     for (const auto& file : vr.copies) {
         const auto data = read_file(file);
         if (data.empty()) continue;
         if (!is_opencomposite(data)) { vr.original = true; continue; }
         vr.installed = true;
-        vr.can_roll_back |= is_original(backup_of(file));
+        vr.can_roll_back |= is_original(backup_of(file)) || (switched && is_opencomposite(read_file(other_build_of(file))));
         if (!recorded.sha256.empty() && sha256(data) == recorded.sha256) vr.version = recorded.version;
+        else vr.other |= data.find(cheeky_build_mark) == data.npos;
     }
 }
 
@@ -178,9 +188,9 @@ inline std::filesystem::path free_name(const std::filesystem::path& file) {
     for (int i = 2; std::filesystem::exists(name, error); ++i) name = file.wstring() + std::to_wstring(i);
     return name;
 }
-// Leaves another build of OpenComposite alone, which the user put there. `ours`
-// is the SHA-256 of the one this app installed before, if any.
-inline DWORD install_opencomposite(const std::vector<std::filesystem::path>& copies, const std::filesystem::path& source, const std::string& ours) {
+// Another build of OpenComposite, which the user put there, is only replaced to
+// switch from it. `ours` is the SHA-256 of the one this app installed before, if any.
+inline DWORD install_opencomposite(const std::vector<std::filesystem::path>& copies, const std::filesystem::path& source, const std::string& ours, bool switching) {
     const auto wanted = read_file(source);
     if (!is_opencomposite(wanted)) return ERROR_BAD_EXE_FORMAT;
     FileMoves moves;
@@ -188,10 +198,10 @@ inline DWORD install_opencomposite(const std::vector<std::filesystem::path>& cop
     for (const auto& file : copies) {
         const auto data = read_file(file);
         if (data.empty() || data == wanted) continue;
-        const bool replaced = is_opencomposite(data);
-        if (replaced && sha256(data) != ours) continue;
+        const bool composite = is_opencomposite(data), replaced = composite && sha256(data) == ours;
+        if (composite && !replaced && !switching) continue;
         std::error_code error;
-        auto aside = backup_of(file);
+        auto aside = composite ? other_build_of(file) : backup_of(file);
         if (replaced || read_file(aside) == data) { aside = free_name(file.wstring() + L"_old"); spare.push_back(aside); } // Nothing is lost with it.
         else if (std::filesystem::exists(aside, error) && !moves.move(aside, free_name(aside))) return last_error();
         if (!moves.move(file, aside) || !moves.copy(source, file)) return last_error();
@@ -200,15 +210,18 @@ inline DWORD install_opencomposite(const std::vector<std::filesystem::path>& cop
     for (const auto& file : spare) DeleteFileW(file.c_str());
     return ERROR_SUCCESS;
 }
-inline DWORD roll_back_opencomposite(const std::vector<std::filesystem::path>& copies, const std::string& ours) {
+inline DWORD roll_back_opencomposite(const std::vector<std::filesystem::path>& copies, const std::string& ours, bool switched) {
     FileMoves moves;
     std::vector<std::filesystem::path> spare;
     for (const auto& file : copies) {
         const auto data = read_file(file);
-        if (!is_opencomposite(data) || !is_original(backup_of(file))) continue;
-        const auto aside = free_name(file.wstring() + L"_opencomposite");
-        if (!moves.move(file, aside) || !moves.move(backup_of(file), file)) return last_error();
-        if (sha256(data) == ours) spare.push_back(aside); // A build that the user put there stays.
+        if (!is_opencomposite(data)) continue;
+        const auto before = switched && is_opencomposite(read_file(other_build_of(file))) ? other_build_of(file) : backup_of(file);
+        if (before == backup_of(file) && !is_original(before)) continue;
+        const bool installed = sha256(data) == ours; // A build that the user put there stays.
+        const auto aside = free_name(installed ? file.wstring() + L"_old" : other_build_of(file).wstring());
+        if (!moves.move(file, aside) || !moves.move(before, file)) return last_error();
+        if (installed) spare.push_back(aside);
     }
     moves.keep();
     for (const auto& file : spare) DeleteFileW(file.c_str());

@@ -65,7 +65,7 @@ inline DlssFiles find_dlss(const std::filesystem::path& folder, const std::atomi
     fs::recursive_directory_iterator entry(folder, fs::directory_options::skip_permission_denied, error), end;
     if (folder.empty() || error) return result;
     bool complete = true;
-    result.vr.copies = usual_openvr(folder, beside);
+    add_usual_openvr(result.vr, folder, beside);
     for (; entry != end; entry.increment(error)) {
         if (error || stop || std::chrono::steady_clock::now() > end_time) { complete = false; break; }
         const auto name = entry->path().filename().wstring();
@@ -75,8 +75,7 @@ inline DlssFiles find_dlss(const std::filesystem::path& folder, const std::atomi
             const auto lowered = lower(name);
             if (entry.depth() >= deepest || lowered == L"cheekyfoveateddlss" || lowered == L"qvfr" || (lowered == L"internal" && lower(entry->path().parent_path().filename().wstring()) == L"extension")) entry.disable_recursion_pending();
         } else if (lower(name) == openvr_file) {
-            auto& copies = result.vr.copies;
-            if (std::find(copies.begin(), copies.end(), entry->path()) == copies.end() && is_game_openvr(entry->path(), folder)) copies.push_back(entry->path());
+            add_openvr(result.vr, entry->path(), folder);
         } else if (is_openxr_file(lower(name))) {
             result.vr.openxr = true;
         } else if (const auto part = dlss_part(name)) {
@@ -111,9 +110,10 @@ inline std::uint64_t dlss_stamp(const std::filesystem::path& executable) {
     const auto program = std::filesystem::last_write_time(executable, error).time_since_epoch().count();
     if (error) return 0;
     const auto folder = std::filesystem::last_write_time(executable.parent_path(), error).time_since_epoch().count();
-    constexpr std::uint64_t format = 4; // Of what is kept.
+    constexpr std::uint64_t format = 5; // Of what is kept.
     return error ? 0 : format + static_cast<std::uint64_t>(program) * 31 + static_cast<std::uint64_t>(folder) + std::hash<std::wstring>{}(lower(executable.wstring()));
 }
+inline constexpr wchar_t switched_value[] = L"OpenCompositeSwitched";
 // The start of the last run in which Cheeky's layer was in the game and SteamVR was not. 0: none.
 inline std::uint64_t openxr_time(const std::wstring& executable) {
     std::uint64_t value{};
@@ -132,7 +132,7 @@ inline void read_openvr(DlssFiles& found, const std::filesystem::path& executabl
     const auto name = executable.filename().wstring();
     std::error_code error;
     const auto recorded = recorded_opencomposite(dlss_subkey(name).c_str());
-    read_openvr(found.vr, recorded);
+    read_openvr(found.vr, recorded, dlss_flag(name, switched_value));
     const auto steamvr = steamvr_time(steam_logs(), executable);
     found.vr.seen = steamvr != 0;
     // The layer's log says that Cheeky was in it already. That counts without any OpenComposite, and
@@ -165,6 +165,7 @@ inline DlssFiles game_dlss(const std::filesystem::path& executable, bool again, 
         }
         kept.vr.game = dlss_flag(executable.filename().wstring(), L"OpenVrGame");
         kept.vr.openxr = dlss_flag(executable.filename().wstring(), L"OpenXrToo");
+        kept.vr.managed = dlss_flag(executable.filename().wstring(), L"OpenVrManaged");
         read_openvr(kept, executable);
         if (there) return kept;
     }
@@ -181,6 +182,7 @@ inline DlssFiles game_dlss(const std::filesystem::path& executable, bool again, 
     RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"OpenVr", REG_SZ, copies.c_str(), static_cast<DWORD>((copies.size() + 1) * sizeof(wchar_t)));
     set_dlss_flag(executable.filename().wstring(), L"OpenVrGame", result.vr.game);
     set_dlss_flag(executable.filename().wstring(), L"OpenXrToo", result.vr.openxr);
+    set_dlss_flag(executable.filename().wstring(), L"OpenVrManaged", result.vr.managed);
     // A search that ran out of time is not repeated until something changes or the user asks.
     set_dlss_flag(executable.filename().wstring(), L"Incomplete", result.state == GameDlss::unknown);
     if (RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"Files", REG_DWORD, &result.parts, sizeof(result.parts)) == ERROR_SUCCESS)

@@ -70,6 +70,7 @@ struct App : View {
     std::uint64_t last_edit{};
     std::uint64_t launched{}; // Tick count.
     std::wstring launching;   // A game being started.
+    std::wstring asking;      // One that Cheeky cannot load in yet, so Launch asks first.
     std::unique_ptr<Checked> checked; // Null: not known yet.
     std::uint64_t checked_at{};
     bool checking{}, reporting{};
@@ -286,6 +287,8 @@ void add_game() {
     if (const auto* game = current_game(); game && !other_cheeky(game->path).empty()) app.go(Page::diagnostics); // It offers to move that installation away.
 }
 // Windows or Steam can take a moment to answer, so this never waits for them.
+// It would start in SteamVR.
+bool not_ready(const Game& game) { return !game.pid && game.enabled && game.uevr.empty() && app.details[game.executable].dlss.vr.needs_opencomposite(); }
 bool starting(const std::wstring& executable) { return app.launching == executable && GetTickCount64() - app.launched < 45000; }
 void launch_game(const std::wstring& executable) {
     if (starting(executable)) return;
@@ -431,29 +434,32 @@ void receive_download(std::unique_ptr<Updated> result) {
 
 // ---- OpenComposite ----
 // Also runs in the administrator's copy of this program (see wWinMain). Without a source it rolls back.
-DWORD change_openvr(const std::filesystem::path& program, const std::filesystem::path& source) {
+DWORD change_openvr(const std::filesystem::path& program, const std::filesystem::path& source, bool switching) {
     auto copies = game_dlss(program, false, {}).vr.copies;
     const auto folder = game_folder(program);
     std::erase_if(copies, [&](const auto& file) { return lower(file.filename().wstring()) != openvr_file || !is_game_openvr(file, folder); }); // They were kept in the registry.
-    const auto ours = recorded_opencomposite(dlss_subkey(program.filename().wstring()).c_str()).sha256;
-    return source.empty() ? roll_back_opencomposite(copies, ours) : install_opencomposite(copies, source, ours);
+    const auto name = program.filename().wstring();
+    const auto ours = recorded_opencomposite(dlss_subkey(name).c_str()).sha256;
+    return source.empty() ? roll_back_opencomposite(copies, ours, dlss_flag(name, switched_value)) : install_opencomposite(copies, source, ours, switching);
 }
-void start_opencomposite(bool install) {
+void start_opencomposite(Fix fix) {
     const auto* game = current_game();
     if (!game || app.composing) return;
     if (is_running(*game)) { MessageBoxW(app.window, L"Close the game first.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
     app.composing = true;
     app.redraw();
-    std::thread([program = game->path, install, window = app.window] {
+    std::thread([program = game->path, fix, window = app.window] {
+        const bool install = fix != Fix::roll_back, switching = fix == Fix::switch_opencomposite;
         auto error = std::make_unique<std::string>();
         try {
             std::filesystem::path source;
             Release release;
             if (install) std::tie(source, release) = get_opencomposite();
-            auto result = change_openvr(program, source);
-            if (result == ERROR_ACCESS_DENIED) result = run_elevated(L"--openvr \"" + (install ? source.wstring() : std::wstring(L"-")) + L"\" \"" + program.wstring() + L"\"", window);
+            auto result = change_openvr(program, source, switching);
+            if (result == ERROR_ACCESS_DENIED) result = run_elevated(L"--openvr \"" + (install ? source.wstring() : std::wstring(L"-")) + L"\" \"" + program.wstring() + (switching ? L"\" switch" : L"\""), window);
             if (result == ERROR_SHARING_VIOLATION) *error = "The game's openvr_api.dll is in use. Close the game and SteamVR, then try again.";
             else if (result != ERROR_SUCCESS && result != ERROR_CANCELLED) *error = "Windows could not change the game's openvr_api.dll (error " + std::to_string(result) + ").";
+            if (fix != Fix::update_opencomposite && result == ERROR_SUCCESS) set_dlss_flag(program.filename().wstring(), switched_value, switching);
             if (install && result == ERROR_SUCCESS) {
                 const Installed installed{release.version, release.sha256};
                 record_opencomposite(dlss_subkey(program.filename().wstring()).c_str(), installed);
@@ -602,28 +608,44 @@ float draw_file_card(float x, float y, float width) {
 }
 
 // What to do next, or what is going on.
+void alert_panel(const Rect& r) {
+    app.canvas.fill(r, t::alert_surface, t::radius);
+    app.canvas.wear(r, .08F, t::navy);
+    app.canvas.stroke(r, t::alert, 2, t::radius);
+    app.canvas.stroke(r.inset(5, 5), {t::cream, .35F}, 1, t::radius - 2);
+}
+std::wstring steamvr_text(const Game& game) {
+    return std::wstring(app.details[game.executable].dlss.vr.only_steamvr() ? L"It uses SteamVR, not OpenXR." : L"It starts in SteamVR instead of OpenXR.") + L" Install OpenComposite, and it runs on OpenXR with Cheeky.";
+}
+constexpr wchar_t cannot_load[] = L"Cheeky can't load in this game yet";
+std::wstring install_label() { return app.composing ? L"Installing..." : L"Install OpenComposite"; }
+float draw_steamvr(const Game& game, float x, float y, float width) {
+    auto& canvas = app.canvas;
+    const auto text = steamvr_text(game) + L" You can roll back in Diagnostics.";
+    const float room = width - 48, title_h = canvas.measure_height(cannot_load, t::hero_small, room), text_h = canvas.measure_height(text, t::body, room), height = 18 + title_h + 8 + text_h + 14 + t::control_height + 20;
+    alert_panel({x, y, width, height});
+    canvas.text(cannot_load, t::hero_small, {x + 24, y + 18, room, title_h + 4}, t::text, Align::leading, true);
+    canvas.text(text, t::body, {x + 24, y + 26 + title_h, room, text_h + 4}, t::text, Align::leading, true);
+    app.button("opencomposite", {x + 24, y + height - 20 - t::control_height, app.button_width(install_label()), t::control_height}, install_label(), true, [] { start_opencomposite(Fix::opencomposite); }, true, !app.composing);
+    return y + height + 18;
+}
 float draw_hint(const Game& game, float x, float y, float width) {
     const bool live = app.status.reachable, uevr = !game.uevr.empty();
-    const bool held = held_off(game), steamvr = !live && !game.pid && !uevr && game.enabled && app.details[game.executable].dlss.vr.needs_opencomposite();
+    if (!live && not_ready(game)) return draw_steamvr(game, x, y, width);
+    const bool held = held_off(game);
     const std::wstring text = live ? std::wstring(L"Live. Changes reach the game as you make them.") + (held ? L" The OpenXR layer is off from the next start." : L"")
         : game.pid ? (app.status.detached ? L"The game is running, but Cheeky is off in UEVR's menu." : L"The game is running, but Cheeky in it is not answering yet.")
-        : steamvr ? std::wstring(app.details[game.executable].dlss.vr.only_steamvr() ? L"This game uses SteamVR, not OpenXR, so Cheeky cannot load in it yet." : L"This game starts in SteamVR, where Cheeky cannot load.") +
-            L" OpenComposite makes it run on OpenXR. You can roll back in Diagnostics."
         : starting(game.executable) ? (uevr ? L"Starting the game. Inject UEVR once it runs, and this page connects by itself." : L"Starting the game. This can take a minute.")
         : held && app.windows_layer == LayerState::missing ? L"Cheeky's OpenXR layer is not installed. Run CheekyOpenXRSetup.exe again."
         : held ? L"The OpenXR layer is off, so Cheeky does not start in any OpenXR game. Turn it on at the bottom left."
         : game.enabled && uevr ? L"You're set. Press Launch, then inject UEVR as usual. This page connects by itself. Changes save as you make them."
         : game.enabled ? L"You're set. Press Launch, or start the game as usual. Changes save as you make them."
         : L"Cheeky is off for this game. Turn it on at the left, then press Launch.";
-    const auto color = live ? t::live : game.pid || held || steamvr ? t::warning : game.enabled ? t::accent : t::disabled;
-    const float text_h = app.canvas.measure_height(text, t::body, width - 40), height = text_h + 24 + (steamvr ? t::control_height + 12 : 0);
+    const auto color = live ? t::live : game.pid || held ? t::warning : game.enabled ? t::accent : t::disabled;
+    const float height = app.canvas.measure_height(text, t::body, width - 40) + 24;
     app.panel({x, y, width, height});
     app.canvas.fill({x, y, 5, height}, color, 2);
-    app.canvas.text(text, t::body, {x + 22, y + 12, width - 40, text_h + 4}, t::text, Align::leading, true);
-    if (steamvr) {
-        const std::wstring label = app.composing ? L"Installing..." : L"Install OpenComposite";
-        app.button("opencomposite", {x + 22, y + 22 + text_h, app.button_width(label), t::control_height}, label, true, [] { start_opencomposite(true); }, true, !app.composing);
-    }
+    app.canvas.text(text, t::body, {x + 22, y + 12, width - 40, height}, t::text, Align::leading, true);
     return y + height + 18;
 }
 std::wstring dlss_summary(const Game& game, const Details& details) {
@@ -774,8 +796,7 @@ void repair(const Problem& problem, Fix fix) {
     const auto* game = current_game();
     if (!game) return;
     switch (fix) {
-    case Fix::opencomposite: case Fix::update_opencomposite: start_opencomposite(true); return;
-    case Fix::roll_back: start_opencomposite(false); return;
+    case Fix::opencomposite: case Fix::update_opencomposite: case Fix::switch_opencomposite: case Fix::roll_back: start_opencomposite(fix); return;
     case Fix::turn_on: if (!game->enabled) toggle_game(*game); break;
     case Fix::layer_on: set_layer(true); return;
     case Fix::layer_off: set_layer(false); return;
@@ -840,6 +861,7 @@ float draw_problems(float x, float y, float width) {
             case Fix::download_nr: return L"Download";
             case Fix::opencomposite: return app.composing ? L"Installing..." : L"Install OpenComposite";
             case Fix::update_opencomposite: return L"Update";
+            case Fix::switch_opencomposite: return app.composing ? L"Switching..." : L"Switch to Cheeky's OpenComposite";
             case Fix::roll_back: return L"Roll back";
             default: return nullptr;
             }
@@ -847,12 +869,14 @@ float draw_problems(float x, float y, float width) {
         const auto* label = label_of(problem.fix);
         const float title_h = canvas.measure_height(problem.title, t::strong, room), text_h = canvas.measure_height(problem.text, t::detail, room),
             height = 12 + title_h + 4 + text_h + (label ? t::control_height + 12 : 0) + 16;
-        app.panel({x, y, width, height}, problem.harmless ? t::surface : t::warning_surface);
-        canvas.text(problem.title, t::strong, {x + 20, y + 12, room, title_h + 2}, problem.harmless ? t::text : t::warning, Align::leading, true);
+        const bool alert = !problem.harmless && problem.fix == Fix::opencomposite;
+        if (alert) alert_panel({x, y, width, height});
+        else app.panel({x, y, width, height}, problem.harmless ? t::surface : t::warning_surface);
+        canvas.text(problem.title, t::strong, {x + 20, y + 12, room, title_h + 2}, problem.harmless || alert ? t::text : t::warning, Align::leading, true);
         canvas.text(problem.text, t::detail, {x + 20, y + 16 + title_h, room, text_h + 4}, problem.harmless ? t::muted : t::text, Align::leading, true);
         float bx = x + 20;
         for (const auto fix : {problem.fix, problem.also}) if (const auto* choice = label_of(fix)) {
-            const bool busy = app.composing && (fix == Fix::opencomposite || fix == Fix::update_opencomposite || fix == Fix::roll_back);
+            const bool busy = app.composing && (fix == Fix::opencomposite || fix == Fix::update_opencomposite || fix == Fix::switch_opencomposite || fix == Fix::roll_back);
             app.button("repair-" + std::to_string(i) + (fix == problem.fix ? "" : "-also"), {bx, y + height - 14 - t::control_height, app.button_width(choice), t::control_height}, choice, !problem.harmless,
                 [problem, fix] { repair(problem, fix); }, true, !busy);
             bx += app.button_width(choice) + 10;
@@ -1049,17 +1073,52 @@ void draw_topbar(float width) {
         const auto ink = busy ? t::muted : t::on_accent;
         if (!busy) canvas.polygon({D2D1::Point2F(r.x + 19, r.y + 14.5F), D2D1::Point2F(r.x + 30, r.y + 21), D2D1::Point2F(r.x + 19, r.y + 27.5F)}, ink);
         canvas.text(label, t::launch, {r.x + (busy ? 18.F : 39.F), r.y, w, r.h}, ink);
-        app.add_hit({r, "launch", [name = game->executable] { launch_game(name); }}, t::radius);
+        app.add_hit({r, "launch", [name = game->executable] {
+            const auto* chosen = current_game();
+            if (chosen && chosen->executable == name && not_ready(*chosen) && !starting(name)) { app.asking = name; app.focus.clear(); app.redraw(); }
+            else launch_game(name);
+        }}, t::radius);
         right = r.x - 14;
     }
     const bool live = app.status.reachable, silent = game->pid && app.loaded && !live && !app.status.detached;
-    const bool steamvr = game->enabled && game->uevr.empty() && app.details[game->executable].dlss.vr.needs_opencomposite();
+    const bool steamvr = !live && not_ready(*game);
     const std::wstring label = live ? L"Live" : silent ? L"Not answering" : steamvr ? L"Not ready" : game->enabled && !app.status.detached && !held_off(*game) ? L"Ready" : L"Off";
-    const auto color = live ? t::live : silent || steamvr ? t::warning : game->enabled && !app.status.detached && !held_off(*game) ? t::accent : t::muted;
+    const auto color = live ? t::live : silent ? t::warning : game->enabled && !app.status.detached && !held_off(*game) ? t::accent : t::muted;
     const float w = canvas.measure(label, t::badge) + 16;
     if (right - w < x) return;
+    if (steamvr) {
+        const Rect badge{right - w - 10, 20, w + 10, 26};
+        canvas.fill(badge, t::alert_surface, 13);
+        canvas.stroke(badge, t::alert, 1.5F, 13);
+        canvas.text(label, t::badge, badge, t::text, Align::center);
+        return;
+    }
     canvas.circle(right - w + 4, t::topbar_height / 2, 4, color);
     canvas.text(label, t::badge, {right - w + 14, 20, w, 26}, color);
+}
+// Over everything else, and the only thing that can be clicked then.
+void draw_question(float width, float height) {
+    const auto* game = current_game();
+    if (!game || game->executable != app.asking || !not_ready(*game)) { app.asking.clear(); return; }
+    auto& canvas = app.canvas;
+    app.hits.clear();
+    canvas.fill({0, 0, width, height}, {0x000000, .6F});
+    const auto text = steamvr_text(*game) + L" If you launch it now, it plays without Cheeky.";
+    const std::wstring labels[]{install_label(), L"Launch anyway", L"Cancel"};
+    float buttons = 20;
+    for (const auto& label : labels) buttons += app.button_width(label);
+    const float w = std::min(width - 40, std::max(600.F, buttons + 56)), room = w - 56, title_h = canvas.measure_height(cannot_load, t::hero_small, room), text_h = canvas.measure_height(text, t::body, room);
+    const Rect box{(width - w) / 2, (height - (title_h + text_h + 118)) / 2, w, title_h + text_h + 118};
+    alert_panel(box);
+    canvas.text(cannot_load, t::hero_small, {box.x + 28, box.y + 26, room, title_h + 4}, t::text, Align::leading, true);
+    canvas.text(text, t::body, {box.x + 28, box.y + 36 + title_h, room, text_h + 4}, t::text, Align::leading, true);
+    const std::function<void()> actions[]{[] { app.asking.clear(); start_opencomposite(Fix::opencomposite); }, [name = game->executable] { app.asking.clear(); launch_game(name); }, [] { app.asking.clear(); app.redraw(); }};
+    const char* ids[]{"ask-install", "ask-launch", "ask-cancel"};
+    float bx = box.x + 28;
+    for (int i = 0; i < 3; ++i) {
+        app.button(ids[i], {bx, box.bottom() - 26 - t::control_height, app.button_width(labels[i]), t::control_height}, labels[i], i == 0, actions[i], false, i != 0 || !app.composing);
+        bx += app.button_width(labels[i]) + 10;
+    }
 }
 void draw() {
     app.hits.clear();
@@ -1086,6 +1145,7 @@ void draw() {
     draw_topbar(width);
     draw_rail(height);
     app.draw_popup();
+    if (!app.asking.empty()) draw_question(width, height);
     app.window_canvas.end();
 }
 
@@ -1159,6 +1219,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
     case WM_LBUTTONUP: if (!app.dragging.empty()) ReleaseCapture(); return 0;
     case WM_CAPTURECHANGED: app.dragging.clear(); app.redraw(); return 0;
     case WM_MOUSEWHEEL: {
+        if (!app.asking.empty()) return 0;
         app.popup = {};
         const float by = GET_WHEEL_DELTA_WPARAM(wparam) * .8F;
         if (app.mouse_x < t::rail_width) app.rail_scroll = std::clamp(app.rail_scroll - by, 0.F, app.rail_scroll_max);
@@ -1170,8 +1231,13 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
         if (LOWORD(lparam) != HTCLIENT) break;
         SetCursor(LoadCursorW(nullptr, app.popup.row || app.hit_at(app.mouse_x, app.mouse_y) ? IDC_HAND : IDC_ARROW));
         return TRUE;
-    case WM_RBUTTONUP: position(); app.popup = {}; game_menu(); app.redraw(); return 0;
+    case WM_RBUTTONUP: if (!app.asking.empty()) return 0; position(); app.popup = {}; game_menu(); app.redraw(); return 0;
     case WM_KEYDOWN:
+        if (!app.asking.empty()) {
+            if (wparam == VK_ESCAPE) { app.asking.clear(); app.redraw(); }
+            else if (wparam == VK_TAB || wparam == VK_RETURN || wparam == VK_SPACE) app.key_down(wparam, GetKeyState(VK_SHIFT) < 0);
+            return 0;
+        }
         if (wparam == VK_DELETE) if (const auto name = listed_game(app.focused_hit()); !name.empty()) { ask_to_remove(name); return 0; }
         if (app.key_down(wparam, GetKeyState(VK_SHIFT) < 0)) return 0; break;
     case WM_ACTIVATE: // Another tool may have changed the game's files meanwhile.
@@ -1201,10 +1267,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     int count{};
     auto** arguments = CommandLineToArgvW(GetCommandLineW(), &count);
     const bool layer = arguments && count == 3 && !wcscmp(arguments[1], L"--layer"), layer_on = layer && !wcscmp(arguments[2], L"on");
-    const bool openvr = arguments && count == 4 && !wcscmp(arguments[1], L"--openvr");
+    const bool openvr = arguments && (count == 4 || count == 5) && !wcscmp(arguments[1], L"--openvr");
     const std::filesystem::path source = openvr && wcscmp(arguments[2], L"-") ? arguments[2] : L"", program = openvr ? arguments[3] : L"";
+    const bool switching = openvr && count == 5 && !wcscmp(arguments[4], L"switch");
     if (arguments) LocalFree(arguments);
-    if (openvr) { try { return static_cast<int>(change_openvr(program, source)); } catch (...) { return ERROR_GEN_FAILURE; } }
+    if (openvr) { try { return static_cast<int>(change_openvr(program, source, switching)); } catch (...) { return ERROR_GEN_FAILURE; } }
     if (layer) { // The administrator's copy of this program changes only this.
         try { return static_cast<int>(set_windows_layer(layer_on)); } catch (...) { return ERROR_GEN_FAILURE; }
     }

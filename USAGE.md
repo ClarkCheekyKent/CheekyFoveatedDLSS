@@ -120,7 +120,10 @@ with Cheeky's UEVR plugin. They can be changed while the game runs or before it 
   folder. The game's own file stays beside it as `openvr_api.dll_bak`. **Roll back** in
   **Diagnostics** puts it back, and **Update** appears there when a newer build is out.
   A game update or Steam's file check can also restore the game's file; then install
-  OpenComposite again. This is for 64-bit games, and the game must be closed.
+  OpenComposite again. This is for 64-bit games, and the game must be closed. **Launch** asks first while
+  OpenComposite is missing. If another build of OpenComposite is in the game,
+  **Diagnostics** offers to switch to the one made to work with Cheeky, and keeps the
+  other as `openvr_api.dll_opencomposite`.
 - When it starts, Cheeky Companion asks GitHub whether there is a newer Cheeky, and
   sends nothing else. **Update** downloads that release's installer, checks its SHA-256
   and runs it; nothing is downloaded before you press it. **Diagnostics** has
