@@ -1,130 +1,79 @@
 # Cheeky Foveated DLSS for UEVR
 
-Runs Cheeky's DLSS processing with controls in UEVR. Remove ReShade from the game before using the plugin.
+Runs Cheeky in the games you play with UEVR. UEVR must run the game on **OpenXR**;
+with OpenVR (SteamVR) Cheeky stays off and says so in UEVR's menu.
 
 ## Installation
 
-### Build a combined package from source
-
-Install Visual Studio C++ build tools (MSBuild and an x64 C++ toolset) and Inno
-Setup 6.3 or newer, then run this from the repository root:
-
-```powershell
-.\scripts\build-uevr-package.ps1 -Label release
-```
-
-This builds the Release solution, runs the tests, rebuilds the OpenXR layer
-installer, and packages the plugin DLL, processing runtime, F8 menu, Lua script, licenses,
-and `OpenXR/CheekyOpenXRSetup.exe` into
-`bin/Release/CheekyFoveatedDLSS-<version>-UEVR-release.zip`. The packager verifies
-every ZIP payload against its staged SHA-256 hash and prints the archive hash.
-An existing ZIP with the same version and label is replaced.
-
-Use `-SkipTests` to skip test execution, or
-`-IsccPath 'C:\path\to\ISCC.exe'` if Inno Setup is not found automatically.
-The installer is compiled during packaging; run the included installer separately
-to install the shared OpenXR layer.
-
-### Install the package
-
 1. Close the game. Use UEVR with plugin API **2.39.0 or compatible newer 2.x**.
-2. Uninstall ReShade from the game using the ReShade installer, and remove `CheekyFoveatedDLSS.addon64` if present.
-3. Open the game's configuration directory from UEVR—normally `%APPDATA%\UnrealVRMod\<game-executable-name>`—and extract the UEVR ZIP there, preserving this structure:
+2. If ReShade or an older Cheeky is in the game's own folder, remove it.
+3. Run `CheekyOpenXRSetup.exe`, and open **Cheeky Companion** from the Start menu.
+4. Press **Set up for UEVR** at the left. The page shows what it will do:
+   - It copies `CheekyUEVRBridge.dll` and `cheeky_foveated_dlss.lua` to UEVR's folder
+     for all games, `%APPDATA%\UnrealVRMod\UEVR`.
+   - It adds the games UEVR was used with to the list. Switch off those you do not want there.
+   - It moves files of the older Cheeky plugin to the Recycle Bin. Folders you copied or
+     renamed yourself, such as a backup of a game's profile, are left alone.
+5. Turn the game on in Cheeky Companion, or check **Activate Cheeky for this game** in
+   UEVR under **LuaLoader > Cheeky Foveated DLSS**. It is the same switch, and works
+   while the game runs.
+
+The button is not shown when UEVR was never used on this PC, or when everything is in
+place. After an update of Cheeky it says **Update for UEVR**.
+
+By hand, the files go here, and the installer is still needed for the rest of Cheeky:
 
 ```text
-plugins/
-  CheekyFoveatedDLSS.dll
-  CheekyFoveatedDLSS/
-    CheekyFoveatedDLSSRuntime.dll
-    CheekyFoveatedDLSSHost.dll
-scripts/
-  cheeky_foveated_dlss.lua
+%APPDATA%\UnrealVRMod\UEVR\
+  plugins\CheekyUEVRBridge.dll
+  scripts\cheeky_foveated_dlss.lua
 ```
 
-4. **For OpenXR gaze, or ordinary stereo alignment/calibration, run the matching `OpenXR/CheekyOpenXRSetup.exe` included in the UEVR ZIP before starting the game.** AFW fixed/automatic coverage needs no OpenXR layer. Native OpenVR uses the built-in adapter, including when its compositor initialized before the plugin.
-5. Start the game with DLSS enabled, inject UEVR and open **LuaLoader → Cheeky Foveated DLSS**. Check **Enable Cheeky for this game**. New profiles start disabled; the enable choice is saved per game.
+Turning a game off detaches processing on the next frame. Cheeky stays in the game's
+memory until it exits, and turning it on again needs no restart.
 
-For a global installation, extract the same `plugins/` and `scripts/` directories
-under `%APPDATA%\UnrealVRMod\UEVR`. Avoid also installing a second copy in the
-game's profile. The thin adapter stays dormant until enabled for that game, then
-loads the processing runtime. The Lua enable choice is stored in `cheeky.txt`
-under that game's UEVR Lua data directory.
+## Settings
 
-Unchecking **Enable Cheeky for this game** detaches processing on the next host
-frame. The hooked runtime remains resident until the application exits; restart
-the application to remove it from memory. Re-enabling reconnects without a
-restart and preserves processing settings. Replace the Lua script and DLLs
-together when updating.
-
-The OpenXR installation is shared across games. Install all plugin files and the layer from the same release when updating.
-
-## Companion app and F8 menu
-
-Cheeky Companion, which `OpenXR/CheekyOpenXRSetup.exe` installs, also controls games
-that run this plugin. The game appears in it after its first start. See
-[Games with UEVR](../USAGE.md#games-with-uevr).
-
-**F8 menu on the desktop and in the headset (new)**, in the Cheeky panel, adds the menu
-of Cheeky's other versions. It is off by default and the choice is kept per game, in
-`cheeky_menu.txt` beside `cheeky.txt`. `CheekyFoveatedDLSSHost.dll` is loaded only when
-it is on. With SteamVR, or with the OpenXR layer installed, the menu also appears in the
-headset. This still needs testing in real games.
+Settings are in Cheeky Companion and in the **F8** menu, on the desktop and in the
+headset. They are kept in `%LOCALAPPDATA%\CheekyFoveatedDLSS\<game>`, as for any other
+game. Settings from the older plugin, in UEVR's folder for the game, are copied there
+once. See [Games with UEVR](../USAGE.md#games-with-uevr).
 
 ## First-use check
 
-For AFW, follow the dedicated instructions below. Per-eye mode uses the usual eye calibration setup.
+Use **Fixed** as the center and turn on **Automatic stereo alignment**, both on the **Headset** page. Turn on the red border on the **Upscaling** page to check both eyes. Eye calibration on the **Headset** page should become **Active**, and both regions stay aligned through loading screens and menus. For AFW, see below.
 
-Select **Fixed**, enable **Automatic stereo alignment**, and use **Auto** as the mapping method. Use the red alignment border to check both eyes, then open **Stereo and gaze → Stereo Eye Mapping**. Check that calibration becomes **Active** and both regions stay aligned through loading/menu transitions.
+Eye calibration offers Auto, Standard corners, Timing tolerant corners, Full crop search
+and Manual. Manual assumes full-eye images with matching XR coordinates; use the red
+border to verify both eyes and edges. Returning to an automatic method restarts calibration.
 
-In **Stereo Eye Mapping**, **Mapping method** offers Auto, Standard corners,
-Timing tolerant corners, Full crop search and Manual. Manual disables automatic
-marker calibration and enables **First DLSS view is right eye** (off means left
-first). It assumes full-eye images with matching XR coordinates; use the red
-border to verify both eyes and edges. Returning to an automatic method restarts
-calibration; there is no separate calibration enable switch. Existing verified mapping routes still take precedence over the
-manual fallback.
-
-**Height offset** moves the region in Fixed mode. Under **Advanced eye tracking**,
-**Fallback Fixed Offset** moves the region shown after tracking loss. Negative
-values move it up. Use **Preview fallback** to see its red border while adjusting it.
-
-Manual stereo offsets are a troubleshooting fallback, not a replacement for calibration: scene changes can swap eye assignments. If calibration does not become active, check the layer installation and collect a report.
-
-Sliders apply once on release; checkboxes and dropdowns apply immediately. Settings save automatically. Start with **DLSS-NR off**.
-
-Press **Alt+Shift+>** (the period key with Alt and Shift held) to toggle the
-entire DLSS-NR feature. Its foveation setting is preserved, and the change saves
-automatically. Holding the shortcut toggles only once.
-
-NR **Style** offers Standard, Natural and Cinematic. **Intensity** runs from 0
-(no model edit) to 1 (full edit). **Skin structure** appears with Automatic mask
-enabled; **Paper white** appears for HDR NR input.
+Start with **DLSS 5** off. **Alt+Shift+>** (the period key with Alt and Shift held) toggles it.
 
 ## Reports and details
 
-**Report an issue...** creates a support ZIP and opens a GitHub issue. Add your description and attach the ZIP; nothing is uploaded automatically. ZIPs are saved in `support/` under the game's UEVR configuration directory.
+**Diagnostics** in Cheeky Companion and the F8 menu creates a support ZIP. **Report an issue...** also opens a GitHub issue; add your description and attach the ZIP. Nothing is uploaded automatically.
 
 [Settings reference](../USAGE.md) · [Eye calibration](../EYE-CALIBRATION.md)
 
 ## Compatibility
 
-Use Native Stereo first. Other stereo modes need game-specific testing. D3D11 uses direct processing by default. To use DLSS-NR on D3D11, enable **DX11 -> DX12 transport** under **DLSS-NR (experimental)**, then enable NR. Transport also supports SR without NR. This path still needs in-game UEVR/headset validation.
+Use Native Stereo first. Other stereo modes need game-specific testing. D3D11 uses direct processing by default. To use DLSS 5 on D3D11, turn on DLSS 5. Its **DX11 to DX12 transport** then turns on by itself. Transport also supports SR without NR. This path still needs in-game UEVR/headset validation.
 
-For DLSS-NR (native D3D12 or D3D11 transport), download `nvngx_dlssnr.dll` on the DLSS 5 tab of Cheeky Companion, or place a compatible one beside the nested runtime DLL or the actual game executable. NVIDIA binaries are not included. Use **Reset NR history / retry** after adding it.
+For DLSS-NR (native D3D12 or D3D11 transport), download `nvngx_dlssnr.dll` on the DLSS 5 tab of Cheeky Companion, or place a compatible one beside the actual game executable. NVIDIA binaries are not included.
 
-Updating either DLL requires a full game restart. Reloading the adapter does not unload the resident runtime.
+Updating Cheeky requires a full game restart. Reloading plugins in UEVR does not unload the resident runtime.
 
 ## AFW
 
 AFW integration works with the public, unmodified AFW UEVR release on **DX12**. It does not require a separate Cheeky build of UEVR. AFW UEVR itself supports DX12 only; selecting it in a DX11 game falls back to AFR.
 
-Use the same installation steps above and replace both Cheeky DLLs and the Lua script together when updating. Fixed AFW coverage uses UEVR's public stereo projections and needs no Cheeky OpenXR layer. Runtime OpenXR gaze requires the matching layer; native OpenVR uses the built-in adapter.
+Use the same installation steps above. Fixed AFW coverage uses UEVR's public stereo projections. Eye tracking comes from the OpenXR layer, which the installer adds.
 
 ### Setup and controls
 
 1. Select AFW in UEVR and enable DLSS in the game.
-2. Open **Stereo and gaze**, leave **Foveation center** on Fixed, and select **Automatic** under **AFW stereo coverage**.
-3. Adjust width and height under **DLSS-SR**. The minimum is **0.2 (20%)** for SR and independent NR regions. Older saved values below 0.2 are clamped when loaded.
+2. On the **Headset** page, leave the center on Fixed and choose **Automatic** under **AFW in UEVR > Stereo coverage**.
+3. Adjust width and height on the **Upscaling** page. The minimum is **0.2 (20%)** for SR and independent NR regions. Older saved values below 0.2 are clamped when loaded.
 4. Use the red alignment border to inspect both eyes. Disable the border when finished.
 
 The coverage selector offers:
@@ -133,13 +82,13 @@ The coverage selector offers:
 - **Manual:** uses mirrored horizontal offsets and a shared height offset.
 - **Per-eye (calibrated):** preserves the requested width, height and offsets and uses the calibrated eye mapping. This is the default when both AFW coverage flags are off.
 
-**Advanced AFW → Extra margin per edge** adds a fixed allowance around the requested regions. It is a fraction of the full image, so 0.05 adds 5% on each edge. Stereo coverage and this margin can enlarge the visible region beyond the requested width and height. Automatic depth adjustment is removed. Existing coverage preferences and manual margin values are preserved.
+**Extra margin per edge** adds a fixed allowance around the requested regions. It is a fraction of the full image, so 0.05 adds 5% on each edge. Stereo coverage and this margin can enlarge the visible region beyond the requested width and height. Automatic depth adjustment is removed. Existing coverage preferences and manual margin values are preserved.
 
 The same controls apply to foveated NR with SR disabled. NR supports Before/After upscaling, full-frame or foveated processing, working scale, and independent or SR-linked size and shape. Supply a compatible `nvngx_dlssnr.dll` as described above.
 
 ### Gaze and transitions
 
-Runtime gaze and simulated gaze use a fixed crop budget derived from the fovea dimensions, warp margin and stereo projection. Fresh gaze takes priority when smoothing trails outside that budget; widely separated eye samples or masks can be clipped to the budget. In gaze modes, **AFW tracking-loss fallback** selects the fixed coverage used when tracking is unavailable. Each eye must provide a valid sample and matching projection. Brief tracking loss holds the last position before returning to fixed coverage; loss of focus stops live gaze immediately.
+Runtime gaze and simulated gaze use a fixed crop budget derived from the fovea dimensions, warp margin and stereo projection. Fresh gaze takes priority when smoothing trails outside that budget; widely separated eye samples or masks can be clipped to the budget. In gaze modes, **Stereo coverage** selects the fixed coverage used when tracking is unavailable. Each eye must provide a valid sample and matching projection. Brief tracking loss holds the last position before returning to fixed coverage; loss of focus stops live gaze immediately.
 
 Gaze movement, smoothing and tracking loss change placement without resizing the allocation. Tracking loss moves the fixed gaze allocation toward the configured fallback position. Changing fovea dimensions or stereo projection can resize it. Small gaze movements retain temporal history. Jump simulations support **Show next jump target** without changing current coverage.
 
@@ -147,7 +96,7 @@ Marker calibration remains available with AFW. Switching UEVR away from AFW rest
 
 ### Diagnostics and compatibility
 
-The overview reports whether UEVR has selected AFW. This does not mean AFW is actively warping during loading screens or other temporary suspensions. **Performance** contains frame-rate comparisons, DLSS GPU timings and processing resolutions. Warp activity, source-eye identification, projection availability and routing details are collected in support ZIPs under **Support**.
+Warp activity, source-eye identification, projection availability and routing details are collected in support ZIPs.
 
 Cheeky keeps the game's original full-size evaluation at AFW's outer hook. Private center/periphery SR and NR run inside the nested DLSS call, keeping those dimensions out of AFW's resolution-change detector. Native exports, `_C` exports, Streamline's nested route and NVIDIA OTA SR runtimes are supported. Genuine game-resolution changes still invoke AFW's own suspension behavior.
 
@@ -155,19 +104,17 @@ Source-eye identification uses the verified AFW beta 6 warp metadata and full de
 
 Missing or ambiguous nested DLSS routes pass through to ordinary DLSS. Unknown warp binaries retain routing and conservative coverage but cannot provide verified source-eye metadata. Other NGX proxies can affect compatibility.
 
-Hogwarts Legacy compatibility and overlapping fixed coverage have been tested in a headset. Automated tests cover native/Streamline/OTA routing, SR/NR histories, real copy hooks and GPU composites, gaze/fallback transitions and the Lua menu. Those tests substitute NVIDIA inference; additional games and real eye tracking still need headset testing.
+Hogwarts Legacy compatibility and overlapping fixed coverage have been tested in a headset. Automated tests cover native/Streamline/OTA routing, SR/NR histories, real copy hooks and GPU composites, and gaze/fallback transitions. Those tests substitute NVIDIA inference; additional games and real eye tracking still need headset testing.
 
-For final testing, compare SR off/on with peripheral DLSS, check both eyes during head and object motion, then exercise NR Before/After and gaze modes. Include loading screens, game-resolution changes and switching AFW off/on. If something fails, use **Report an issue...** to collect a support ZIP. Nothing is uploaded automatically. Restore a previous complete Cheeky package and restart the game to roll back.
+For final testing, compare SR off/on with peripheral DLSS, check both eyes during head and object motion, then exercise NR Before/After and gaze modes. Include loading screens, game-resolution changes and switching AFW off/on. If something fails, use **Report an issue...** to collect a support ZIP. Nothing is uploaded automatically. Run the previous `CheekyOpenXRSetup.exe` and press **Update for UEVR** to roll back.
 
 ## FG GPU queue comparison
 
-The Lua **FG GPU queue** dropdown selects **Separate HIGH queue**,
-**Separate NORMAL queue**, or **Shared game queue** (the default). The saved key
-remains `FgQueuePriority`: 1, 0, and 2 respectively. Switching applies live after
-the current FG job retires and recreates NGX histories. FG processing, calibrated
-latency, source-age, pacing-wait, and FPS windows restart for the new queue.
-Capture/upload overhead measurements are not reset. Support logs identify
-both the requested and actual queue, including unavailable-priority fallback.
+`FgQueuePriority` in the game's `CheekyFoveatedDLSS.ini` selects a separate HIGH queue (1),
+a separate NORMAL queue (0), or the shared game queue (2, the default). Debug builds also
+have it in the menus. Switching applies live after the current FG job retires and
+recreates NGX histories. Support logs identify both the requested and actual queue,
+including unavailable-priority fallback.
 
 For an A/B test, keep the scene, release policy and quality settings unchanged.
 The presenter never resubmits unchanged frames. Allow 10 seconds to settle after each switch and
@@ -186,8 +133,7 @@ grids. Inference borrows those exact allocations under the stereo frame lease;
 it does not allocate or normalize another guide set. Center and peripheral
 guides use 32-bit depth and motion.
 
-Install the matching plugin/runtime/Lua files and OpenXR installer, then restart
-the game. This changes the guide-pair ABI. For clean memory comparisons, restart
+For clean memory comparisons, restart
 and keep the same scene and quality settings. Captured guide
 rows include producer-prepared allocations; worker-owned depth/motion should
 show zero in prepared mode. An unsupported source layout falls back to raw
@@ -205,7 +151,7 @@ NGX generation and sustained queue/release-policy checks also pass.
 
 ## GPU memory diagnostics
 
-Lua's FG diagnostics and Performance section report the render adapter/node's
+**Diagnostics** reports the render adapter/node's
 DXGI process memory usage, assigned budget, local headroom, sampled peak, and
 over-budget sample count. Local memory is VRAM on a discrete GPU. Nonlocal
 usage is shown separately; it does not by itself prove paging. The adapter's
@@ -218,7 +164,7 @@ also include the latest values and peak in diagnostics.json. Peaks are sampled,
 not an exhaustive allocation high-water mark. Capture is available with FG OFF.
 
 In the same scene, disable FG, allow memory to settle, and press **Mark VRAM
-baseline**. Enable FG and compare the signed local/shared changes and budget
+baseline** (debug builds). Enable FG and compare the signed local/shared changes and budget
 headroom. The baseline button takes a fresh sample. Counts cover the entire
 game process, including Cheeky and in-process runtime allocations; they exclude
 other processes. Changes can include game streaming and driver allocations, so
@@ -280,7 +226,7 @@ blending remain at output resolution. Compact fallback keeps its existing
 low-resolution path.
 SDR uses writable linear UNORM XR images with gamma conversion in final assembly;
 check dark gradients as linear 8-bit storage has less shadow precision than sRGB.
-Lua and support diagnostics show direct/fallback frames, direct/scratch NGX eyes,
+Support diagnostics show direct/fallback frames, direct/scratch NGX eyes,
 unsupported/native-not-ready cases, and the presentation wait. Existing stage
 timers still include both eyes; direct final blending is in output assembly.
 The NGX direct-write paths now set UpdateOnlyInsideExtents, preserving pixels
@@ -288,7 +234,7 @@ outside the requested center/context rectangle when destinations are shared.
 
 Direct output also accepts compatible typeless XR backing images, using a typed
 UAV for final assembly. Rejection details report the exact stage, requested and
-actual formats/extents, resource flags and API error in Lua, support JSON and
+actual formats/extents, resource flags and API error in support JSON and
 the layer log. Unsupported backing images are cached by size/format so fallback
 does not add an acquisition handshake every native frame; toggle the output
 mode off/on to retry. A fallback wake never resubmits a native frame.

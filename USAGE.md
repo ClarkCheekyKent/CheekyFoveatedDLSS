@@ -2,7 +2,7 @@
 
 Start with the [installation guide](README.md#installation). This page contains the detailed control reference.
 
-For **UEVR AFW**, use the [AFW setup and validation guide](uevr/README.md#afw-routing-experiment). That DX12 path supports SR, RR and NR. With AFW coverage controls off, it uses the configured per-eye region and ordinary eye calibration. Optional manual/automatic AFW coverage includes both possible source eyes. Effective coverage can exceed the stored fovea dimensions; the AFW banner reports SR coverage, while NR status reports its processing region and working resolution.
+For **UEVR AFW**, use the [AFW setup and validation guide](uevr/README.md#afw). That DX12 path supports SR, RR and NR. With AFW coverage controls off, it uses the configured per-eye region and ordinary eye calibration. Optional manual/automatic AFW coverage includes both possible source eyes. Effective coverage can exceed the stored fovea dimensions; the AFW banner reports SR coverage, while NR status reports its processing region and working resolution.
 
 ## Controls
 
@@ -92,7 +92,7 @@ The card moves with your head. **Size**, **Height** and **Side** set how large i
 ## Companion app
 
 The Companion app holds the settings of each OpenXR game, and of each game played
-with Cheeky's UEVR plugin. They can be changed while the game runs or before it starts.
+with UEVR. They can be changed while the game runs or before it starts.
 
 - A page shows only what has an effect in the game. Upscaling presets follow what
   the game last used: DLSS Super Resolution or Ray Reconstruction. Quad-view
@@ -138,7 +138,7 @@ keeps each game's own switch as it is. It changes the layer in Windows, so Pimax
 OpenXR layer tools show the same, and Windows asks for permission. If you refuse, off
 still holds in every game, but those tools keep showing the layer as on. A change applies
 when a game next starts; a running game keeps what it started with. Updating Cheeky does
-not turn the layer back on. Games with Cheeky's UEVR plugin, a game-folder loader or
+not turn the layer back on. Games played with UEVR, or with a game-folder loader or
 ReShade still start Cheeky, but without eye tracking and Frame Gen from the layer.
 
 Some games are started by a small launcher, such as the Xbox app's `gamelaunchhelper.exe`
@@ -147,14 +147,26 @@ the game itself instead, with the same settings. **Launch** still uses the launc
 
 ### Games with UEVR
 
-A game appears in the app the first time Cheeky starts in it through UEVR, and is
-marked **with UEVR**. **Launch** starts the game; inject UEVR as usual, and the app
-connects by itself. The on/off switch is the same one as **Enable Cheeky for this
-game** in UEVR's menu and takes effect the next time UEVR starts with the game.
-Settings stay in UEVR's folder for the game, so both menus show the same values.
+**Set up for UEVR**, at the left above **Add game**, puts Cheeky in UEVR once for all games.
+It appears when UEVR was used on this PC and Cheeky is not in it yet, and as **Update for
+UEVR** after an update of Cheeky. Close your UEVR games first. Before anything changes, a page shows:
 
-Only one part of Cheeky can run a game. If a game is on in the app and in UEVR's
-menu, **Diagnostics** says so and offers to leave it to UEVR.
+- the two files that go to `%APPDATA%\UnrealVRMod\UEVR`;
+- the games UEVR was used with. They are added to the list, switched off unless Cheeky
+  was already on for them in UEVR;
+- files of Cheeky's older UEVR plugin, which would load a second Cheeky. They go to the
+  Recycle Bin. Your own copies of UEVR's folders are left alone.
+
+A UEVR game is marked **with UEVR**. **Launch** starts the game; inject UEVR as usual, and
+the app connects by itself. An Unreal Engine game that is not on the list yet appears there
+once UEVR is injected into it. The on/off switch is the same one as **Activate Cheeky for this game**
+in UEVR's menu under **LuaLoader > Cheeky Foveated DLSS**, and works while the game runs.
+
+UEVR must run the game on OpenXR. With OpenVR, Cheeky stays off and UEVR's menu says so.
+
+All settings are in the app and the F8 menu. Those saved by the older plugin are copied
+from UEVR's folder once, when the app or the game first needs them. UEVR's AFW rendering has its own
+settings on the **Headset** page; see the [AFW notes](uevr/README.md#afw).
 
 ## F8 menu
 
@@ -166,10 +178,6 @@ same pages and settings as the Companion app, so either can be used.
   or off as pointers, and sets the size of the menu from 50% to 200%.
 - **Diagnostics** shows the live numbers and, with **Show detailed stats**, all the others.
   It also resets all settings. **Create support ZIP** opens the ZIP's folder when it is ready.
-
-In UEVR games this menu is off by default. Turn on **F8 menu on the desktop and in
-the headset (new)** in UEVR's menu under **LuaLoader > Cheeky Foveated DLSS**. The
-controls in UEVR's own menu stay as they are.
 
 ## Experimental DLSS-NR support
 
@@ -419,7 +427,7 @@ calibration-setting change; continuous mode continues verifying markers.
 
 ### DLSS hook path (D3D12)
 
-**Use lower DLSS hook (DX12)** is enabled by default. Cheeky processes DLSS at the feature runtime, leaving upstream core and Streamline calls intact. Turn it off to use the higher call (the previous outermost-interception path). The control is under **Compatibility** on the Companion app's **Upscaling** page, in the DLSS-SR panel for standalone/UEVR and beside the processing-path controls in ReShade.
+**Use lower DLSS hook (DX12)** is enabled by default. Cheeky processes DLSS at the feature runtime, leaving upstream core and Streamline calls intact. Turn it off to use the higher call (the previous outermost-interception path). The control is under **Compatibility** on the Companion app's **Upscaling** page, in the DLSS-SR panel for standalone and beside the processing-path controls in ReShade.
 
 The saved setting is `D3D12LowerHook=true` (`false` selects higher). Restart the game after changing it; the active path remains unchanged until restart so existing feature handles and histories keep their owner. The runtime snapshot reports `d3d12_lower_hook_active` and `d3d12_hook_restart_required`. If the lower runtime cannot be identified or hooked, its path leaves game DLSS unchanged; it does not automatically switch to higher processing.
 
@@ -429,7 +437,7 @@ The saved setting is `D3D12LowerHook=true` (`false` selects higher). Restart the
 **Force NVIDIA Reflex off** is under **FG → Advanced settings** and defaults
 off (`FgForceReflexOff=0`). Checking it disables NVIDIA's DX11/DX12 Reflex
 sleep and Reflex-owned frame limiter, even while FG itself is off. Other
-game frame limiters and latency markers remain active. The UEVR panel counts
+game frame limiters and latency markers remain active. The menu counts
 blocked sleep calls so you can verify the override is taking effect.
 Unchecking restores the latest intercepted game options. If injection happened
 after the game configured Reflex, only its prior low-latency enable state can
@@ -449,7 +457,7 @@ The game’s frame rate targets the display refresh rate divided by the FG
 multiplier (45 fps at 90 Hz with 2x). The layer caps production near that rate
 when SteamVR issues frame predictions faster than the headset can display them.
 
-Choose **FG multiplier** in the standalone/OptiScaler FG tab or UEVR FG panel:
+Choose **FG multiplier** in the standalone/OptiScaler FG tab, or on the Frame Gen page of Cheeky Companion or the F8 menu:
 **2x** (default), **3x**, or **4x** (`FgMultiplier=2`, `3`, or `4`). These produce
 one, two, or three distinct interpolated frames between real frames. The game
 targets headset refresh divided by the selected multiplier once FG is running.

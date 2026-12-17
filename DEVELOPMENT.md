@@ -130,12 +130,12 @@ DCS retest; successful mock composition does not prove DCS selected quad views.
 Look for `prefer_quad=1`, `app_configuration=1000037000`,
 `compositor graphics_api=11`, `submit input_views=4` and `submit output_views=2`.
 
-UEVR deferred-loading coverage: `CheekyUEVRTests --loader-lifecycle` and
-`--loader-missing` exercise dormancy, event isolation, deferred transitions,
-disable/re-enable, concurrent requests, missing exports and package repair.
-`lua tests/uevr_loader_tests.lua` exercises the actual Lua panel with a mocked
-UEVR API, including malformed profiles, persistence errors, startup ordering
-and disabled-state command suppression. CMake registers this test when Lua is
+UEVR bridge coverage: `CheekyUEVRTests --loader-lifecycle` and `--loader-missing`
+exercise dormancy, event isolation, deferred transitions, the shared switch,
+disable/re-enable, OpenVR, missing exports and a missing installation.
+`CheekyUEVRTests --menu` covers registration, carried-over settings and the F8 menu.
+`python tests/uevr_loader_tests.py` runs `tests/uevr_loader_tests.lua`, which exercises
+the actual Lua panel with a mocked UEVR API. CMake registers the Lua test when Lua is
 available, or when `CHEEKY_LUA_EXECUTABLE` names a Lua 5.4+ interpreter.
 
 From PowerShell at the repository root:
@@ -181,10 +181,10 @@ Additional checks:
 ./bin/Release/CheekyUEVRTests.exe --hardware
 ./bin/Release/CheekyTests.exe --d3d12-composite
 ./bin/Release/CheekyTests.exe --motion-resample
-python tests/uevr_menu_tests.py
+python tests/uevr_loader_tests.py
 ```
 
-Lua tests require `lupa==2.8`, installed in the Python environment or `build/test-python`. They run the menu with mocked bindings and check apply-on-release behavior. [Compositor test details](tests/README.md)
+Lua tests require `lupa==2.8`, installed in the Python environment or `build/test-python`. They run UEVR's menu with mocked bindings. [Compositor test details](tests/README.md)
 
 GPU and host tests complement game/headset testing; they do not establish compatibility or performance in every game.
 
@@ -261,14 +261,14 @@ or checksum files. Packaging still verifies the archived payload hashes.
 
 The OpenXR installer requires Inno Setup 6.3 or newer. Pass `-IsccPath` if its compiler is outside the standard locations. To package existing Release binaries, use `-SkipBuild`; for CMake output also supply `-ArtifactsDirectory`.
 
-The installer output is `bin/installer/CheekyOpenXRSetup.exe`. Publish it alongside the ReShade add-on and UEVR package. The installer contains only the shared layer, manifest and licenses. Keep its AppId and install path stable so upgrades replace the existing installation. Verify install, upgrade and uninstall before publishing.
+The installer output is `bin/installer/CheekyOpenXRSetup.exe`. Publish it alongside the ReShade add-on. The installer contains the shared layer, the host and runtime, Cheeky Companion, the two files for UEVR and licenses. The UEVR ZIP holds only those two files and this installer; users do not need it. Keep its AppId and install path stable so upgrades replace the existing installation. Verify install, upgrade and uninstall before publishing.
 
 Set the release version in `shared/version.h`; the UI, CMake and installer share it. NVIDIA runtimes and test fixtures are not included in packages.
 
 ## Source layout
 
 - `src/`: shared settings, interception, rendering, calibration and resource observation; `addon.cpp` supplies the ReShade UI and host integration.
-- `uevr/plugin.cpp`: UEVR adapter; `uevr/runtime.cpp`: resident runtime, settings and reporting; `uevr/scripts/`: Lua controls.
+- `uevr/plugin.cpp`: `CheekyUEVRBridge.dll`, which loads the installed host in UEVR games; `uevr/runtime.cpp`: resident runtime, settings and reporting; `uevr/scripts/`: its switch in UEVR's menu.
 - `shared/runtime_host_api.hpp`: versioned host-neutral resident runtime ABI; legacy UEVR exports remain compatible.
 - `standalone/`: graphics observation and F8 ImGui controls shared by standalone and OptiScaler.
 - `bootstrap/`: DXGI export forwarding and OptiScaler `InitializeASI` loaders, with isolated loader fixtures.
@@ -535,5 +535,5 @@ are collected at the existing final fence wait, without another profiling wait.
 Focused correctness checks: `CheekyOpenXRBindingTests --fg-hardening` (phase
 fences, stereo leases, cancellation, game gates and independent timing storage),
 `--fg-optical` (real optical-flow image correctness), the ordinary binding suite,
-`CheekyUEVRTests`, and `python tests/uevr_menu_tests.py`. These are not performance
+`CheekyUEVRTests`, and `python tests/uevr_loader_tests.py`. These are not performance
 benchmarks; headset latency still needs validation in a running game.

@@ -1,6 +1,6 @@
 # Cheeky Foveated DLSS
 
-Reduce the cost of DLSS Super Resolution by concentrating it on the center of the image. Available as a **UEVR plugin**, or **standalone integration**, for Vulkan, Direct3D 11 and Direct3D 12 games. With DLSS Performance FPS gains of 20%+ are standard, even more with eye tracked headsets which can make the foveated region even smaller.
+Reduce the cost of DLSS Super Resolution by concentrating it on the center of the image. Available for **OpenXR games**, for games played with **UEVR**, or as a **standalone integration**, for Vulkan, Direct3D 11 and Direct3D 12 games. With DLSS Performance FPS gains of 20%+ are standard, even more with eye tracked headsets which can make the foveated region even smaller.
 
 This also supports foveating DLSS Neural Resolution (DLSS5), including running it pre-upscale and at lower resolutions (improves performance at a cost of quality).
 
@@ -37,12 +37,11 @@ can be changed on its Overview page. [Installation, layout and limitations](stan
 Complete the OpenXR setup below when using OpenXR. The overlay controls appear on
 the desktop; an in-headset settings menu is not included.
 
-### UEVR plugin
+### UEVR
 
-1. Extract the UEVR ZIP into the game's **UEVR configuration directory**, normally `%APPDATA%\UnrealVRMod\<game-executable-name>`. Keep the `plugins/` and `scripts/` folders intact. Do not extract it beside the game executable. [Folder layout](uevr/README.md#installation)
-2. Complete the **required VR setup below**, start the game and inject UEVR. Open the controls under **UEVR → LuaLoader → Cheeky Foveated DLSS**. You may need to enable 'Show Advanced Options' in top left to see these menus.
-
-![UEVR Menu](assets/UEVR_Menu.png)
+1. Run `CheekyOpenXRSetup.exe` and open **Cheeky Companion** from the Start menu.
+2. Press **Set up for UEVR** at the left. It puts Cheeky in UEVR for all games and adds the games UEVR was used with.
+3. Turn your game on in Cheeky Companion, start it and inject UEVR with OpenXR. Settings are in Cheeky Companion and the F8 menu. [More about UEVR](uevr/README.md)
 
 ### Required VR setup
 
@@ -64,7 +63,7 @@ Keep **Automatic stereo alignment** and **Automatic eye calibration** enabled. M
 
 1. Enable DLSS in the game's graphics settings and open Cheeky's controls.
 2. Start with the defaults and **Foveation center → Fixed**. Fixed placement still uses automatic stereo alignment and calibration in VR.
-3. Enable the red alignment border. Verify it overlaps 100%, it should appear as one rectangle. If it does not in **Diagnostics → Eye calibration** (under **Stereo and gaze** in UEVR), check for **Active** and correctly placed regions in both eyes. Turn the border off afterward.
+3. Enable the red alignment border. Verify it overlaps 100%, it should appear as one rectangle. If it does not in **Diagnostics → Eye calibration**, check for **Active** and correctly placed regions in both eyes. Turn the border off afterward.
 4. Adjust fovea width/height, height offset and transition width to taste. Sliders apply on release.
 
 If calibration stays inactive or reports manual fallback, check the installed layer and collect a support report. Do not rely on a manual eye-order adjustment staying correct across scenes, but you can use it to see the effect.
@@ -81,7 +80,7 @@ Start with defaults, then compare native and foveated DLSS timings in the perfor
 1. Use latest DLSS files using DLSS Swapper
 2. Make sure no overrides are set in NVidia Profile Inspector, NVidia App, or DLSS Swapper
 3. Some games smear with certain center presets (for example, Preset K in Mortal Shell 2). Try another preset, including J, or enable **Fix motion-vector blur** beneath the center preset selector. This opt-in workaround copies only the center motion vectors to a zero-offset GPU texture; it fixed Preset K blur in AC Rally testing. It currently applies to DX12 NGX DLSS-SR with input-resolution motion vectors, including UEVR's lower hook. It adds GPU work, so leave it off in games that already look clear.
-4. UEVR AFW supports DX12 SR and NR with fixed or gaze-driven coverage using the public AFW UEVR build. Start with Automatic under Stereo and gaze; performance figures and reporting are under Performance and Support. See the [AFW setup and compatibility notes](uevr/README.md#afw).
+4. UEVR AFW supports DX12 SR and NR with fixed or gaze-driven coverage using the public AFW UEVR build. Start with Automatic under **AFW in UEVR** on the Headset page. See the [AFW setup and compatibility notes](uevr/README.md#afw).
 5. Eye Tracking: You can use https://github.com/maluoi/openxr-explorer to verify eye tracking works
 
 ## Eye tracking (experimental)
@@ -123,7 +122,7 @@ eye tracker, use [Simulated gaze](DEVELOPMENT.md#simulated-gaze-no-eye-tracker-r
 
 ## Updating and removing
 
-Close the game. For **ReShade**, replace the `.addon64` in the game folder. For **UEVR**, replace both plugin DLLs and the Lua script using the complete ZIP. For **OpenXR**, also run the matching `CheekyOpenXRSetup.exe`. Keep existing settings.
+Close the game. For **ReShade**, replace the `.addon64` in the game folder. For **OpenXR** and **UEVR**, run the new `CheekyOpenXRSetup.exe`; for UEVR, then press **Update for UEVR** in Cheeky Companion. Keep existing settings.
 
 To remove the shared layer, uninstall **Cheeky OpenXR Support** in Windows **Settings → Apps**. Remove the add-on or plugin separately. OpenXR stereo calibration requires the layer to remain installed.
 
