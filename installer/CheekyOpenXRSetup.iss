@@ -40,6 +40,9 @@ Source: "{#SourceDir}\XR_APILAYER_CHEEKY_foveated_dlss.json"; DestDir: "{app}"; 
 ; Companion downloads nvngx_dlssnr.dll and nvngx_dlssg.dll for each user; setup never installs or removes them.
 Source: "{#SourceDir}\CheekyFoveatedDLSS\CheekyFoveatedDLSSHost.dll"; DestDir: "{app}\Host"; Flags: ignoreversion
 Source: "{#SourceDir}\CheekyFoveatedDLSS\CheekyFoveatedDLSSRuntime.dll"; DestDir: "{app}\Host"; Flags: ignoreversion
+; Cheeky Companion copies these two to UEVR's own folder when the user asks for it.
+Source: "{#SourceDir}\CheekyUEVRBridge.dll"; DestDir: "{app}\UEVR"; Flags: ignoreversion
+Source: "..\uevr\scripts\cheeky_foveated_dlss.lua"; DestDir: "{app}\UEVR"; Flags: ignoreversion
 Source: "..\scripts\cheeky-openxr-game.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\CheekyCompanion.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\companion\THIRD-PARTY.txt"; DestDir: "{app}"; DestName: "Companion-THIRD-PARTY.txt"
@@ -68,5 +71,5 @@ Filename: "{app}\CheekyCompanion.exe"; Flags: nowait runasoriginaluser skipifnot
 Root: HKLM64; Subkey: "SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit"; ValueType: dword; ValueName: "{app}\XR_APILAYER_CHEEKY_foveated_dlss.json"; ValueData: "0"; Flags: createvalueifdoesntexist uninsdeletevalue
 
 [Messages]
-WelcomeLabel2=This installs shared OpenXR support for Cheeky Foveated DLSS: DLSS frame generation, automatic stereo alignment, eye calibration and eye tracking.%n%nClose your OpenXR games before installing or updating.%n%nInstall the Cheeky standalone loader, ReShade add-on or UEVR plugin separately for each game, or turn a game on in Cheeky Companion, which this adds to the Start menu.
+WelcomeLabel2=This installs shared OpenXR support for Cheeky Foveated DLSS: DLSS frame generation, automatic stereo alignment, eye calibration and eye tracking.%n%nClose your OpenXR games before installing or updating.%n%nThen turn your games on in Cheeky Companion, which this adds to the Start menu. For games you play with UEVR, press Set up for UEVR there. The Cheeky standalone loader and ReShade add-on are installed separately for each game.
 FinishedLabel=Cheeky OpenXR support has been installed.%n%nStart or restart your game with its Cheeky loader, or turn it on in Cheeky Companion from the Start menu. In standalone, press F8 and open DLSS-FG to enable experimental frame generation in D3D11 or D3D12 OpenXR stereo. FG requires compatible NVIDIA hardware and DLSS guides.%n%nStereo alignment and calibration do not require an eye tracker. Eye tracking requires a compatible headset and OpenXR runtime. This installation is shared by all your OpenXR games.

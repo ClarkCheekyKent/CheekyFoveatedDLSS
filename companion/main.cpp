@@ -32,7 +32,7 @@ constexpr wchar_t window_class[] = L"CheekyCompanion";
 constexpr UINT worker_message = WM_APP + 1, download_message = WM_APP + 2, show_message = WM_APP + 3, launch_message = WM_APP + 4,
     finding_message = WM_APP + 5, check_message = WM_APP + 6, report_message = WM_APP + 7, layer_message = WM_APP + 8,
     progress_message = WM_APP + 9, license_message = WM_APP + 10, look_message = WM_APP + 11, update_message = WM_APP + 12,
-    opencomposite_message = WM_APP + 13;
+    opencomposite_message = WM_APP + 13, uevr_message = WM_APP + 14;
 
 // What a game's files say about it.
 struct Details {
@@ -49,6 +49,14 @@ struct Checked { SetupCheck setup; std::vector<Problem> problems; };
 struct Download { std::atomic<std::uint32_t> done; std::atomic<bool> cancel; };
 struct Looked { std::optional<Release> newest; std::string error; bool test_versions{}; FileVersion opencomposite{}; };
 struct Updated { std::filesystem::path installer; std::string error; };
+// What UEVR's folder looks like, and the choices on the page that sets it up.
+struct UevrLook { bool asked{}; UevrState state{}; std::vector<UevrGame> games; std::vector<std::filesystem::path> old; };
+struct UevrSetup {
+    struct Choice { UevrGame game; std::wstring name; bool add{}; };
+    UevrLook look;
+    std::vector<Choice> games; // Those not on the list.
+    bool remove_old{true};
+};
 struct Report { bool issue{}, uevr{}; SupportZip zip; std::string error; };
 
 struct App : View {
@@ -84,6 +92,9 @@ struct App : View {
     std::wstring swapper; // What opens DLSS Swapper, if it is installed.
     bool composing{};            // Being put in a game, or taken out.
     std::shared_ptr<Download> update; // While it is on its way.
+    UevrState in_uevr{};
+    bool looking_at_uevr{}, uevr_asked{};
+    std::unique_ptr<UevrSetup> uevr_setup; // Its page is open.
 
     App() : View(window_canvas) {}
     void redraw() override { InvalidateRect(window, nullptr, FALSE); }
@@ -103,6 +114,7 @@ void fail(const char* message) { app.message = message; app.failed = true; app.r
 void check_setup();
 void App::go(Page page, const wchar_t* heading) {
     if (page != app.open_page) app.just_downloaded = {};
+    app.uevr_setup.reset();
     app.open_page = page; app.scroll = 0; app.popup = {}; app.jump = heading;
     app.worker->watch(app.wants_numbers());
     check_setup();
@@ -269,6 +281,7 @@ void include_game(const std::filesystem::path& chosen) {
     const auto listed = std::find_if(app.games.begin(), app.games.end(), [&](const Game& game) { return game.executable == name; });
     if (listed == app.games.end()) app.games.push_back({name, display_name(name), true, 0, path, uevr_profile(name)});
     else { listed->enabled = true; listed->path = path; }
+    app.uevr_setup.reset();
     select_game(name);
     inspect_games();
     app.worker->refresh();
@@ -477,6 +490,85 @@ void composed(std::unique_ptr<std::string> error) {
     search_dlss(false); // Reads the files again.
     app.redraw();
     if (!error->empty()) MessageBoxW(app.window, wide(*error).c_str(), L"Cheeky Companion", MB_ICONWARNING);
+}
+
+// ---- UEVR ----
+// asked: the user pressed the button, so its page opens afterwards.
+void look_at_uevr(bool asked) {
+    app.uevr_asked |= asked;
+    if (app.looking_at_uevr) return;
+    app.looking_at_uevr = true;
+    std::thread([asked = std::exchange(app.uevr_asked, false), window = app.window] {
+        auto look = std::make_unique<UevrLook>();
+        look->asked = asked;
+        try {
+            const auto root = uevr_root();
+            look->state = uevr_state(uevr_package(), root);
+            if (asked) { look->games = scan_uevr(root); look->old = old_uevr_plugins(root); }
+        } catch (const std::exception&) {}
+        if (PostMessageW(window, uevr_message, 0, reinterpret_cast<LPARAM>(look.get()))) look.release();
+    }).detach();
+}
+bool offers_uevr() { return app.in_uevr == UevrState::missing || app.in_uevr == UevrState::outdated; }
+const wchar_t* uevr_label() { return app.in_uevr == UevrState::outdated ? L"Update for UEVR" : L"Set up for UEVR"; }
+bool uevr_game_running() {
+    const auto running = running_games();
+    return std::any_of(running.begin(), running.end(), [](const RunningGame& game) { return !uevr_profile(game.executable).empty(); });
+}
+void close_uevr_games() { MessageBoxW(app.window, L"Close your UEVR games first.", L"Cheeky Companion", MB_ICONINFORMATION); }
+void set_up_uevr(const UevrSetup& setup) {
+    if (uevr_game_running()) { close_uevr_games(); return; }
+    const auto problem = install_uevr(uevr_package(), uevr_root());
+    if (problem == ERROR_SHARING_VIOLATION || problem == ERROR_ACCESS_DENIED || problem == ERROR_USER_MAPPED_FILE) { close_uevr_games(); return; } // One that Cheeky is off in.
+    if (problem != ERROR_SUCCESS) {
+        MessageBoxW(app.window, (L"Could not copy Cheeky's files to UEVR (error " + std::to_wstring(problem) + L").").c_str(), L"Cheeky Companion", MB_ICONWARNING);
+        return;
+    }
+    std::wstring first;
+    for (const auto& choice : setup.games) {
+        const auto name = choice.game.program.filename().wstring();
+        if (choice.add) { add_uevr_game(choice.game); if (first.empty()) first = lower(name); }
+        else set_removed(name, true); // Also not when UEVR next starts it.
+    }
+    // Games already listed keep their switch, which was in UEVR's menu until now.
+    if (setup.look.state == UevrState::missing)
+        for (const auto& game : setup.look.games)
+            if (game.enabled && std::none_of(setup.games.begin(), setup.games.end(), [&](const auto& choice) { return choice.game == game; })) add_uevr_game(game);
+    const bool cleaned = !setup.remove_old || setup.look.old.empty() || clean_up(setup.look.old, app.window);
+    app.uevr_setup.reset(); // setup may be this one.
+    app.in_uevr = UevrState::current;
+    app.scroll = 0;
+    app.checked_at = 0;
+    if (!first.empty() && app.selected.empty()) select_game(first);
+    app.worker->refresh();
+    look_at_uevr(false);
+    check_setup();
+    app.redraw();
+    if (!cleaned) MessageBoxW(app.window, L"Cheeky is set up for UEVR, but some of the old files could not be moved to the Recycle Bin. UEVR would still load them, so delete them yourself.", L"Cheeky Companion", MB_ICONWARNING);
+}
+void receive_uevr(std::unique_ptr<UevrLook> look) {
+    app.looking_at_uevr = false;
+    app.in_uevr = look->state;
+    app.redraw();
+    check_setup();
+    if (app.uevr_asked) { look_at_uevr(true); return; }
+    if (!look->asked || !offers_uevr()) return;
+    if (uevr_game_running()) { close_uevr_games(); return; }
+    auto setup = std::make_unique<UevrSetup>();
+    setup->look = std::move(*look);
+    bool found = !setup->look.old.empty();
+    for (const auto& game : setup->look.games) {
+        const auto name = lower(game.program.filename().wstring());
+        if (std::any_of(app.games.begin(), app.games.end(), [&](const Game& listed) { return listed.executable == name; })) continue;
+        remember_path(game.program); // Its name comes from there.
+        const bool removed = is_removed(name); // By the user, so only they bring it back.
+        found |= !removed;
+        setup->games.push_back({game, display_name(name), !removed});
+    }
+    if (setup->look.state == UevrState::outdated && !found) { set_up_uevr(*setup); return; }
+    app.popup = {};
+    app.scroll = 0;
+    app.uevr_setup = std::move(setup);
 }
 
 // ---- Pages ----
@@ -747,7 +839,7 @@ float draw_game(const Game& game, float x, float y, float width) {
 }
 
 // ---- Diagnostics ----
-SetupCheck setup_of(const Game& game) { return {game.executable, game.path, app.files[dlss5_file].path, game.enabled, game.pid != 0, is_on(app.values, "NrEnabled"), game.uevr, app.layer_off, app.details[game.executable].dlss.vr, app.opencomposite}; }
+SetupCheck setup_of(const Game& game) { return {game.executable, game.path, app.files[dlss5_file].path, game.enabled, game.pid != 0, is_on(app.values, "NrEnabled"), game.uevr, app.layer_off, app.details[game.executable].dlss.vr, app.opencomposite, app.in_uevr}; }
 // Looks again when something about the game changes, and every few seconds while the page is open.
 void check_setup() {
     const auto* game = current_game();
@@ -802,6 +894,7 @@ void repair(const Problem& problem, Fix fix) {
     case Fix::layer_on: set_layer(true); return;
     case Fix::layer_off: set_layer(false); return;
     case Fix::download_nr: app.go(Page::dlss5); start_download(dlss5_file); return;
+    case Fix::set_up_uevr: look_at_uevr(true); return;
     case Fix::clean_up: {
         if (is_running(*game)) { MessageBoxW(app.window, L"Close the game first.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
         const auto files = problem.files; // The page can change while the question is open.
@@ -853,6 +946,7 @@ float draw_problems(float x, float y, float width) {
             case Fix::turn_on: case Fix::layer_on: return L"Turn on";
             case Fix::layer_off: return L"Turn off in Windows";
             case Fix::clean_up: return L"Clean up...";
+            case Fix::set_up_uevr: return uevr_label();
             case Fix::download_nr: return L"Download";
             case Fix::opencomposite: return app.composing ? L"Installing..." : L"Install OpenComposite";
             case Fix::update_opencomposite: return L"Update";
@@ -942,12 +1036,80 @@ float draw_welcome(float x, float y, float width) {
     app.badge(card, t::maroon);
     if (card.w >= 660) app.canvas.logo({card.right() - 226, y + 25, 200, 200});
     app.canvas.text(L"Add your first game", t::hero, {x + 30, y + 30, card.w - 60, 40}, t::text);
-    app.canvas.text(L"Choose an OpenXR game's program file. Cheeky then starts with that game, with no files in its folder. "
-        L"Do not add a game that already uses Cheeky's dxgi.dll or the ReShade add-on.",
+    app.canvas.text(std::wstring(L"Choose an OpenXR game's program file. Cheeky then starts with that game, with no files in its folder. ") +
+        L"Do not add a game that already uses Cheeky's dxgi.dll or the ReShade add-on." + (offers_uevr() ? L" For games you play with UEVR, press " + std::wstring(uevr_label()) + L" at the left." : L""),
         t::body, {x + 30, y + 80, std::min(card.w - 60, 400.F), 100}, t::text, Align::leading, true);
     app.badge_finish(card);
     app.button("first", {x + 30, y + 190, 150, t::control_height + 4}, L"Add a game...", true, add_game, true);
     return card.bottom();
+}
+
+// Asks before anything is put in UEVR's folder, or taken out of it.
+float draw_uevr_setup(float x, float y, float width) {
+    auto& canvas = app.canvas;
+    auto& setup = *app.uevr_setup;
+    const bool update = setup.look.state == UevrState::outdated;
+    width = std::min(width, 820.F);
+    const float room = width - 40;
+    const auto root = uevr_root();
+    const auto note = [&](const std::wstring& text) {
+        const float h = canvas.measure_height(text, t::detail, room);
+        canvas.text(text, t::detail, {x + 4, y, room, h + 4}, t::muted, Align::leading, true);
+        y += h + 12;
+    };
+    y = app.draw_title(update ? L"Update for UEVR" : L"Set up for UEVR", x, y, width);
+    note(L"UEVR then starts Cheeky in the games you turn on in this app. Use OpenXR in UEVR, not OpenVR. These files go to UEVR's folder for all games:");
+    const auto paths = [&](const std::vector<std::filesystem::path>& files, float at) {
+        for (const auto& file : files) {
+            const auto name = file.lexically_relative(root).wstring();
+            const float h = canvas.measure_height(name, t::detail, room);
+            canvas.text(name, t::detail, {x + 20, at, room, h + 4}, t::text, Align::leading, true);
+            at += h + 5;
+        }
+        return at;
+    };
+    const auto paths_height = [&](const std::vector<std::filesystem::path>& files) {
+        float h{};
+        for (const auto& file : files) h += canvas.measure_height(file.lexically_relative(root).wstring(), t::detail, room) + 5;
+        return h;
+    };
+    std::vector<std::filesystem::path> added;
+    for (const auto& file : uevr_files({}, root)) added.push_back(file.target);
+    const float added_h = paths_height(added) + 23;
+    app.panel({x, y, width, added_h});
+    paths(added, y + 14);
+    y += added_h + 18;
+    if (!setup.games.empty()) {
+        y = app.draw_title(L"Games found in UEVR", x, y, width);
+        note(L"Those chosen here are added to your list. Cheeky is off in them until you turn it on, unless it was on in UEVR.");
+        constexpr float row = 58;
+        app.panel({x, y, width, row * setup.games.size()});
+        for (std::size_t i = 0; i < setup.games.size(); ++i) {
+            const auto& choice = setup.games[i];
+            const Rect r{x, y + row * i, width, row};
+            if (i) canvas.line(x + 20, r.y, x + width - 20, r.y, t::line, 1);
+            canvas.text(choice.name, t::strong, {x + 20, r.y + 9, width - 110, 22}, t::text);
+            canvas.text(choice.game.program.filename().wstring(), t::detail, {x + 20, r.y + 31, width - 110, 18}, t::muted);
+            app.switch_control("uevr-game-" + std::to_string(i), x + width - 20, r.y + row / 2, choice.add, r, [i] { if (app.uevr_setup) { auto& add = app.uevr_setup->games[i].add; add = !add; app.redraw(); } });
+        }
+        y += row * setup.games.size() + 18;
+    }
+    if (!setup.look.old.empty()) {
+        y = app.draw_title(L"Older Cheeky files", x, y, width);
+        note(L"UEVR would load them too, and only one Cheeky can be in a game. Settings and your own copies of UEVR's folders stay.");
+        const float row = 46, height = row + paths_height(setup.look.old) + 20;
+        app.panel({x, y, width, height}, setup.remove_old ? t::surface : t::warning_surface);
+        canvas.text(L"Move them to the Recycle Bin", t::strong, {x + 20, y, width - 110, row}, t::text);
+        app.switch_control("uevr-old", x + width - 20, y + row / 2, setup.remove_old, {x, y, width, row}, [] { if (app.uevr_setup) { app.uevr_setup->remove_old = !app.uevr_setup->remove_old; app.redraw(); } });
+        canvas.line(x + 20, y + row, x + width - 20, y + row, t::line, 1);
+        paths(setup.look.old, y + row + 10);
+        y += height + 18;
+    }
+    const Entry entries[]{{"uevr-go", update ? L"Update" : L"Set up", true, true, [] { if (app.uevr_setup) { const auto chosen = *app.uevr_setup; set_up_uevr(chosen); } }},
+        {"uevr-cancel", L"Cancel", false, true, [] { app.uevr_setup.reset(); app.scroll = 0; app.redraw(); }}};
+    const auto places = place_buttons(entries, x, y, x + width);
+    draw_buttons(entries, places);
+    return places.back().bottom() + 10;
 }
 
 // ---- Window ----
@@ -979,7 +1141,8 @@ void draw_rail(float height) {
     canvas.text(L"Cheeky", t::brand, {0, 106, t::rail_width - 1, 28}, t::cream, Align::center);
     canvas.text(L"Companion " + wide(CHEEKY_VERSION), t::rail_name, {0, 134, t::rail_width - 1, 14}, t::muted, Align::center);
     constexpr float layer_h = 82;
-    const Rect list{0, t::rail_head, t::rail_width, height - t::rail_head - layer_h - 58};
+    const bool uevr = offers_uevr();
+    const Rect list{0, t::rail_head, t::rail_width, height - t::rail_head - layer_h - 58 - (uevr ? t::control_height + 12 : 0)};
     constexpr float row = 84;
     app.rail_scroll_max = std::max(0.F, row * app.games.size() - list.h);
     app.rail_scroll = std::clamp(app.rail_scroll, 0.F, app.rail_scroll_max);
@@ -1020,10 +1183,11 @@ void draw_rail(float height) {
         Rect visible = r;
         visible.y = std::max(r.y, list.y);
         visible.h = std::min(r.bottom(), list.bottom()) - visible.y;
-        app.add_hit({visible, "game-" + std::to_string(i), [name = game.executable] { select_game(name); }}, 0);
+        app.add_hit({visible, "game-" + std::to_string(i), [name = game.executable] { if (app.uevr_setup) { app.uevr_setup.reset(); app.scroll = 0; app.redraw(); } select_game(name); }}, 0);
         if (removable && cross.y >= list.y && cross.bottom() <= list.bottom()) app.add_hit({cross, "", [name = game.executable] { ask_to_remove(name); }}, 0);
     }
     canvas.pop_clip();
+    if (uevr) app.button("uevr", {6, height - layer_h - 56 - t::control_height, t::rail_width - 12, t::control_height + 4}, uevr_label(), false, [] { look_at_uevr(true); });
     app.button("add", {12, height - layer_h - 48, t::rail_width - 24, t::control_height + 4}, L"+  Add game", false, add_game);
     draw_layer_switch({0, height - layer_h, t::rail_width - 1, layer_h});
 }
@@ -1054,7 +1218,7 @@ void draw_topbar(float width) {
     canvas.fill({bar.x, bar.bottom() - 4, bar.w, 1}, {t::cream, .18F});
     canvas.fill({bar.x, bar.bottom() - 1, bar.w, 1}, {t::cream, .4F});
     const auto* game = current_game();
-    if (!game) return;
+    if (!game || app.uevr_setup) return;
     const bool busy = starting(game->executable);
     const std::wstring launch_label = game->pid ? L"" : busy ? L"Starting..." : L"Launch " + short_code(game->name);
     const float x = app.draw_tabs(bar.x + 28, bar.w - 48 - (launch_label.empty() ? 0 : canvas.measure(launch_label, t::launch) + 72));
@@ -1128,13 +1292,14 @@ void draw() {
     app.canvas.push_clip(view);
     float bottom = top;
     const auto* selected = current_game();
-    if (!selected) bottom = draw_welcome(x, top, column);
+    if (app.uevr_setup) bottom = draw_uevr_setup(x, top, column);
+    else if (!selected) bottom = draw_welcome(x, top, column);
     else if (!app.loaded) {} // The first read takes a moment; a failure is shown below.
     else if (app.open_page == Page::overview) bottom = draw_overview(*selected, x, top, column);
     else if (app.open_page == Page::diagnostics) bottom = draw_diagnostics(*selected, x, top, column);
     else bottom = app.draw_settings(x, top, column, app.open_page == Page::dlss5 || app.open_page == Page::frame_gen ? draw_file_card : nullptr);
     app.finish_page(bottom);
-    app.draw_failure(x, view.bottom() - 16, app.settings_width(column));
+    if (!app.uevr_setup) app.draw_failure(x, view.bottom() - 16, app.settings_width(column));
     app.draw_scrollbar();
     app.canvas.pop_clip();
     draw_topbar(width);
@@ -1236,7 +1401,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
         if (wparam == VK_DELETE) if (const auto name = listed_game(app.focused_hit()); !name.empty()) { ask_to_remove(name); return 0; }
         if (app.key_down(wparam, GetKeyState(VK_SHIFT) < 0)) return 0; break;
     case WM_ACTIVATE: // Another tool may have changed the game's files meanwhile.
-        if (LOWORD(wparam) != WA_INACTIVE && app.inspector) search_dlss(false);
+        if (LOWORD(wparam) != WA_INACTIVE && app.inspector) { search_dlss(false); look_at_uevr(false); }
         break;
     case WM_KILLFOCUS: app.popup = {}; app.redraw(); return 0;
     case worker_message: if (app.worker) receive_update(); return 0;
@@ -1247,6 +1412,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
     case look_message: receive_look(std::unique_ptr<Looked>(reinterpret_cast<Looked*>(lparam))); return 0;
     case update_message: receive_download(std::unique_ptr<Updated>(reinterpret_cast<Updated*>(lparam))); return 0;
     case opencomposite_message: composed(std::unique_ptr<std::string>(reinterpret_cast<std::string*>(lparam))); return 0;
+    case uevr_message: receive_uevr(std::unique_ptr<UevrLook>(reinterpret_cast<UevrLook*>(lparam))); return 0;
     case launch_message: launch_result(std::unique_ptr<std::wstring>(reinterpret_cast<std::wstring*>(lparam))); return 0;
     case finding_message: receive_finding(std::unique_ptr<Finding>(reinterpret_cast<Finding*>(lparam))); return 0;
     case check_message: receive_check(std::unique_ptr<Checked>(reinterpret_cast<Checked*>(lparam))); return 0;
@@ -1299,6 +1465,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     app.worker = std::make_unique<Worker>(app.window, worker_message);
     ShowWindow(app.window, show);
     look_for_update();
+    look_at_uevr(false);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) { TranslateMessage(&message); DispatchMessageW(&message); }
     if (SUCCEEDED(initialized)) CoUninitialize();
