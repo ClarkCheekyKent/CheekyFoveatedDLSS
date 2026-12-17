@@ -69,10 +69,10 @@ struct NrUniversalSettings {
 };
 
 struct NrLayoutSettings {
-    unsigned packing{}, vertical{}, half_periphery{1}, warp{};
-    bool residual{};
-    float core{.20f}, curve{.5f}, warp_crop{}; // Legacy runtimes still read curve and crop.
-    float warp_distance{.40f}, warp_feather{.25f}, warp_strength{1.f};
+    unsigned packing{1}, vertical{}, half_periphery{1}, warp{1};
+    bool residual{true};
+    float core{.10f}, curve{.5f}, warp_crop{}; // Legacy runtimes still read curve and crop.
+    float warp_distance{.45f}, warp_feather{.50f}, warp_strength{.65f};
 };
 
 struct Settings {

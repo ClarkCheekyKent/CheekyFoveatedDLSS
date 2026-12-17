@@ -110,7 +110,7 @@ inline constexpr Option nr_depth[]{{0, L"Automatic"}, {1, L"Game depth"}, {2, L"
 inline constexpr Option packing[]{{0,L"Separate eyes"}, {1,L"Packed stereo"}, {2,L"Packed quad"}};
 inline constexpr Option orientation[]{{0,L"Side by side"}, {1,L"Top / bottom"}};
 inline constexpr Option periphery_scale[]{{0,L"25%"}, {1,L"50%"}, {2,L"100%"}};
-inline constexpr Option spatial[]{{0,L"Uniform / crop"}, {1,L"Warp around gaze"}};
+inline constexpr Option spatial[]{{0,L"Simple Focus Area"}, {1,L"Warp around Gaze"}};
 inline constexpr Option nr_preset[]{{0, L"Default"}, {1, L"A (Original)"}, {2, L"B (Faster)"}};
 inline constexpr Option nr_style[]{{0, L"Standard"}, {1, L"Natural"}, {2, L"Cinematic"}};
 inline constexpr Option passes[]{{1, L"1"}, {2, L"2"}, {3, L"3"}};
@@ -189,7 +189,12 @@ inline bool four_tiles(V v) { return layouts(v) && value_of(v,"NrPacking") == 2;
 inline bool residual(V v) { return layouts(v) && is_on(v, "NrResidual"); }
 inline bool warpable(V v) { return layouts(v) && !four_tiles(v); }
 inline bool warped(V v) { return warpable(v) && value_of(v,"NrWarp") == 1; }
-inline bool whole_eye_residual(V v) { return residual(v) && !four_tiles(v) && !warped(v) && !is_on(v, "NrFoveated"); }
+inline bool preserve_detail_available(V v) {
+    return layouts(v) && (warped(v) || four_tiles(v) || value_of(v, "NrWorkingScale") < 1.0);
+}
+inline bool whole_eye_residual(V v) {
+    return preserve_detail_available(v) && residual(v) && !four_tiles(v) && !warped(v) && !is_on(v, "NrFoveated");
+}
 inline bool nr_flow(V v) { return universal(v) && value_of(v, "NrUniversalMotion") == 0; }
 inline bool nr_packed_flow(V v) { return layouts(v) && nr_flow(v) && is_on(v, "NrPackedOptical"); }
 inline bool nr_can_share(V v) { return nr_flow(v) && !nr_packed_flow(v) && is_on(v, "FgEnabled") && center_flow(v); }
@@ -373,27 +378,11 @@ inline const std::vector<Row>& dlss5() {
         heading(L"Speed"),
         choice("NrPreset", L"Model preset", choices::nr_preset, L"Preset B needs version 310.9.16 or newer."),
         slider("NrWorkingScale", L"Working scale", .1F, 1, .05F, Unit::percent,
-            L"Scales the selected input before DLSS 5. At 50%, it uses half the width and height. In warp mode, this scales the texture sized by Focus area, Warp distance, and Warp strength."),
-        choice("NrPacking", L"Eye packing", choices::packing, L"Universal stereo submissions. Quad adds two reduced whole-eye views to the focus pair.", shown::layouts),
-        choice("NrVertical", L"Eye layout", choices::orientation, L"", shown::packed),
-        choice("NrHalfPeriphery", L"Periphery scale", choices::periphery_scale, L"Percentage of the focus tile width and height. At 100%, all four tiles are the same size.", shown::four_tiles),
-        toggle("NrResidual", L"Preserve native detail", L"Applies reduced-resolution DLSS 5 changes wherever DLSS 5 runs. In Packed quad it preserves native detail in the periphery.", shown::layouts),
+            L"Lower values improve performance. At 50%, DLSS-NR works at half the selected width and height."),
+        choice("NrPacking", L"Eye packing", choices::packing, L"Combine eye frames into one DLSS-NR call.", shown::layouts),
+        choice("NrVertical", L"Eye Packing Layout", choices::orientation, L"How the eye frames are packed together into one call.", shown::packed),
+        toggle("NrResidual", L"Preserve native detail", L"Applies DLSS-NR changes while retaining native detail. In Packed quad this applies to the periphery.", shown::preserve_detail_available),
         when(shown::whole_eye_residual, note(L"Uses the whole eye. Start with Working scale at 35%.")),
-        choice("NrWarp", L"Image coverage", choices::spatial, L"Warp compresses the image around the focus area. Set Focus area follows in the Headset tab to use eye tracking.", shown::warpable),
-        slider("NrWarpCore", L"Focus area", 0, .60F, .01F, Unit::percent,
-            L"Width and height of the unwarped center. At 0%, compression begins at gaze.", shown::warped),
-        slider("NrWarpDistance", L"Warp distance", 0, 1, .05F, Unit::percent,
-            L"Extends processing outward from the focus. At 0%, only the focus area is processed. At 100%, the whole eye is covered. Increasing distance grows the DLSS 5 texture.", shown::warped),
-        slider("NrWarpStrength", L"Warp strength", 0, 1, .05F, Unit::percent,
-            L"Controls how tightly the area outside focus is compressed. At 0% the covered area is scaled uniformly. Higher strength makes a smaller texture.",
-            [](shown::V v){ return shown::warped(v) && value_of(v, "NrWarpDistance") > 0; }),
-        when([](shown::V v){ return shown::warped(v) && shown::warp_coverage(v) == 0; },
-            note(L"Set Focus area or Warp distance above 0% to apply DLSS 5.")),
-        slider("NrWarpFeather", L"Transition", 0, 1, .05F, Unit::percent,
-            L"Feathers the outer edge of the warped area into the original image. This leaves the texture size unchanged.",
-            [](shown::V v){ return shown::warped(v) && value_of(v, "NrWarpDistance") > 0; }),
-        with_view(toggle("NrAlignmentBorder", L"Outline focus area", L"Green shows the unwarped focus. DLSS 5 also affects the area covered by Warp distance.",
-            [](shown::V v){ return shown::warped(v) && shown::warp_center(v) > 0; })),
         choice("NrPasses", L"Model passes", choices::passes, L"Each extra pass costs about as much as the first."),
         heading(L"Second pass"),
         part(toggle("NrPass2SameAsPass1", L"Same look as the first pass", L"", shown::has_pass<2>), read_same<2>, write_same<2>),
@@ -407,7 +396,23 @@ inline const std::vector<Row>& dlss5() {
         slider("NrPass3Intensity", L"Intensity", 0, 1, .05F, Unit::percent, L"", shown::own_pass<3>),
         slider("NrPass3LocalToneStrength", L"Local tone", 0, 2, .05F, Unit::percent, L"", shown::own_pass<3>),
         slider("NrPass3LocalStructureStrength", L"Local structure", 0, 2, .05F, Unit::percent, L"", shown::own_pass<3>),
-        when([](shown::V v){ return !shown::warped(v); }, heading(L"Focus area")),
+        heading(L"DLSS-NR Area"),
+        choice("NrWarp", L"Area mode", choices::spatial, L"Warp compresses the image around the focus area. Set Focus area follows in the Headset tab to use eye tracking.", shown::warpable),
+        slider("NrWarpCore", L"Focus area", 0, .60F, .01F, Unit::percent,
+            L"Width and height of the unwarped center. At 0%, compression begins at gaze. A smaller focus area improves performance.", shown::warped),
+        slider("NrWarpDistance", L"Warp distance", 0, 1, .05F, Unit::percent,
+            L"Extends processing outward from the focus. At 0%, only the focus area is processed. At 100%, the whole eye is covered. Shorter distances improve performance.", shown::warped),
+        slider("NrWarpStrength", L"Warp strength", 0, 1, .05F, Unit::percent,
+            L"Controls how tightly the area outside focus is compressed. At 0% the covered area is scaled uniformly. Higher strength improves performance.",
+            [](shown::V v){ return shown::warped(v) && value_of(v, "NrWarpDistance") > 0; }),
+        when([](shown::V v){ return shown::warped(v) && shown::warp_coverage(v) == 0; },
+            note(L"Set Focus area or Warp distance above 0% to apply DLSS 5.")),
+        slider("NrWarpFeather", L"Transition", 0, 1, .05F, Unit::percent,
+            L"Feathers the outer edge into the original image. Performance stays the same.",
+            [](shown::V v){ return shown::warped(v) && value_of(v, "NrWarpDistance") > 0; }),
+        with_view(toggle("NrAlignmentBorder", L"Outline focus area", L"Green shows the unwarped focus. DLSS 5 also affects the area covered by Warp distance.",
+            [](shown::V v){ return shown::warped(v) && shown::warp_center(v) > 0; })),
+        choice("NrHalfPeriphery", L"Periphery scale", choices::periphery_scale, L"Percentage of the focus tile width and height. At 100%, all four tiles are the same size. Lower values improve performance.", shown::four_tiles),
         when(shown::quad, note(L"This game draws separate views for the center. DLSS 5 runs on all of those and not on the outer ones.")),
         toggle("NrFoveated", L"Process focus only", L"Outside the crop you see the original image. Turn off to process the whole eye.", shown::optional_crop),
         toggle("NrUseSrFoveation", L"Use the shared focus area", L"", shown::nr_foveated),

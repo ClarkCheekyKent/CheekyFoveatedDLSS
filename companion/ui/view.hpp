@@ -250,7 +250,7 @@ struct View {
         f.y = std::clamp(f.y, f.h / 2, 1 - f.h / 2);
         return f;
     }
-    void draw_eye(const Rect& eye, const Focus& f, std::uint32_t color) {
+    void draw_eye(const Rect& eye, const Focus& f, std::uint32_t color, float warp_coverage = 0, float model_scale = 0) {
         canvas.fill(eye, t::rail, t::radius);
         const Rect area{eye.x + eye.w * (f.x - f.w / 2), eye.y + eye.h * (f.y - f.h / 2), eye.w * f.w, eye.h * f.h};
         const float shorter = std::min(area.w, area.h), radius = std::max(3.F, shorter / 2 * f.round);
@@ -260,12 +260,39 @@ struct View {
                 for (float x = r.x + step / 2; x < r.right() - 1; x += step) canvas.fill({x - size / 2, y - size / 2, size, size}, c);
         };
         dots(eye, 17, 5, {t::muted, .32F});
-        if (f.w <= 0 || f.h <= 0) return;
-        canvas.fill(area, t::rail, radius);
-        canvas.fill(area, {color, .2F}, radius);
-        dots(area.inset(radius * .3F, radius * .3F), 8.5F, 3.4F, {color, .75F});
-        canvas.stroke(area, color, 2, radius);
-        if (const float soft = std::min(f.soft * shorter, shorter * .45F); soft > 3) canvas.stroke(area.inset(soft, soft), {color, .45F}, 1, std::max(2.F, radius - soft));
+        if (warp_coverage > 0) {
+            const Rect warped{eye.x + eye.w * std::clamp(f.x - warp_coverage / 2, 0.f, 1.f - warp_coverage),
+                eye.y + eye.h * std::clamp(f.y - warp_coverage / 2, 0.f, 1.f - warp_coverage),
+                eye.w * warp_coverage, eye.h * warp_coverage};
+            canvas.fill(warped, t::rail, t::radius);
+            canvas.fill(warped, {t::headset, .17F}, t::radius);
+            dots(warped, 13, 4, {t::headset, .58F});
+            canvas.stroke(warped, t::headset, 1.5F, t::radius);
+        }
+        if (f.w > 0 && f.h > 0) {
+            canvas.fill(area, t::rail, radius);
+            canvas.fill(area, {color, .2F}, radius);
+            dots(area.inset(radius * .3F, radius * .3F), 8.5F, 3.4F, {color, .75F});
+            canvas.stroke(area, color, 2, radius);
+            if (const float soft = std::min(f.soft * shorter, shorter * .45F); soft > 3)
+                canvas.stroke(area.inset(soft, soft), {color, .45F}, 1, std::max(2.F, radius - soft));
+        }
+        if (model_scale > 0) {
+            const Rect model{eye.x + eye.w * std::clamp(f.x - model_scale / 2, 0.f, 1.f - model_scale),
+                eye.y + eye.h * std::clamp(f.y - model_scale / 2, 0.f, 1.f - model_scale),
+                eye.w * model_scale, eye.h * model_scale};
+            constexpr float dash = 5, gap = 3;
+            for (float x = model.x; x < model.right(); x += dash + gap) {
+                const float end = std::min(x + dash, model.right());
+                canvas.line(x, model.y, end, model.y, t::frame_gen, 1.5F);
+                canvas.line(x, model.bottom(), end, model.bottom(), t::frame_gen, 1.5F);
+            }
+            for (float y = model.y; y < model.bottom(); y += dash + gap) {
+                const float end = std::min(y + dash, model.bottom());
+                canvas.line(model.x, y, model.x, end, t::frame_gen, 1.5F);
+                canvas.line(model.right(), y, model.right(), end, t::frame_gen, 1.5F);
+            }
+        }
     }
     // The page's toggle that belongs with the picture, if it is on offer.
     const Row* view_toggle(const PageInfo& page) {
@@ -286,10 +313,10 @@ struct View {
         const auto f = focus_area(page);
         const auto color = info(page).color;
         const bool whole = f.w >= .995F && f.h >= .995F;
-        const std::wstring note = page == Page::dlss5 && shown::warped(this->shown)
-            ? L"Warp covers " + percent(shown::warp_coverage(this->shown)) +
-                L" of eye width and height. The DLSS 5 texture is about " +
-                percent(shown::warp_working_scale(this->shown)) + L" of each eye dimension."
+        const bool warp = page == Page::dlss5 && shown::warped(this->shown);
+        const float coverage = warp ? shown::warp_coverage(this->shown) : 0.f;
+        const float model_scale = warp ? shown::warp_working_scale(this->shown) : 0.f;
+        const std::wstring note = warp ? L"All three values are shares of the original eye’s pixels."
             : page == Page::dlss5 && shown::whole_eye_residual(this->shown)
             ? L"The whole eye keeps its original detail and receives the DLSS 5 changes."
             : page == Page::dlss5 && shown::four_tiles(this->shown) && shown::residual(this->shown)
@@ -300,7 +327,10 @@ struct View {
             : is_on(this->shown, page == Page::frame_gen ? fact::quad_fg : fact::quad) ? L"This game draws its focus area as a view of its own, and Cheeky works on all of it." : whole ? L"The whole image is treated the same." : f.follows ? L"Moves with your eyes. Shown looking straight ahead." : L"Stays in this place in both eyes.";
         constexpr float line = 21, smallest = 130;
         const auto& stats = page_stats(page);
-        const float eye = width - 40, note_h = canvas.measure_height(note, t::detail, eye), help_w = eye - t::switch_width - 16, around = 144 + note_h;
+        const float eye = width - 40, note_h = canvas.measure_height(note, t::detail, eye);
+        const float help_w = eye - t::switch_width - 16;
+        const float metrics_h = warp ? 3 * line + 7 : 50;
+        const float around = 94 + metrics_h + note_h;
         float toggle_h = toggle ? canvas.measure_height(toggle->help, t::detail, help_w) + 46 : 0, stats_h = stats.empty() ? 0 : 46 + line * stats.size();
         if (around + smallest + stats_h + toggle_h > room) { toggle = nullptr; toggle_h = 0; }
         if (around + smallest + stats_h > room) stats_h = 0;
@@ -308,22 +338,40 @@ struct View {
         panel({x, y, width, height});
         mark(page, x + 27, y + 28, 11, color, t::surface);
         canvas.text(L"One eye's view", t::section, {x + 42, y + 18, eye, 20}, t::text);
-        draw_eye({x + 20 + (eye - eye_h / .96F) / 2, y + 52, eye_h / .96F, eye_h}, f, color);
+        draw_eye({x + 20 + (eye - eye_h / .96F) / 2, y + 52, eye_h / .96F, eye_h}, f, color, coverage, model_scale);
         const float at = y + 52 + eye_h + 12;
-        const auto share = percent(f.w * f.h);
-        const float number = canvas.text(share, t::number, {x + 20, at, eye, 40}, color);
-        canvas.text(page == Page::dlss5 && shown::whole_eye_residual(this->shown)
-            ? L"of the eye receives DLSS 5 changes" : L"of the image is in the focus area", t::detail, {x + 30 + number, at + 4, eye - number - 10, 36}, t::muted, Align::leading, true);
-        canvas.text(note, t::detail, {x + 20, at + 50, eye, note_h + 4}, t::muted, Align::leading, true);
+        if (warp) {
+            const auto metric = [&](float row, const wchar_t* label, const std::wstring& value, std::uint32_t ink) {
+                const float top = at + row * line;
+                canvas.fill({x + 20, top + 5, 8, 8}, ink, 2);
+                canvas.text(label, t::detail, {x + 36, top, eye - 110, line}, t::text);
+                canvas.text(value, t::value, {x + 20, top, eye, line}, ink, Align::trailing);
+            };
+            const auto area_percent = [](float fraction) {
+                return fraction > 0 && fraction < .00995F ? format(L"%.2f%%", fraction * 100) : percent(fraction);
+            };
+            metric(0, L"Focus area", area_percent(f.w * f.h), color);
+            metric(1, L"Area before warp", area_percent(coverage * coverage), t::headset);
+            metric(2, L"Model input size", area_percent(model_scale * model_scale), t::frame_gen);
+        } else {
+            const float number = canvas.text(percent(f.w * f.h), t::number, {x + 20, at, eye, 40}, color);
+            canvas.text(page == Page::dlss5 && shown::whole_eye_residual(this->shown)
+                ? L"of the eye receives DLSS 5 changes" : L"of the image is in the focus area", t::detail,
+                {x + 30 + number, at + 4, eye - number - 10, 36}, t::muted, Align::leading, true);
+        }
+        canvas.text(note, t::detail, {x + 20, at + metrics_h, eye, note_h + 4}, t::muted, Align::leading, true);
         if (stats_h > 0) {
-            float top = at + 62 + note_h;
+            float top = at + metrics_h + 12 + note_h;
             canvas.line(x + 20, top, x + width - 20, top, t::line, 1);
             canvas.text(L"Right now", t::strong, {x + 20, top + 10, eye, 22}, t::text);
             top += 34;
             for (const auto& stat : stats) {
                 const bool part = stat.label.starts_with(' ');
-                canvas.text(wide(part ? std::string_view(stat.label).substr(2) : stat.label), t::detail, {x + (part ? 32 : 20), top, eye, line}, t::muted);
-                canvas.text(wide(stat.value), t::value, {x + 20, top, eye, line}, part ? t::text : color, Align::trailing);
+                const bool model_texture = warp && stat.label == "Model works at";
+                const auto label = model_texture ? L"DLSS-NR model texture"
+                    : wide(part ? std::string_view(stat.label).substr(2) : stat.label);
+                canvas.text(label, t::detail, {x + (part ? 32 : 20), top, eye, line}, t::muted);
+                canvas.text(wide(stat.value), t::value, {x + 20, top, eye, line}, part ? t::text : model_texture ? t::frame_gen : color, Align::trailing);
                 top += line;
             }
         }
