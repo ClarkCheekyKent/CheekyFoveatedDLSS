@@ -113,7 +113,7 @@ inline std::uint64_t dlss_stamp(const std::filesystem::path& executable) {
     constexpr std::uint64_t format = 5; // Of what is kept.
     return error ? 0 : format + static_cast<std::uint64_t>(program) * 31 + static_cast<std::uint64_t>(folder) + std::hash<std::wstring>{}(lower(executable.wstring()));
 }
-inline constexpr wchar_t switched_value[] = L"OpenCompositeSwitched";
+inline constexpr wchar_t switched_value[] = L"OpenCompositeSwitched", installed_value[] = L"OpenCompositeInstalled";
 // The start of the last run in which Cheeky's layer was in the game and SteamVR was not. 0: none.
 inline std::uint64_t openxr_time(const std::wstring& executable) {
     std::uint64_t value{};
@@ -131,13 +131,12 @@ inline void note_openxr(const std::filesystem::path& executable, DWORD pid) {
 inline void read_openvr(DlssFiles& found, const std::filesystem::path& executable) {
     const auto name = executable.filename().wstring();
     std::error_code error;
-    const auto recorded = recorded_opencomposite(dlss_subkey(name).c_str());
-    read_openvr(found.vr, recorded, dlss_flag(name, switched_value));
+    read_openvr(found.vr, known_builds(), dlss_flag(name, switched_value));
     const auto steamvr = steamvr_time(steam_logs(), executable);
     found.vr.seen = steamvr != 0;
     // The layer's log says that Cheeky was in it already. That counts without any OpenComposite, and
     // without SteamVR: a game that finds no headset there can go on to OpenXR.
-    const bool replaced = !recorded.sha256.empty() || std::any_of(found.vr.copies.begin(), found.vr.copies.end(), [&](const auto& file) { return std::filesystem::exists(backup_of(file), error); });
+    const bool replaced = dlss_flag(name, installed_value) || std::any_of(found.vr.copies.begin(), found.vr.copies.end(), [&](const auto& file) { return std::filesystem::exists(backup_of(file), error); });
     found.vr.works = std::filesystem::is_directory(uevr_folder(name), error) ||
         openxr_time(name) > steamvr || (!replaced && !steamvr && std::filesystem::exists(settings_directory(lower(name)) / L"CheekyFoveatedDLSS-OpenXR.log", error));
 }

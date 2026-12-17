@@ -18,7 +18,7 @@ struct OpenVr {
     bool seen{};                               // SteamVR has a log of the program.
     bool managed{};                            // Sim-QVFR put its own in place, and brings OpenComposite along.
     bool other{};                              // The installed OpenComposite is not Cheeky's build.
-    FileVersion version{};                     // Of what this app installed.
+    FileVersion version{};                     // Of Cheeky's build, if it is a release.
     bool needs_opencomposite() const { return (game || seen) && original && !works && !managed; }
     bool only_steamvr() const { return game && !openxr; }
     bool operator==(const OpenVr&) const = default;
@@ -62,9 +62,10 @@ inline bool is_x64_file(const std::filesystem::path& file) {
     start.resize(static_cast<std::size_t>(in.gcount()));
     return is_x64(start);
 }
-inline bool is_opencomposite(std::string_view library) { return is_x64(library) && (library.find("OpenComposite") != library.npos || library.find("OpenOVR") != library.npos); }
-// Cheeky's build has no version information, but this message of its eye tracking is in no other.
-inline constexpr std::string_view cheeky_build_mark = "eye tracking actions to OpenXR combined gaze";
+// Any build of it: unlike Valve's file, it starts OpenXR. Neither has version information, and not all of Valve's are signed.
+inline bool is_opencomposite(std::string_view library) {
+    return is_x64(library) && (library.find("xrCreateInstance") != library.npos || library.find("OpenComposite") != library.npos || library.find("OpenOVR") != library.npos);
+}
 // Which of these names a program has in it, as plain or wide text. Programs can be very large.
 inline std::vector<bool> names_in(const std::filesystem::path& program, std::initializer_list<std::string_view> names) {
     std::vector<std::string> wide_names;
@@ -121,25 +122,44 @@ inline std::filesystem::path steam_logs() {
     return steam.empty() ? std::filesystem::path{} : std::filesystem::path(steam) / L"logs";
 }
 
-// ---- What this app installed ----
-// Kept per game, as "0.1.0 <SHA-256>".
-struct Installed { FileVersion version{}; std::string sha256; };
-inline constexpr wchar_t opencomposite_value[] = L"OpenComposite";
-inline Installed recorded_opencomposite(const wchar_t* key) {
-    std::string text; // Only digits, points and letters.
-    for (const auto c : registry_text(HKEY_CURRENT_USER, key, opencomposite_value)) text += static_cast<char>(c);
-    const auto space = text.find(' ');
-    return space == text.npos ? Installed{} : Installed{parse_version(text), text.substr(space + 1)};
+// ---- Cheeky's builds of OpenComposite ----
+// Known only by the SHA-256 of its releases.
+struct Build {
+    FileVersion version{};
+    std::string sha256;
+    bool operator==(const Build&) const = default;
+};
+using Builds = std::vector<Build>;
+inline const Build* find_build(const Builds& builds, const std::string& hash) {
+    const auto found = std::find_if(builds.begin(), builds.end(), [&](const Build& build) { return build.sha256 == hash; });
+    return found == builds.end() ? nullptr : &*found;
 }
-inline void record_opencomposite(const wchar_t* key, const Installed& installed) {
-    const auto text = version_name(installed.version) + L' ' + std::wstring(installed.sha256.begin(), installed.sha256.end());
-    RegSetKeyValueW(HKEY_CURRENT_USER, key, opencomposite_value, REG_SZ, text.c_str(), static_cast<DWORD>((text.size() + 1) * sizeof(wchar_t)));
+// All releases that GitHub listed so far, as "0.1.0 <SHA-256>|...". The first one is known without asking.
+inline constexpr wchar_t builds_key[] = L"Software\\CheekyFoveatedDLSS\\Companion", builds_value[] = L"OpenCompositeBuilds";
+inline Builds known_builds() {
+    Builds builds{{{0, 1, 0, 0}, "149ca2d29c312345e821876592ec286cd0c2b956a4fc79283908f8efedc00d61"}};
+    std::string text; // Only digits, points and letters.
+    for (const auto c : registry_text(HKEY_CURRENT_USER, builds_key, builds_value)) text += static_cast<char>(c);
+    for (std::size_t at = 0, to; at < text.size(); at = to + 1) {
+        to = std::min(text.find('|', at), text.size());
+        const auto part = text.substr(at, to - at);
+        if (const auto space = part.find(' '); space != part.npos && !find_build(builds, part.substr(space + 1))) builds.push_back({parse_version(part), part.substr(space + 1)});
+    }
+    return builds;
+}
+// Keeps those that are no longer listed: a game can still have one.
+inline void remember_builds(const Builds& listed) {
+    auto builds = known_builds();
+    for (const auto& build : listed) if (!find_build(builds, build.sha256)) builds.push_back(build);
+    std::wstring text;
+    for (const auto& build : builds) text += (text.empty() ? L"" : L"|") + version_name(build.version) + L' ' + std::wstring(build.sha256.begin(), build.sha256.end());
+    RegSetKeyValueW(HKEY_CURRENT_USER, builds_key, builds_value, REG_SZ, text.c_str(), static_cast<DWORD>((text.size() + 1) * sizeof(wchar_t)));
 }
 inline std::filesystem::path backup_of(const std::filesystem::path& file) { return file.wstring() + L"_bak"; }
 inline std::filesystem::path other_build_of(const std::filesystem::path& file) { return file.wstring() + L"_opencomposite"; }
 inline bool is_original(const std::filesystem::path& file) { const auto data = read_file(file); return is_x64(data) && !is_opencomposite(data); }
 // `switched`: this app put its build in place of another one, so that is what rolling back restores.
-inline void read_openvr(OpenVr& vr, const Installed& recorded, bool switched) {
+inline void read_openvr(OpenVr& vr, const Builds& builds, bool switched) {
     vr.original = vr.installed = vr.can_roll_back = vr.other = false;
     vr.version = {};
     for (const auto& file : vr.copies) {
@@ -148,8 +168,8 @@ inline void read_openvr(OpenVr& vr, const Installed& recorded, bool switched) {
         if (!is_opencomposite(data)) { vr.original = true; continue; }
         vr.installed = true;
         vr.can_roll_back |= is_original(backup_of(file)) || (switched && is_opencomposite(read_file(other_build_of(file))));
-        if (!recorded.sha256.empty() && sha256(data) == recorded.sha256) vr.version = recorded.version;
-        else vr.other |= data.find(cheeky_build_mark) == data.npos;
+        if (const auto* build = find_build(builds, sha256(data))) vr.version = build->version;
+        else vr.other = true;
     }
 }
 
@@ -189,8 +209,8 @@ inline std::filesystem::path free_name(const std::filesystem::path& file) {
     return name;
 }
 // Another build of OpenComposite, which the user put there, is only replaced to
-// switch from it. `ours` is the SHA-256 of the one this app installed before, if any.
-inline DWORD install_opencomposite(const std::vector<std::filesystem::path>& copies, const std::filesystem::path& source, const std::string& ours, bool switching) {
+// switch from it. `builds` are Cheeky's releases, which can always be downloaded again.
+inline DWORD install_opencomposite(const std::vector<std::filesystem::path>& copies, const std::filesystem::path& source, const Builds& builds, bool switching) {
     const auto wanted = read_file(source);
     if (!is_opencomposite(wanted)) return ERROR_BAD_EXE_FORMAT;
     FileMoves moves;
@@ -198,7 +218,7 @@ inline DWORD install_opencomposite(const std::vector<std::filesystem::path>& cop
     for (const auto& file : copies) {
         const auto data = read_file(file);
         if (data.empty() || data == wanted) continue;
-        const bool composite = is_opencomposite(data), replaced = composite && sha256(data) == ours;
+        const bool composite = is_opencomposite(data), replaced = composite && find_build(builds, sha256(data));
         if (composite && !replaced && !switching) continue;
         std::error_code error;
         auto aside = composite ? other_build_of(file) : backup_of(file);
@@ -210,7 +230,7 @@ inline DWORD install_opencomposite(const std::vector<std::filesystem::path>& cop
     for (const auto& file : spare) DeleteFileW(file.c_str());
     return ERROR_SUCCESS;
 }
-inline DWORD roll_back_opencomposite(const std::vector<std::filesystem::path>& copies, const std::string& ours, bool switched) {
+inline DWORD roll_back_opencomposite(const std::vector<std::filesystem::path>& copies, const Builds& builds, bool switched) {
     FileMoves moves;
     std::vector<std::filesystem::path> spare;
     for (const auto& file : copies) {
@@ -218,7 +238,7 @@ inline DWORD roll_back_opencomposite(const std::vector<std::filesystem::path>& c
         if (!is_opencomposite(data)) continue;
         const auto before = switched && is_opencomposite(read_file(other_build_of(file))) ? other_build_of(file) : backup_of(file);
         if (before == backup_of(file) && !is_original(before)) continue;
-        const bool installed = sha256(data) == ours; // A build that the user put there stays.
+        const bool installed = find_build(builds, sha256(data)); // Any other build stays.
         const auto aside = free_name(installed ? file.wstring() + L"_old" : other_build_of(file).wstring());
         if (!moves.move(file, aside) || !moves.move(before, file)) return last_error();
         if (installed) spare.push_back(aside);

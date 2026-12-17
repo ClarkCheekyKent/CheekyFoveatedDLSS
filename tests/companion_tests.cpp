@@ -630,7 +630,7 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         const auto game = root / "SteamVR Game", programs = game / "Shooter" / "Binaries" / "Win64", plugin = game / "Engine" / "Binaries" / "ThirdParty" / "OpenVR" / "Win64", second = game / "Other";
         for (const auto& folder : {programs, plugin, second, game / "x86", game / "backup", game / "mod" / "qvfr", root / "Unity" / "Shooter_Data" / "Plugins"}) fs::create_directories(folder);
         const auto shooter = programs / "Cheeky Test Shooter.exe", library = plugin / openvr_file, other = second / openvr_file;
-        const auto valve = binary("Valve"), mark = std::string(cheeky_build_mark), composite = binary("OpenComposite 1 " + mark), newer = binary("OpenComposite 2 " + mark), own_build = binary("OpenOVR, the user's own");
+        const auto valve = binary("Valve"), composite = binary("OpenComposite 1"), newer = binary("OpenComposite 2"), own_build = binary("OpenOVR, the user's own");
         write(shooter, binary(std::string(5U << 20, 'x') + wide_text("openvr_api.dll")));
         write(library, valve); write(other, valve);
         write(game / "x86" / openvr_file, binary("Valve", IMAGE_FILE_MACHINE_I386)); write(game / "backup" / openvr_file, valve); write(game / "mod" / openvr_file, valve);
@@ -665,7 +665,7 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         const auto source = root / "opencomposite.dll", update = root / "opencomposite2.dll";
         write(source, composite); write(update, newer);
         const auto bak = backup_of(library), other_bak = backup_of(other);
-        const auto state = [&](const std::string& hash = {}) { auto now = found; read_openvr(now, {{0, 1, 0, 0}, hash}, false); return now; };
+        const auto state = [&](const std::string& hash = {}) { auto now = found; read_openvr(now, Builds{{{0, 1, 0, 0}, hash}}, false); return now; };
         require(state().needs_opencomposite() && !state().installed, "It needs OpenComposite");
         SetupCheck setup{L"shooter.exe", {}, {}, true, false, false};
         const std::vector<Layer> fine{{bin / "xr_apilayer_cheeky_foveated_dlss.json", L"CHEEKY", true, true}};
@@ -696,6 +696,7 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
             CloseHandle(used);
         }
         const auto hash = sha256(composite), newer_hash = sha256(newer);
+        const Builds ours{{{0, 1, 0, 0}, hash}};
         write(other_bak, "something older");
         require(install_opencomposite(found.copies, source, {}, false) == ERROR_SUCCESS && read(library) == composite && read(bak) == valve && read(other) == composite && read(other_bak) == valve &&
             read(other_bak.wstring() + L"2") == "something older", "The game's file is kept as _bak, and an earlier _bak is not lost");
@@ -709,23 +710,32 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         require(problems.size() == 1 && problems[0].fix == Fix::update_opencomposite && problems[0].also == Fix::roll_back, "A newer one is offered");
 
         write(library, valve); // As Steam's file check does.
-        require(state(hash).needs_opencomposite() && install_opencomposite(found.copies, source, hash, false) == ERROR_SUCCESS && read(library) == composite && read(bak) == valve && !fs::exists(bak.wstring() + L"2") &&
+        require(state(hash).needs_opencomposite() && install_opencomposite(found.copies, source, ours, false) == ERROR_SUCCESS && read(library) == composite && read(bak) == valve && !fs::exists(bak.wstring() + L"2") &&
             !fs::exists(library.wstring() + L"_old"), "Steam can undo it, and it installs again");
         write(other, own_build);
-        require(install_opencomposite(found.copies, update, hash, false) == ERROR_SUCCESS && read(library) == newer && read(bak) == valve && read(other) == own_build, "An update replaces the app's own build, not the user's");
-        require(roll_back_opencomposite(found.copies, newer_hash, false) == ERROR_SUCCESS && read(library) == valve && !fs::exists(bak) && !fs::exists(library.wstring() + L"_opencomposite") &&
+        require(install_opencomposite(found.copies, update, ours, false) == ERROR_SUCCESS && read(library) == newer && read(bak) == valve && read(other) == own_build, "An update replaces the app's own build, not the user's");
+        require(roll_back_opencomposite(found.copies, Builds{{{0, 2, 0, 0}, newer_hash}}, false) == ERROR_SUCCESS && read(library) == valve && !fs::exists(bak) && !fs::exists(library.wstring() + L"_opencomposite") &&
             read(other) == valve && read(other.wstring() + L"_opencomposite") == own_build, "Rolling back restores the game's files and keeps the user's build");
-        require(state().needs_opencomposite() && roll_back_opencomposite(found.copies, newer_hash, false) == ERROR_SUCCESS && read(library) == valve, "Back to where it was");
+        require(state().needs_opencomposite() && roll_back_opencomposite(found.copies, Builds{{{0, 2, 0, 0}, newer_hash}}, false) == ERROR_SUCCESS && read(library) == valve, "Back to where it was");
 
+        const auto builds = known_builds();
+        require(!builds.empty() && builds[0].version == FileVersion{0, 1, 0, 0} && find_build(builds, "149ca2d29c312345e821876592ec286cd0c2b956a4fc79283908f8efedc00d61") && !find_build(builds, hash) && !find_build(builds, ""), "The first release is known without asking");
+        const auto released = binary("xrCreateInstance and no name");
+        write(library, released); write(other, released); write(bak, "");
+        now = found; read_openvr(now, Builds{{{0, 3, 0, 0}, sha256(released)}}, false);
+        require(!now.other && now.version == FileVersion{0, 3, 0, 0} && state().other, "A release is known by its SHA-256 alone");
+        setup.vr = now; setup.opencomposite = {0, 3, 0, 0};
+        problems = find_problems(setup, fine);
+        require(problems.size() == 1 && problems[0].harmless && problems[0].fix == Fix::none, "Nothing to roll back to");
         // Another build, where the app offers its own.
         write(library, own_build); write(other, own_build); write(bak, valve);
         fs::remove(other.wstring() + L"_opencomposite"); fs::remove(other_bak);
         setup.vr = state(); setup.opencomposite = {};
         problems = find_problems(setup, fine);
         require(setup.vr.other && problems.size() == 1 && problems[0].harmless && problems[0].fix == Fix::switch_opencomposite && problems[0].also == Fix::roll_back, "Another build works, so switching is only offered");
-        require(install_opencomposite(found.copies, source, {}, true) == ERROR_SUCCESS && read(library) == composite && read(other) == composite && read(other_build_of(library)) == own_build && read(bak) == valve && !state().other, "Switching keeps it");
-        now = found; read_openvr(now, {{0, 1, 0, 0}, hash}, true);
-        require(now.can_roll_back && roll_back_opencomposite(found.copies, hash, true) == ERROR_SUCCESS && read(library) == own_build && read(other) == own_build && !fs::exists(other_build_of(library)) && read(bak) == valve &&
+        require(install_opencomposite(found.copies, source, {}, true) == ERROR_SUCCESS && read(library) == composite && read(other) == composite && read(other_build_of(library)) == own_build && read(bak) == valve && state().other && !state(hash).other, "Switching keeps it, and only the SHA-256 tells which is which");
+        now = found; read_openvr(now, ours, true);
+        require(now.can_roll_back && roll_back_opencomposite(found.copies, ours, true) == ERROR_SUCCESS && read(library) == own_build && read(other) == own_build && !fs::exists(other_build_of(library)) && read(bak) == valve &&
             !fs::exists(library.wstring() + L"_old"), "Rolling that back restores the other build, also without the game's own file");
         fs::create_directories(second / "qvfr");
         found = {}; add_openvr(found, other, game); add_openvr(found, library, game);
@@ -736,7 +746,8 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
             newer_hash + "\",\"browser_download_url\":\"" + pages + "download/v0.1.0-experimental/openvr_api-x86.dll\"},{\"name\":\"openvr_api-x64.dll\",\"size\":2530816,\"digest\":\"sha256:" + hash +
             "\",\"browser_download_url\":\"" + pages + "download/v0.1.0-experimental/openvr_api-x64.dll\"}]}]";
         const auto release = newest_release(list, true, opencomposite_project);
-        require(release && release->version == FileVersion{0, 1, 0, 0} && release->sha256 == hash && !release->zip && !newest_release(list, true), "Its releases have the file for 64-bit games");
+        require(release && release->version == FileVersion{0, 1, 0, 0} && release->sha256 == hash && !release->zip && !newest_release(list, true) && releases_in(list, true, opencomposite_project).size() == 1,
+            "Its releases have the file for 64-bit games");
     }
     std::puts("PASS: companion setting tables, status, DLSS 5 file, game launch, problems, support ZIP, UEVR games, updates, OpenComposite");
 }

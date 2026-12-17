@@ -178,11 +178,12 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
     else if (game.vr.installed && game.vr.other && !game.vr.managed && !uevr)
         problems.push_back({L"Another OpenComposite is installed", L"Cheeky can load with it, but it is not the build made to work with Cheeky. Switching keeps the other one as openvr_api.dll_opencomposite, so you can roll back.",
             Fix::switch_opencomposite, {}, true, game.vr.can_roll_back ? Fix::roll_back : Fix::none});
-    else if (game.vr.installed && game.vr.can_roll_back) {
+    else if (game.vr.installed && !game.vr.managed && !uevr) {
+        const auto back = game.vr.can_roll_back ? Fix::roll_back : Fix::none;
         const bool known = game.vr.version != FileVersion{}, newer = known && game.vr.version < game.opencomposite;
         problems.push_back({L"Cheeky's OpenComposite " + (known ? version_name(game.vr.version) + L" " : std::wstring{}) + L"is installed",
             (newer ? L"Version " + version_name(game.opencomposite) + L" is available. " : std::wstring{}) + L"It makes this game run on OpenXR. A game update or Steam's file check can undo that. Then install it again here.",
-            newer ? Fix::update_opencomposite : Fix::roll_back, {}, true, newer ? Fix::roll_back : Fix::none});
+            newer ? Fix::update_opencomposite : back, {}, true, newer ? back : Fix::none});
     }
     else if (game.vr.original && !game.vr.works && !game.vr.managed && !uevr)
         problems.push_back({L"Does this game start SteamVR?", L"Cheeky cannot load there. OpenComposite makes the game run on OpenXR, and you can roll back.", Fix::opencomposite, {}, true});

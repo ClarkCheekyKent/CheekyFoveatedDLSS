@@ -80,7 +80,7 @@ struct App : View {
     FileVersion skipped{};
     bool looking{}, looked{}, test_versions{};
     std::wstring look_error, update_error;
-    FileVersion opencomposite{}; // The newest, once this app installed one.
+    FileVersion opencomposite{}; // The newest one.
     bool composing{};            // Being put in a game, or taken out.
     std::shared_ptr<Download> update; // While it is on its way.
 
@@ -367,8 +367,8 @@ void look_for_update() {
         result->test_versions = test_versions;
         try { result->newest = newest_release(fetch_releases(), test_versions); }
         catch (const std::exception& problem) { result->error = problem.what(); }
-        if (recorded_opencomposite(app_key).version != FileVersion{}) try {
-            if (const auto newest = newest_release(fetch_releases(opencomposite_project), true, opencomposite_project)) result->opencomposite = newest->version;
+        try {
+            if (const auto newest = find_opencomposite()) result->opencomposite = newest->version;
         } catch (const std::exception&) {} // The next check finds it.
         if (PostMessageW(window, look_message, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
     }).detach();
@@ -376,7 +376,7 @@ void look_for_update() {
 void receive_look(std::unique_ptr<Looked> result) {
     app.looking = false; app.looked = true;
     app.look_error = wide(result->error);
-    if (result->opencomposite != FileVersion{}) app.opencomposite = result->opencomposite;
+    if (result->opencomposite != FileVersion{}) { app.opencomposite = result->opencomposite; search_dlss(false); } // Its builds may be in a game.
     app.update_error.clear();
     if (result->error.empty()) app.newest.reset(); // Otherwise what was found before still holds.
     if (result->newest && result->newest->version > parse_version(CHEEKY_VERSION)) app.newest = std::move(result->newest);
@@ -439,8 +439,7 @@ DWORD change_openvr(const std::filesystem::path& program, const std::filesystem:
     const auto folder = game_folder(program);
     std::erase_if(copies, [&](const auto& file) { return lower(file.filename().wstring()) != openvr_file || !is_game_openvr(file, folder); }); // They were kept in the registry.
     const auto name = program.filename().wstring();
-    const auto ours = recorded_opencomposite(dlss_subkey(name).c_str()).sha256;
-    return source.empty() ? roll_back_opencomposite(copies, ours, dlss_flag(name, switched_value)) : install_opencomposite(copies, source, ours, switching);
+    return source.empty() ? roll_back_opencomposite(copies, known_builds(), dlss_flag(name, switched_value)) : install_opencomposite(copies, source, known_builds(), switching);
 }
 void start_opencomposite(Fix fix) {
     const auto* game = current_game();
@@ -453,18 +452,13 @@ void start_opencomposite(Fix fix) {
         auto error = std::make_unique<std::string>();
         try {
             std::filesystem::path source;
-            Release release;
-            if (install) std::tie(source, release) = get_opencomposite();
+            if (install) source = get_opencomposite();
             auto result = change_openvr(program, source, switching);
             if (result == ERROR_ACCESS_DENIED) result = run_elevated(L"--openvr \"" + (install ? source.wstring() : std::wstring(L"-")) + L"\" \"" + program.wstring() + (switching ? L"\" switch" : L"\""), window);
             if (result == ERROR_SHARING_VIOLATION) *error = "The game's openvr_api.dll is in use. Close the game and SteamVR, then try again.";
             else if (result != ERROR_SUCCESS && result != ERROR_CANCELLED) *error = "Windows could not change the game's openvr_api.dll (error " + std::to_string(result) + ").";
             if (fix != Fix::update_opencomposite && result == ERROR_SUCCESS) set_dlss_flag(program.filename().wstring(), switched_value, switching);
-            if (install && result == ERROR_SUCCESS) {
-                const Installed installed{release.version, release.sha256};
-                record_opencomposite(dlss_subkey(program.filename().wstring()).c_str(), installed);
-                record_opencomposite(app_key, installed); // From now on, newer ones are looked for.
-            }
+            if (install && result == ERROR_SUCCESS) set_dlss_flag(program.filename().wstring(), installed_value, true);
         } catch (const std::exception& problem) { *error = problem.what(); }
         if (PostMessageW(window, opencomposite_message, 0, reinterpret_cast<LPARAM>(error.get()))) error.release();
     }).detach();

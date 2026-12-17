@@ -49,16 +49,15 @@ inline std::string without_spaces(std::string_view json) {
     }
     return text;
 }
-// The highest version with a file for this app that GitHub knows the SHA-256 of, whatever
-// the order of the list. Throws when this is not a list of releases.
-inline std::optional<Release> newest_release(std::string_view json, bool test_versions, const Project& project = cheeky_project) {
+// Those with a file for this app that GitHub knows the SHA-256 of. Throws when this is not a list of releases.
+inline std::vector<Release> releases_in(std::string_view json, bool test_versions, const Project& project = cheeky_project) {
     const auto list = without_spaces(json);
     if (!list.starts_with('[')) throw std::runtime_error("GitHub's answer is not a list of releases.");
-    std::optional<Release> newest;
+    std::vector<Release> releases;
     for (const auto entry : json_objects(list)) {
         if (json_member(entry, "draft") != "false" || (!test_versions && json_member(entry, "prerelease") != "false")) continue;
         Release release{parse_version(json_text(json_member(entry, "tag_name"))), json_text(json_member(entry, "html_url"))};
-        if (release.version == FileVersion{} || (newest && release.version <= newest->version) || !release_address(release.page, project.pages, "tag/")) continue;
+        if (release.version == FileVersion{} || !release_address(release.page, project.pages, "tag/")) continue;
         for (const auto asset : json_objects(json_member(entry, "assets"))) {
             const auto name = json_text(json_member(asset, "name")), digest = json_text(json_member(asset, "digest")), address = json_text(json_member(asset, "browser_download_url"));
             const auto kind = project.asset(name);
@@ -66,9 +65,15 @@ inline std::optional<Release> newest_release(std::string_view json, bool test_ve
             if (kind == Asset::none || (kind == Asset::zip && !release.download.empty()) || !digest.starts_with("sha256:") || digest.size() != 71 || size < 1 || size > largest_update || !release_address(address, project.pages, "download/")) continue;
             release.download = address; release.sha256 = digest.substr(7); release.size = static_cast<std::uint32_t>(size); release.zip = kind == Asset::zip;
         }
-        if (!release.download.empty()) newest = std::move(release);
+        if (!release.download.empty()) releases.push_back(std::move(release));
     }
-    return newest;
+    return releases;
+}
+// The highest version, whatever the order of the list.
+inline std::optional<Release> newest_release(std::string_view json, bool test_versions, const Project& project = cheeky_project) {
+    const auto releases = releases_in(json, test_versions, project);
+    const auto newest = std::max_element(releases.begin(), releases.end(), [](const Release& a, const Release& b) { return a.version < b.version; });
+    return newest == releases.end() ? std::nullopt : std::optional(*newest);
 }
 // Asks GitHub. Sends nothing but the request itself.
 inline std::string fetch_releases(const Project& project = cheeky_project) {
@@ -133,14 +138,21 @@ inline std::vector<BYTE> download_release(const Release& release, const std::ato
     return data;
 }
 // The newest OpenComposite, and where it is kept for the next game. All its releases are marked as test versions.
-inline std::pair<std::filesystem::path, Release> get_opencomposite() {
-    const auto release = newest_release(fetch_releases(opencomposite_project), true, opencomposite_project);
+inline std::optional<Release> find_opencomposite() {
+    const auto json = fetch_releases(opencomposite_project);
+    Builds builds;
+    for (const auto& release : releases_in(json, true, opencomposite_project)) builds.push_back({release.version, release.sha256});
+    remember_builds(builds);
+    return newest_release(json, true, opencomposite_project);
+}
+inline std::filesystem::path get_opencomposite() {
+    const auto release = find_opencomposite();
     if (!release) throw std::runtime_error("GitHub has no OpenComposite for 64-bit games.");
     if (shared_directory().empty()) throw std::runtime_error("Windows did not say where programs keep their data.");
     const auto target = shared_directory().parent_path() / L"OpenComposite" / openvr_file;
     if (sha256(read_file(target)) != release->sha256) save_shared(target, download_release(*release, {}, {}));
     if (!is_opencomposite(read_file(target))) throw std::runtime_error("The download is not OpenComposite.");
-    return {target, *release};
+    return target;
 }
 inline std::filesystem::path download_update(const Release& release, const std::atomic<bool>& cancel, const std::function<void(std::uint32_t)>& progress) {
     const auto data = download_release(release, cancel, progress);
