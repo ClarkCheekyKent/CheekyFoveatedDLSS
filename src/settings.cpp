@@ -332,10 +332,14 @@ void update_settings(const Settings& settings) noexcept {
     nr_layout = settings.nr_layout;
     nr_layout.packing = std::min(nr_layout.packing, 2u);
     nr_layout.vertical = std::min(nr_layout.vertical, 1u);
-    nr_layout.half_periphery = std::min(nr_layout.half_periphery, 1u);
+    nr_layout.half_periphery = std::min(nr_layout.half_periphery, 2u);
     nr_layout.warp = std::min(nr_layout.warp, 1u);
-    nr_layout.core = std::clamp(nr_layout.core, .05f, .6f);
+    nr_layout.core = std::clamp(nr_layout.core, 0.f, .6f);
     nr_layout.curve = std::clamp(nr_layout.curve, 0.f, 1.f);
+    nr_layout.warp_crop = std::isfinite(nr_layout.warp_crop) ? std::clamp(nr_layout.warp_crop, 0.f, .25f) : 0.f;
+    nr_layout.warp_distance = std::clamp(nr_layout.warp_distance, 0.f, 1.f);
+    nr_layout.warp_feather = std::clamp(nr_layout.warp_feather, 0.f, 1.f);
+    nr_layout.warp_strength = std::clamp(nr_layout.warp_strength, 0.f, 1.f);
     nr_passes = std::clamp(settings.nr_passes, 1U, max_nr_passes);
     for (std::size_t i = 0; i < nr_extra_passes.size(); ++i)
         nr_extra_passes[i] = sanitized_extra_pass(settings.nr_extra_passes[i]);

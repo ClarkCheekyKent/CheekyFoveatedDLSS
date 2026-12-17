@@ -10,16 +10,37 @@ struct ID3D12Resource;
 
 constexpr std::uint32_t CHEEKY_NR_UNIVERSAL_ABI = 1;
 
+// V1 accepts Uniform and Warp. V2 also accepts Residual. V3 allows combinations and a crop.
+enum NrSpatialMode : unsigned { NrUniform = 0, NrWarp = 1, NrResidual = 2, NrWarpResidual = 3 };
 struct NrLayoutOptions {
-    unsigned packing{}, vertical{}, half_periphery{}, warp{};
+    unsigned packing{}, vertical{}, half_periphery{}, spatial{};
     float scale{1}, core{.2f}, curve{.5f}, feather{.08f}, motion_x{1}, motion_y{1};
+    float warp_crop{}; // Fraction removed from each side of the original eye.
+    float warp_distance{-1}; // -1 selects the legacy fixed-budget warp.
+    float warp_feather{.25f};
+    float warp_strength{1.f};
     bool operator==(const NrLayoutOptions&) const = default;
 };
+constexpr auto NR_LAYOUT_LEGACY_SIZE = offsetof(NrLayoutOptions, warp_crop);
+constexpr auto NR_LAYOUT_V3_SIZE = offsetof(NrLayoutOptions, warp_distance);
+constexpr auto NR_LAYOUT_V4_SIZE = offsetof(NrLayoutOptions, warp_strength);
+constexpr float nr_warp_edge_density(float strength) {
+    return 1.f - .75f * strength;
+}
+constexpr float nr_warp_band_density(float strength) {
+    return (1.f + nr_warp_edge_density(strength)) * .5f;
+}
+constexpr float nr_warp_coverage(float focus, float distance) {
+    return focus + (1.f - focus) * distance;
+}
+constexpr float nr_warp_working_extent(float focus, float coverage, float strength) {
+    return focus + (coverage - focus) * nr_warp_band_density(strength);
+}
 using NrLayoutQuery = bool(__cdecl*)(NrLayoutOptions*);
 
 // Read once per native stereo pair.
 struct CheekyNrUniversalOptionsV1 {
-    std::uint32_t abi{3}; // Options v3; eye/status ABI stays v1.
+    std::uint32_t abi{4}; // Options v4; eye/status ABI stays v1.
     std::uint32_t size{sizeof(CheekyNrUniversalOptionsV1)};
     std::uint32_t enabled{}; // DLSS-NR on, NR source Universal, processing allowed.
     std::uint32_t motion{}; // 0 optical flow, 1 game DLSS vectors (optical flow when unavailable), 2 none (zero vectors).
@@ -37,9 +58,12 @@ struct CheekyNrUniversalOptionsV1 {
     // v3: Eye tracking (real or simulated) is the center source. When NR does
     // not reuse FG's region, the layer centers it on the frame's projected gaze.
     std::uint32_t follow_gaze{};
+    std::uint32_t packed_optical{}; // One stereo optical-flow evaluation.
 };
 constexpr std::uint32_t CHEEKY_NR_UNIVERSAL_OPTIONS_V1_SIZE = offsetof(CheekyNrUniversalOptionsV1, automatic_alignment);
 constexpr std::uint32_t CHEEKY_NR_UNIVERSAL_OPTIONS_V2_SIZE = offsetof(CheekyNrUniversalOptionsV1, follow_gaze);
+
+constexpr std::uint32_t CHEEKY_NR_UNIVERSAL_OPTIONS_V3_SIZE = offsetof(CheekyNrUniversalOptionsV1, packed_optical);
 
 // One eye. The runtime records guides, NR and codec passes on `list`; the
 // caller executes it. `color` is the full eye image, UAV-capable, and is

@@ -68,6 +68,21 @@ inline bool project_stereo_gaze(const XrCompositionLayerProjection* projection,X
     }
     out.gaze_u=u;out.gaze_v=v;out.gaze_valid=true;return true;
 }
+// Some applications locate views and submit them with different predicted
+// display times. Reuse only a fresh projection from this session.
+inline bool recent_projected_gaze(XrTime submitted, XrTime sampled,
+    const std::array<float,2>& u, const std::array<float,2>& v, StereoAlignment& out) noexcept {
+    constexpr XrTime max_age = 50000000;
+    if (submitted <= 0 || sampled <= 0) return false;
+    const auto difference = submitted >= sampled ? submitted - sampled : sampled - submitted;
+    if (difference > max_age) return false;
+    for (unsigned eye = 0; eye < 2; ++eye)
+        if (!std::isfinite(u[eye]) || !std::isfinite(v[eye])) return false;
+    out.gaze_u = u;
+    out.gaze_v = v;
+    out.gaze_valid = true;
+    return true;
+}
 inline std::array<float,2> gaze_eye_center(const StereoAlignment& alignment,unsigned eye) noexcept {
     return {std::clamp(alignment.gaze_u[eye],0.f,1.f),std::clamp(alignment.gaze_v[eye],0.f,1.f)};
 }

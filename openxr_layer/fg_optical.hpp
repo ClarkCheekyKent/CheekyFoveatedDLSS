@@ -379,7 +379,7 @@ struct Session12 : Error {
     ComPtr<ID3D12CommandAllocator> allocator;ComPtr<ID3D12GraphicsCommandList> list;
     const wchar_t* label{L"flow input list"}; // Names this session in a GPU hang report.
     ComPtr<ID3D12Fence> fence;std::uint64_t serial{};HANDLE event{};
-    ComPtr<ID3D12RootSignature> root;ComPtr<ID3D12PipelineState> prepare_shader,interpolate_shader,cache_shader,nr_shader;
+    ComPtr<ID3D12RootSignature> root;ComPtr<ID3D12PipelineState> prepare_shader,interpolate_shader,cache_shader,nr_shader,stereo_prepare_shader;
     ComPtr<ID3D12DescriptorHeap> heap;unsigned stride{};
     std::array<ComPtr<ID3D12Resource>,8> textures;std::array<NvOFGPUBufferHandle,6> buffers{};
     unsigned width{},height{},preset{},grid{4};float crop[4]{};bool history{},initialized{};
@@ -405,7 +405,7 @@ struct Session12 : Error {
         // The driver faults when a registered texture outlives nvOFDestroy.
         for(auto& t:textures)t.Reset();
         if(handle){api.nvOFDestroy(handle);handle=nullptr;}
-        device.Reset();queue.Reset();allocator.Reset();list.Reset();fence.Reset();root.Reset();heap.Reset();prepare_shader.Reset();interpolate_shader.Reset();cache_shader.Reset();nr_shader.Reset();cache_ready=false;cache_builds=0;
+        device.Reset();queue.Reset();allocator.Reset();list.Reset();fence.Reset();root.Reset();heap.Reset();prepare_shader.Reset();interpolate_shader.Reset();cache_shader.Reset();nr_shader.Reset();stereo_prepare_shader.Reset();cache_ready=false;cache_builds=0;
         if(event)CloseHandle(event);event=nullptr;serial=0;history=false;initialized=false;
     }
     static void barrier(ID3D12GraphicsCommandList* l,ID3D12Resource* r,D3D12_RESOURCE_STATES a,D3D12_RESOURCE_STATES b){
@@ -415,8 +415,10 @@ struct Session12 : Error {
         D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC d{};d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=w;d.Height=h;d.MipLevels=d.DepthOrArraySize=1;d.SampleDesc.Count=1;d.Format=format;d.Flags=writable?D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS:D3D12_RESOURCE_FLAG_NONE;
         return SUCCEEDED(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&out)));
     }
-    bool initialize(ID3D12Device* dev,ID3D12CommandQueue* q,unsigned w,unsigned h,unsigned quality,unsigned cells){
-        if(initialized&&device.Get()==dev&&queue.Get()==q&&preset==quality&&grid==cells&&keep_size(w,h))return true;
+    bool initialize(ID3D12Device* dev,ID3D12CommandQueue* q,unsigned w,unsigned h,unsigned quality,unsigned cells,
+        bool exact_size=false){
+        if(initialized&&device.Get()==dev&&queue.Get()==q&&preset==quality&&grid==cells&&
+           (exact_size ? width == w && height == h : keep_size(w,h)))return true;
         if(initialized)++rebuilds;size_mismatch=0;
         reset();auto dll=module();if(!dll)return fail("driver API unavailable",GetLastError());
         using Create=decltype(&NvOFAPICreateInstanceD3D12);auto create=reinterpret_cast<Create>(GetProcAddress(dll,"NvOFAPICreateInstanceD3D12"));if(!create)return fail("D3D12 API unavailable");
@@ -453,7 +455,7 @@ struct Session12 : Error {
         ID3D12Resource* resources[]{old,now,textures[2].Get(),textures[3].Get(),textures[4].Get(),textures[5].Get(),depth,(caching||preparing)?nullptr:textures[6].Get(),(caching||preparing)?nullptr:textures[7].Get()};
         for(unsigned i=0;i<9;++i){D3D12_SHADER_RESOURCE_VIEW_DESC v{};v.Format=i==0?old_format:i==1?now_format:i<4?DXGI_FORMAT_R16G16_SINT:i<6?DXGI_FORMAT_R8_UINT:i==6?DXGI_FORMAT_R32_FLOAT:DXGI_FORMAT_R32G32B32A32_FLOAT;v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;v.Texture2D.MipLevels=1;device->CreateShaderResourceView(resources[i],&v,cpu);cpu.ptr+=stride;}
         for(unsigned i=0;i<2;++i){auto* r=caching?textures[6+i].Get():preparing?textures[i].Get():i==0?output:nullptr;D3D12_UNORDERED_ACCESS_VIEW_DESC v{};v.Format=r?r->GetDesc().Format:DXGI_FORMAT_R8G8B8A8_UNORM;v.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2D;device->CreateUnorderedAccessView(r,nullptr,&v,cpu);cpu.ptr+=stride;}
-        auto* h=heap.Get();commands->SetDescriptorHeaps(1,&h);commands->SetComputeRootSignature(root.Get());commands->SetPipelineState(caching?cache_shader.Get():preparing?prepare_shader.Get():pipeline?pipeline:interpolate_shader.Get());auto gpu=heap->GetGPUDescriptorHandleForHeapStart();gpu.ptr+=base*stride;commands->SetComputeRootDescriptorTable(0,gpu);commands->SetComputeRoot32BitConstants(1,sizeof(c)/4,&c,0);
+        auto* h=heap.Get();commands->SetDescriptorHeaps(1,&h);commands->SetComputeRootSignature(root.Get());commands->SetPipelineState(caching?cache_shader.Get():pipeline?pipeline:preparing?prepare_shader.Get():interpolate_shader.Get());auto gpu=heap->GetGPUDescriptorHandleForHeapStart();gpu.ptr+=base*stride;commands->SetComputeRootDescriptorTable(0,gpu);commands->SetComputeRoot32BitConstants(1,sizeof(c)/4,&c,0);
     }
     bool prepare(ID3D12Device* dev,ID3D12CommandQueue* q,ID3D12Resource* old,ID3D12Resource* now,unsigned quality,OpticalConstants c,bool reset_history,
         D3D12_RESOURCE_STATES color_state,DXGI_FORMAT old_format,DXGI_FORMAT now_format,bool defer_completion=false){
@@ -469,15 +471,65 @@ struct Session12 : Error {
         bind(list.Get(),0,old,now,nullptr,c,true,old_format,now_format);list->Dispatch((width+7)/8,(height+7)/8,1);
         for(unsigned i=0;i<2;++i)barrier(list.Get(),textures[i].Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COMMON);
         barrier(list.Get(),old,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,color_state);if(now!=old)barrier(list.Get(),now,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,color_state);
+        const bool submitted = execute_flow(reset_history || memcmp(crop,c.flow_rect,sizeof(crop)), defer_completion);
+        if (submitted) std::copy_n(c.flow_rect,4,crop);
+        return submitted;
+    }
+    bool execute_flow(bool reset_history, bool defer_completion) {
         if(FAILED(list->Close()))return fail("preparation recording");auto* l=static_cast<ID3D12CommandList*>(list.Get());queue->ExecuteCommandLists(1,&l);
         const auto ready=++serial;if(FAILED(queue->Signal(fence.Get(),ready)))return fail("preparation fence");
         NV_OF_FENCE_POINT start{fence.Get(),ready},done{fence.Get(),++serial};
         NV_OF_EXECUTE_INPUT_PARAMS_D3D12 in{};in.inputFrame=buffers[0];in.referenceFrame=buffers[1];in.numFencePoints=1;in.fencePoint=&start;
-        in.disableTemporalHints=(!history||reset_history||memcmp(crop,c.flow_rect,sizeof(crop)))?NV_OF_TRUE:NV_OF_FALSE;
+        in.disableTemporalHints=(!history||reset_history)?NV_OF_TRUE:NV_OF_FALSE;
         NV_OF_EXECUTE_OUTPUT_PARAMS_D3D12 out{};out.outputBuffer=buffers[2];out.bwdOutputBuffer=buffers[3];out.outputCostBuffer=buffers[4];out.bwdOutputCostBuffer=buffers[5];out.fencePoint=&done;
         auto status=api.nvOFExecuteD3D12(handle,&in,&out);if(status){--serial;return fail("flow execution",status);}
         if(!defer_completion&&!consume())return false;
-        std::copy_n(c.flow_rect,4,crop);history=true;strcpy_s(diagnostic,"NVIDIA Optical Flow: generating");return true;
+        history=true;strcpy_s(diagnostic,"NVIDIA Optical Flow: generating");return true;
+    }
+    static constexpr unsigned stereo_guard = 32;
+    struct StereoEye {
+        ID3D12Resource* old{};
+        ID3D12Resource* now{};
+        OpticalConstants constants{};
+    };
+    std::array<std::array<float,4>,2> stereo_crops{};
+    bool prepare_stereo(ID3D12Device* dev, ID3D12CommandQueue* q, const std::array<StereoEye,2>& eyes,
+                        unsigned quality, bool reset_history) {
+        const auto& left = eyes[0].constants;
+        const auto& right = eyes[1].constants;
+        if (left.sizes[0] != right.sizes[0] || left.sizes[1] != right.sizes[1] || left.texel[0] != right.texel[0]) return false;
+        const unsigned eye_width = unsigned(left.sizes[0]);
+        const unsigned eye_height = unsigned(left.sizes[1]);
+        const unsigned pitch = eye_width + 2 * stereo_guard;
+        const unsigned cells = unsigned(left.texel[0]);
+        if (!initialize(dev, q, 2 * pitch, eye_height, quality, cells, true) || !wait()) return false;
+        if (!stereo_prepare_shader) {
+            ComPtr<ID3DBlob> code;
+            if (!compile("PrepareStereo", "cs_5_1", code)) return fail("stereo flow preparation shader");
+            D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
+            p.pRootSignature = root.Get();
+            p.CS = {code->GetBufferPointer(), code->GetBufferSize()};
+            if (FAILED(device->CreateComputePipelineState(&p, IID_PPV_ARGS(&stereo_prepare_shader))))
+                return fail("stereo flow preparation pipeline");
+        }
+        if (FAILED(allocator->Reset()) || FAILED(list->Reset(allocator.Get(), nullptr))) return fail("stereo flow command reset");
+        constexpr auto writable = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        // GENERIC_READ already includes the shader read required by preparation.
+        for (unsigned i = 0; i < 2; ++i) barrier(list.Get(), textures[i].Get(), D3D12_RESOURCE_STATE_COMMON, writable);
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto& eye = eyes[i];
+            auto c = eye.constants;
+            c.flags[2] = float(stereo_guard);
+            c.flags[3] = float(i * pitch);
+            reset_history |= memcmp(stereo_crops[i].data(), c.flow_rect, sizeof(c.flow_rect)) != 0;
+            bind(list.Get(), i * 11, eye.old, eye.now, nullptr, c, true,
+                eye.old->GetDesc().Format, eye.now->GetDesc().Format, nullptr, false, stereo_prepare_shader.Get());
+            list->Dispatch((pitch + 7) / 8, (eye_height + 7) / 8, 1);
+        }
+        for (unsigned i = 0; i < 2; ++i) barrier(list.Get(), textures[i].Get(), writable, D3D12_RESOURCE_STATE_COMMON);
+        const bool submitted = execute_flow(reset_history, true);
+        if (submitted) for (unsigned i = 0; i < 2; ++i) std::copy_n(eyes[i].constants.flow_rect, 4, stereo_crops[i].begin());
+        return submitted;
     }
     // Queue after consume(), once per native pair. Later interpolation phases
     // reuse the same packed fields without estimation, filtering passes or CPU waits.
@@ -500,16 +552,18 @@ struct Session12 : Error {
     // DLSS-NR into `output` (R32G32_FLOAT, COMMON before and after), from this
     // pair's backward field. Queue after consume(). c is the flow's own
     // constants with pose mapping; inside_only keeps texels outside the flow rect.
-    bool nr_vectors(ID3D12GraphicsCommandList* commands,ID3D12Resource* output,OpticalConstants c,bool inside_only){
+    bool nr_vectors(ID3D12GraphicsCommandList* commands,ID3D12Resource* output,OpticalConstants c,bool inside_only,int stereo_eye=-1){
         if(!handle||!output)return false;
         if(!nr_shader){ComPtr<ID3DBlob> code;if(!compile("NrVectors","cs_5_1",code))return fail("NR vector shader");
             D3D12_COMPUTE_PIPELINE_STATE_DESC p{};p.pRootSignature=root.Get();p.CS={code->GetBufferPointer(),code->GetBufferSize()};
             if(FAILED(device->CreateComputePipelineState(&p,IID_PPV_ARGS(&nr_shader))))return fail("NR vector pipeline");}
         const auto d=output->GetDesc();
-        c.sizes[0]=float(width);c.sizes[1]=float(height);c.sizes[2]=float(d.Width);c.sizes[3]=float(d.Height);c.flags[0]=inside_only?1.f:0.f;
+        c.sizes[0]=float(stereo_eye < 0 ? width : width / 2 - 2 * stereo_guard);
+        c.sizes[1]=float(height);c.sizes[2]=float(d.Width);c.sizes[3]=float(d.Height);c.flags[0]=inside_only?1.f:0.f;
+        c.flags[1]=stereo_eye < 0 ? -1.f : float((unsigned(stereo_eye) * (width / 2) + stereo_guard) / grid);
         barrier(commands,textures[3].Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         barrier(commands,output,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        bind(commands,55,nullptr,nullptr,output,c,false,DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R8G8B8A8_UNORM,nullptr,false,nr_shader.Get());
+        bind(commands,stereo_eye == 1 ? 44 : 55,nullptr,nullptr,output,c,false,DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R8G8B8A8_UNORM,nullptr,false,nr_shader.Get());
         commands->Dispatch((unsigned(d.Width)+7)/8,(d.Height+7)/8,1);
         barrier(commands,output,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COMMON);
         barrier(commands,textures[3].Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COMMON);

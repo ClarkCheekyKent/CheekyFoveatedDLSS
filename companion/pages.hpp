@@ -3,6 +3,7 @@
 // when a control does something. Data only, so a menu needs no code of its own
 // per setting. Which of them are debug-only is decided in uevr/settings_io.cpp.
 #include "../shared/fg_methods.hpp"
+#include "../shared/cheeky_nr_universal.hpp"
 #include "../shared/performance_overlay.hpp"
 #include "../uevr/settings_io.hpp"
 #include <map>
@@ -108,8 +109,8 @@ inline constexpr Option nr_motion[]{{0, L"Optical flow"}, {1, L"Game vectors", t
 inline constexpr Option nr_depth[]{{0, L"Automatic"}, {1, L"Game depth"}, {2, L"None"}};
 inline constexpr Option packing[]{{0,L"Separate eyes"}, {1,L"Packed stereo"}, {2,L"Packed quad"}};
 inline constexpr Option orientation[]{{0,L"Side by side"}, {1,L"Top / bottom"}};
-inline constexpr Option periphery_scale[]{{0,L"25%"}, {1,L"50%"}};
-inline constexpr Option spatial[]{{0,L"Uniform"}, {1,L"Gaze warp"}};
+inline constexpr Option periphery_scale[]{{0,L"25%"}, {1,L"50%"}, {2,L"100%"}};
+inline constexpr Option spatial[]{{0,L"Uniform / crop"}, {1,L"Warp around gaze"}};
 inline constexpr Option nr_preset[]{{0, L"Default"}, {1, L"A (Original)"}, {2, L"B (Faster)"}};
 inline constexpr Option nr_style[]{{0, L"Standard"}, {1, L"Natural"}, {2, L"Cinematic"}};
 inline constexpr Option passes[]{{1, L"1"}, {2, L"2"}, {3, L"3"}};
@@ -185,11 +186,21 @@ inline bool universal(V v) { return value_of(v, "NrProcessingOrder") == 2; }
 inline bool layouts(V v) { return universal(v) && !quad(v); }
 inline bool packed(V v) { return layouts(v) && value_of(v,"NrPacking") != 0; }
 inline bool four_tiles(V v) { return layouts(v) && value_of(v,"NrPacking") == 2; }
+inline bool residual(V v) { return layouts(v) && is_on(v, "NrResidual"); }
 inline bool warpable(V v) { return layouts(v) && !four_tiles(v); }
 inline bool warped(V v) { return warpable(v) && value_of(v,"NrWarp") == 1; }
+inline bool whole_eye_residual(V v) { return residual(v) && !four_tiles(v) && !warped(v) && !is_on(v, "NrFoveated"); }
 inline bool nr_flow(V v) { return universal(v) && value_of(v, "NrUniversalMotion") == 0; }
-inline bool nr_can_share(V v) { return nr_flow(v) && is_on(v, "FgEnabled") && center_flow(v); }
+inline bool nr_packed_flow(V v) { return layouts(v) && nr_flow(v) && is_on(v, "NrPackedOptical"); }
+inline bool nr_can_share(V v) { return nr_flow(v) && !nr_packed_flow(v) && is_on(v, "FgEnabled") && center_flow(v); }
 inline bool nr_own_flow(V v) { return nr_flow(v) && !(nr_can_share(v) && is_on(v, "NrOpticalShare")); }
+inline float warp_center(V v) { return float(value_of(v, "NrWarpCore")); }
+inline float warp_coverage(V v) {
+    return nr_warp_coverage(warp_center(v), float(value_of(v, "NrWarpDistance")));
+}
+inline float warp_working_scale(V v) {
+    return nr_warp_working_extent(warp_center(v), warp_coverage(v), float(value_of(v, "NrWarpStrength"))) * float(value_of(v, "NrWorkingScale"));
+}
 inline bool optional_crop(V v) { return !quad(v) && !warped(v) && !four_tiles(v); }
 inline bool nr_foveated(V v) { return four_tiles(v) || (optional_crop(v) && is_on(v, "NrFoveated")); }
 inline bool nr_own_region(V v) { return nr_foveated(v) && !is_on(v, "NrUseSrFoveation"); }
@@ -340,6 +351,7 @@ inline const std::vector<Row>& dlss5() {
         toggle("NrEnabled", L"DLSS 5 neural rendering", L"Needs a file from NVIDIA, which Cheeky Companion downloads."),
         choice("NrProcessingOrder", L"Apply to", choices::nr_location, L"The headset image works in games without DLSS."),
         choice("NrUniversalMotion", L"Motion", choices::nr_motion, L"", shown::universal),
+        toggle("NrPackedOptical", L"Pack optical flow", L"Estimates both eyes in one NVIDIA Optical Flow call. Independent of DLSS 5 eye packing. Frame Gen uses its own center flow.", [](shown::V v){ return shown::layouts(v) && shown::nr_flow(v); }),
         toggle("NrOpticalShare", L"Share Frame Gen's optical flow", L"Saves GPU work. Its quality is then set on the Frame Gen page.", shown::nr_can_share),
         choice("NrOpticalPreset", L"Optical flow", choices::flow_speed, L"", shown::nr_own_flow),
         choice("NrOpticalPercent", L"Optical flow resolution", choices::quarter, L"", shown::nr_own_flow),
@@ -360,13 +372,28 @@ inline const std::vector<Row>& dlss5() {
         in("@look", slider("NrHdrTransferStrength", L"HDR transfer", 0, 2, .05F, Unit::percent, L"", shown::hdr)),
         heading(L"Speed"),
         choice("NrPreset", L"Model preset", choices::nr_preset, L"Preset B needs version 310.9.16 or newer."),
-        slider("NrWorkingScale", L"Working scale", .1F, 1, .05F, Unit::percent),
-        choice("NrPacking", L"Experimental packing", choices::packing, L"Universal stereo submissions. Quad adds two reduced whole-eye views to the focus pair.", shown::layouts),
+        slider("NrWorkingScale", L"Working scale", .1F, 1, .05F, Unit::percent,
+            L"Scales the selected input before DLSS 5. At 50%, it uses half the width and height. In warp mode, this scales the texture sized by Focus area, Warp distance, and Warp strength."),
+        choice("NrPacking", L"Eye packing", choices::packing, L"Universal stereo submissions. Quad adds two reduced whole-eye views to the focus pair.", shown::layouts),
         choice("NrVertical", L"Eye layout", choices::orientation, L"", shown::packed),
-        choice("NrHalfPeriphery", L"Periphery scale", choices::periphery_scale, L"Relative to each focus tile on both axes. Quad always uses the configured focus rectangle.", shown::four_tiles),
-        choice("NrWarp", L"Spatial mapping", choices::spatial, L"Warp uses the entire eye. Working scale sets its compressed size.", shown::warpable),
-        slider("NrWarpCore", L"Native center", .05F, .60F, .05F, Unit::percent, L"Limited to 75% of working scale.", shown::warped),
-        slider("NrWarpCurve", L"Warp falloff", 0, 1, .05F, Unit::percent, L"Higher values widen the transition and compress the edges more.", shown::warped),
+        choice("NrHalfPeriphery", L"Periphery scale", choices::periphery_scale, L"Percentage of the focus tile width and height. At 100%, all four tiles are the same size.", shown::four_tiles),
+        toggle("NrResidual", L"Preserve native detail", L"Applies reduced-resolution DLSS 5 changes wherever DLSS 5 runs. In Packed quad it preserves native detail in the periphery.", shown::layouts),
+        when(shown::whole_eye_residual, note(L"Uses the whole eye. Start with Working scale at 35%.")),
+        choice("NrWarp", L"Image coverage", choices::spatial, L"Warp compresses the image around the focus area. Set Focus area follows in the Headset tab to use eye tracking.", shown::warpable),
+        slider("NrWarpCore", L"Focus area", 0, .60F, .01F, Unit::percent,
+            L"Width and height of the unwarped center. At 0%, compression begins at gaze.", shown::warped),
+        slider("NrWarpDistance", L"Warp distance", 0, 1, .05F, Unit::percent,
+            L"Extends processing outward from the focus. At 0%, only the focus area is processed. At 100%, the whole eye is covered. Increasing distance grows the DLSS 5 texture.", shown::warped),
+        slider("NrWarpStrength", L"Warp strength", 0, 1, .05F, Unit::percent,
+            L"Controls how tightly the area outside focus is compressed. At 0% the covered area is scaled uniformly. Higher strength makes a smaller texture.",
+            [](shown::V v){ return shown::warped(v) && value_of(v, "NrWarpDistance") > 0; }),
+        when([](shown::V v){ return shown::warped(v) && shown::warp_coverage(v) == 0; },
+            note(L"Set Focus area or Warp distance above 0% to apply DLSS 5.")),
+        slider("NrWarpFeather", L"Transition", 0, 1, .05F, Unit::percent,
+            L"Feathers the outer edge of the warped area into the original image. This leaves the texture size unchanged.",
+            [](shown::V v){ return shown::warped(v) && value_of(v, "NrWarpDistance") > 0; }),
+        with_view(toggle("NrAlignmentBorder", L"Outline focus area", L"Green shows the unwarped focus. DLSS 5 also affects the area covered by Warp distance.",
+            [](shown::V v){ return shown::warped(v) && shown::warp_center(v) > 0; })),
         choice("NrPasses", L"Model passes", choices::passes, L"Each extra pass costs about as much as the first."),
         heading(L"Second pass"),
         part(toggle("NrPass2SameAsPass1", L"Same look as the first pass", L"", shown::has_pass<2>), read_same<2>, write_same<2>),
@@ -380,15 +407,15 @@ inline const std::vector<Row>& dlss5() {
         slider("NrPass3Intensity", L"Intensity", 0, 1, .05F, Unit::percent, L"", shown::own_pass<3>),
         slider("NrPass3LocalToneStrength", L"Local tone", 0, 2, .05F, Unit::percent, L"", shown::own_pass<3>),
         slider("NrPass3LocalStructureStrength", L"Local structure", 0, 2, .05F, Unit::percent, L"", shown::own_pass<3>),
-        heading(L"Focus area"),
+        when([](shown::V v){ return !shown::warped(v); }, heading(L"Focus area")),
         when(shown::quad, note(L"This game draws separate views for the center. DLSS 5 runs on all of those and not on the outer ones.")),
-        toggle("NrFoveated", L"Foveated DLSS 5", L"Runs the model only where you look.", shown::optional_crop),
+        toggle("NrFoveated", L"Process focus only", L"Outside the crop you see the original image. Turn off to process the whole eye.", shown::optional_crop),
         toggle("NrUseSrFoveation", L"Use the shared focus area", L"", shown::nr_foveated),
         slider("NrWidth", L"Width", .2F, 1, .01F, Unit::percent, L"", shown::nr_own_region),
         slider("NrHeight", L"Height", .2F, 1, .01F, Unit::percent, L"", shown::nr_own_region),
         slider("NrTransitionWidth", L"Soft edge", 0, .3F, .005F, Unit::percent, L"", shown::nr_own_region),
         slider("NrRoundness", L"Roundness", 0, 1, .05F, Unit::percent, L"Looks only; no effect on speed.", [](shown::V v){ return shown::nr_own_region(v) && !shown::packed(v); }),
-        with_view(toggle("NrAlignmentBorder", L"Show green border", L"Outlines the area in the headset.", [](shown::V v){ return shown::nr_foveated(v) && !shown::packed(v); })),
+        with_view(toggle("NrAlignmentBorder", L"Outline focus area", L"Green marks the focus rectangle in the headset.", shown::nr_foveated)),
         heading(L"Debug"),
         choice("NrDepthConvention", L"Depth direction", choices::nr_depth_direction),
         slider("NrMotionScaleXMultiplier", L"Motion scale, sideways", -4, 4, .05F, Unit::times),

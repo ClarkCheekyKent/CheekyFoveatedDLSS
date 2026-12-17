@@ -1974,15 +1974,37 @@ void report_universal_nr(const CheekyNrUniversalStatusV1& status) noexcept {
 
 }  // namespace cheeky::foveated_dlss
 
-extern "C" __declspec(dllexport) bool __cdecl CheekyNR_LayoutV1(NrLayoutOptions* out) noexcept {
+static bool query_nr_layout(void* out, unsigned version) noexcept {
     using namespace cheeky::foveated_dlss;
     const auto s = universal_nr_settings();
     const auto& l = s.nr_layout;
-    if (!out || !nr_universal_active(s) || (!l.packing && !l.warp)) return false;
-    *out = {l.packing, l.vertical, l.half_periphery, l.packing == 2 ? 0u : l.warp,
-        s.nr_working_scale, l.core, l.curve, s.nr_transition_width,
-        s.nr_motion_scale_x_multiplier, s.nr_motion_scale_y_multiplier};
+    const bool warp = l.packing != 2 && l.warp;
+    unsigned spatial = warp ? NrWarp : NrUniform;
+    if (l.residual) spatial = version >= 3 && warp ? NrWarpResidual : version >= 2 ? NrResidual : NrUniform;
+    if (!out || !nr_universal_active(s) || (!l.packing && spatial == NrUniform)) return false;
+    const NrLayoutOptions layout{l.packing, l.vertical, l.half_periphery, spatial,
+        s.nr_working_scale, version < 5 ? std::max(.05f,l.core) : l.core, l.curve, s.nr_transition_width,
+        s.nr_motion_scale_x_multiplier, s.nr_motion_scale_y_multiplier, l.warp_crop,
+        l.warp_distance, l.warp_feather, l.warp_strength};
+    const auto size = version >= 5 ? sizeof(layout) : version == 4 ? NR_LAYOUT_V4_SIZE
+        : version == 3 ? NR_LAYOUT_V3_SIZE : NR_LAYOUT_LEGACY_SIZE;
+    std::memcpy(out, &layout, size);
     return true;
+}
+extern "C" __declspec(dllexport) bool __cdecl CheekyNR_LayoutV1(NrLayoutOptions* out) noexcept {
+    return query_nr_layout(out, 1);
+}
+extern "C" __declspec(dllexport) bool __cdecl CheekyNR_LayoutV2(NrLayoutOptions* out) noexcept {
+    return query_nr_layout(out, 2);
+}
+extern "C" __declspec(dllexport) bool __cdecl CheekyNR_LayoutV3(NrLayoutOptions* out) noexcept {
+    return query_nr_layout(out, 3);
+}
+extern "C" __declspec(dllexport) bool __cdecl CheekyNR_LayoutV4(NrLayoutOptions* out) noexcept {
+    return query_nr_layout(out, 4);
+}
+extern "C" __declspec(dllexport) bool __cdecl CheekyNR_LayoutV5(NrLayoutOptions* out) noexcept {
+    return query_nr_layout(out, 5);
 }
 extern "C" __declspec(dllexport) bool __cdecl CheekyNR_AtlasV1(const CheekyNrUniversalEyeV1* eye) noexcept {
     return eye && eye->size == sizeof(*eye) && cheeky::foveated_dlss::evaluate_universal_nr(*eye, true);
@@ -1990,7 +2012,8 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyNR_AtlasV1(const CheekyNrUni
 
 extern "C" __declspec(dllexport) bool __cdecl CheekyNR_GetUniversalOptionsV1(CheekyNrUniversalOptionsV1* out) noexcept {
     using namespace cheeky::foveated_dlss;
-    if (!out || !((out->abi == 3 && out->size == sizeof(*out)) ||
+    if (!out || !((out->abi == 4 && out->size == sizeof(*out)) ||
+        (out->abi == 3 && out->size == CHEEKY_NR_UNIVERSAL_OPTIONS_V3_SIZE) ||
         (out->abi == 2 && out->size == CHEEKY_NR_UNIVERSAL_OPTIONS_V2_SIZE) ||
         (out->abi == 1 && out->size == CHEEKY_NR_UNIVERSAL_OPTIONS_V1_SIZE))) return false;
     const auto s = universal_nr_settings();
@@ -1998,6 +2021,7 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyNR_GetUniversalOptionsV1(Che
     out->motion = s.nr_universal.motion;
     out->depth = s.nr_universal.depth;
     out->share_optical = s.nr_universal.share_optical ? 1U : 0U;
+    if (out->abi >= 4) out->packed_optical = s.nr_universal.packed_optical ? 1U : 0U;
     out->optical_preset = s.nr_universal.optical_preset;
     out->optical_percent = s.nr_universal.optical_percent;
     out->optical_grid = s.nr_universal.optical_grid;
@@ -2007,10 +2031,11 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyNR_GetUniversalOptionsV1(Che
     }
     // Eye tracking or simulated gaze: the layer centers NR's own region on the
     // frame's projected gaze, with or without the game's DLSS views.
-    if (out->abi >= 3) out->follow_gaze = (s.nr_foveated || s.nr_layout.warp || s.nr_layout.packing == 2) && s.center_mode != FoveationCenterMode::fixed &&
+    if (out->abi >= 3) out->follow_gaze = (s.nr_foveated || s.nr_layout.packing == 2 || s.nr_layout.warp) && s.center_mode != FoveationCenterMode::fixed &&
         !gaze_fallback_preview_enabled(s) ? 1U : 0U;
     // FG's guide/color metadata carries SR placement and gaze when it matches SR.
-    out->center_from_fg = s.fg.foveated && s.fg.match_sr_region && s.nr_foveated && s.nr_use_sr_foveation ? 1U : 0U;
+    const bool warp = s.nr_layout.warp && s.nr_layout.packing != 2;
+    out->center_from_fg = !warp && s.fg.enabled && s.fg.foveated && s.fg.match_sr_region && s.nr_foveated && s.nr_use_sr_foveation ? 1U : 0U;
     out->foveated = s.nr_foveated ? 1U : 0U;
     out->width = std::clamp(s.nr_use_sr_foveation ? s.width : s.nr_width, 0.0F, 1.0F);
     out->height = std::clamp(s.nr_use_sr_foveation ? s.height : s.nr_height, 0.0F, 1.0F);

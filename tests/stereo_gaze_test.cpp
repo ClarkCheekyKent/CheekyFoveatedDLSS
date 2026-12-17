@@ -47,6 +47,16 @@ int main(){
     c=universal_eye_center(o,guide,a,1);check(near_eq(c[0],.5f));
     a.gaze_valid=true;
 
+    // The submitted frame can differ from the view locate prediction.
+    StereoAlignment recovered;
+    constexpr XrTime submitted = 1000000000;
+    check(recent_projected_gaze(submitted, submitted - 12000000, a.gaze_u, a.gaze_v, recovered));
+    check(recovered.gaze_valid && near_eq(gaze_eye_center(recovered, 1)[0], .35f));
+    recovered = {};
+    check(!recent_projected_gaze(submitted, submitted - 51000000, a.gaze_u, a.gaze_v, recovered));
+    check(!recovered.gaze_valid);
+    check(recent_projected_gaze(submitted, submitted + 16000000, a.gaze_u, a.gaze_v, recovered));
+
     // FG color focus: gaze mask first, then automatic alignment.
     CheekyFgColorOptionsV1 color;color.gaze_mask=1;color.automatic_alignment_mask=3;
     a.valid=true;a.u={.4f,.6f};a.v={.5f,.5f};

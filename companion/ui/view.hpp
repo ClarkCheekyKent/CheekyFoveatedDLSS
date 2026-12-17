@@ -229,11 +229,20 @@ struct View {
     Focus focus_area(Page page) {
         const auto v = [this](const char* key) { return static_cast<float>(value_of(this->shown, key)); };
         if (is_on(this->shown, page == Page::frame_gen ? fact::quad_fg : fact::quad)) return {}; // Each view is treated as a whole.
-        if ((page == Page::frame_gen && !is_on(this->shown, "FgFoveated")) || (page == Page::dlss5 && !is_on(this->shown, "NrFoveated"))) return {};
+        if (page == Page::dlss5 && shown::warped(this->shown)) {
+            const float side = float(shown::warp_center(this->shown));
+            return {side, side, .5F, .5F, 0, 0, v("CenterMode") != 0};
+        }
+        if ((page == Page::frame_gen && !is_on(this->shown, "FgFoveated")) ||
+            (page == Page::dlss5 && !shown::nr_foveated(this->shown))) return {};
         const bool own_fg = page == Page::frame_gen && !is_on(this->shown, "FgMatchSrRegion"), own_nr = page == Page::dlss5 && !is_on(this->shown, "NrUseSrFoveation");
         Focus f{v("Width"), v("Height"), .5F, .5F, v("Roundness"), v("TransitionWidth"), value_of(this->shown, "CenterMode") != 0};
         if (own_fg) { f.w = v("FgWidth"); f.h = v("FgHeight"); f.round = 0; f.soft = v("FgFeather"); }
         if (own_nr) { f.w = v("NrWidth"); f.h = v("NrHeight"); f.round = v("NrRoundness"); f.soft = v("NrTransitionWidth"); }
+        if (page == Page::dlss5 && shown::packed(this->shown)) {
+            f.round = 0;
+            f.soft = v("NrTransitionWidth");
+        }
         // As in calculate_foveation_geometry: an offset moves the area within the room it leaves.
         if (!f.follows) f.y += (1 - f.h) / 2 * v(is_on(this->shown, "AutoStereoAlignment") ? "AlignedHeightOffset" : "HeightOffset");
         if (own_fg) { f.x += v("FgXOffset"); f.y += v("FgYOffset"); }
@@ -251,6 +260,7 @@ struct View {
                 for (float x = r.x + step / 2; x < r.right() - 1; x += step) canvas.fill({x - size / 2, y - size / 2, size, size}, c);
         };
         dots(eye, 17, 5, {t::muted, .32F});
+        if (f.w <= 0 || f.h <= 0) return;
         canvas.fill(area, t::rail, radius);
         canvas.fill(area, {color, .2F}, radius);
         dots(area.inset(radius * .3F, radius * .3F), 8.5F, 3.4F, {color, .75F});
@@ -276,7 +286,18 @@ struct View {
         const auto f = focus_area(page);
         const auto color = info(page).color;
         const bool whole = f.w >= .995F && f.h >= .995F;
-        const std::wstring note = is_on(this->shown, page == Page::frame_gen ? fact::quad_fg : fact::quad) ? L"This game draws its focus area as a view of its own, and Cheeky works on all of it." : whole ? L"The whole image is treated the same." : f.follows ? L"Moves with your eyes. Shown looking straight ahead." : L"Stays in this place in both eyes.";
+        const std::wstring note = page == Page::dlss5 && shown::warped(this->shown)
+            ? L"Warp covers " + percent(shown::warp_coverage(this->shown)) +
+                L" of eye width and height. The DLSS 5 texture is about " +
+                percent(shown::warp_working_scale(this->shown)) + L" of each eye dimension."
+            : page == Page::dlss5 && shown::whole_eye_residual(this->shown)
+            ? L"The whole eye keeps its original detail and receives the DLSS 5 changes."
+            : page == Page::dlss5 && shown::four_tiles(this->shown) && shown::residual(this->shown)
+            ? L"The focus tile covers the rectangle. The rest keeps its original detail and receives the periphery tile's DLSS 5 changes."
+            : page == Page::dlss5 && shown::four_tiles(this->shown)
+            ? L"The focus tile covers the rectangle. A whole-eye tile at " +
+                option_text(choices::periphery_scale, value_of(this->shown, "NrHalfPeriphery")) + L" of the focus tile width and height supplies the outside."
+            : is_on(this->shown, page == Page::frame_gen ? fact::quad_fg : fact::quad) ? L"This game draws its focus area as a view of its own, and Cheeky works on all of it." : whole ? L"The whole image is treated the same." : f.follows ? L"Moves with your eyes. Shown looking straight ahead." : L"Stays in this place in both eyes.";
         constexpr float line = 21, smallest = 130;
         const auto& stats = page_stats(page);
         const float eye = width - 40, note_h = canvas.measure_height(note, t::detail, eye), help_w = eye - t::switch_width - 16, around = 144 + note_h;
@@ -291,7 +312,8 @@ struct View {
         const float at = y + 52 + eye_h + 12;
         const auto share = percent(f.w * f.h);
         const float number = canvas.text(share, t::number, {x + 20, at, eye, 40}, color);
-        canvas.text(L"of the image is in the focus area", t::detail, {x + 30 + number, at + 4, eye - number - 10, 36}, t::muted, Align::leading, true);
+        canvas.text(page == Page::dlss5 && shown::whole_eye_residual(this->shown)
+            ? L"of the eye receives DLSS 5 changes" : L"of the image is in the focus area", t::detail, {x + 30 + number, at + 4, eye - number - 10, 36}, t::muted, Align::leading, true);
         canvas.text(note, t::detail, {x + 20, at + 50, eye, note_h + 4}, t::muted, Align::leading, true);
         if (stats_h > 0) {
             float top = at + 62 + note_h;
@@ -606,7 +628,8 @@ struct View {
             nr_found() ? Tile{L"Applied to", chosen("NrProcessingOrder", choices::nr_location), L""}
                 : Tile{L"File needed", L"Download it once for all games", L"", true, [this] { go(Page::dlss5); }},
             {L"Look", chosen("NrStyle", choices::nr_style) + L" style\nIntensity " + percent(value_of(v, "NrIntensity")), L"Look"},
-            {L"Speed", L"Working scale " + percent(value_of(v, "NrWorkingScale")) + (is_on(v, "NrFoveated") ? L"\nOnly where you look" : L"\nWhole image"), L"Speed"}};
+            {L"Speed", L"Working scale " + percent(value_of(v, "NrWorkingScale")) + (shown::warped(v) ? L"\nWarp around gaze" :
+                shown::four_tiles(v) ? L"\nFocus + periphery" : shown::nr_foveated(v) ? L"\nFocus only" : L"\nWhole image"), L"Speed"}};
         default: return {
             {L"Focus follows", value_of(v, "CenterMode") != 0 ? chosen("CenterMode", choices::center_mode) + L"\nSmoothing " + format(L"%.0f ms", value_of(v, "GazeSmoothingMs"))
                 : std::wstring(L"Nothing, it stays in place"), L""},

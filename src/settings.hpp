@@ -60,6 +60,7 @@ inline const char* nr_processing_order_name(NrProcessingOrder order) noexcept {
 struct NrUniversalSettings {
     std::uint32_t motion{}; // 0 optical flow, 1 game DLSS vectors (falls back to optical flow), 2 none (zero vectors).
     std::uint32_t depth{}; // 0 automatic, 1 game DLSS depth, 2 none (flat depth).
+    bool packed_optical{};
     bool share_optical{true}; // Reuse FG's center optical flow when FG computes one.
     // NR's own flow, used when nothing is shared: 0 slow, 1 medium, 2 fast;
     // 25/50/75/100 percent input; one vector per 1, 2 or 4 pixels.
@@ -69,7 +70,9 @@ struct NrUniversalSettings {
 
 struct NrLayoutSettings {
     unsigned packing{}, vertical{}, half_periphery{1}, warp{};
-    float core{.20f}, curve{.5f};
+    bool residual{};
+    float core{.20f}, curve{.5f}, warp_crop{}; // Legacy runtimes still read curve and crop.
+    float warp_distance{.40f}, warp_feather{.25f}, warp_strength{1.f};
 };
 
 struct Settings {

@@ -737,14 +737,19 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyOpenXR_GetBorderOptionsV1(Ch
             const bool sr_gaze=!intercepted;
             const bool nr_from_fg=s.fg.enabled&&s.fg.foveated&&s.fg.match_sr_region&&s.nr_foveated&&s.nr_use_sr_foveation;
             if(sr_gaze)out->gaze_mask|=1u;
-            if(!nr_from_fg||sr_gaze)out->gaze_mask|=2u;
+            if(!nr_from_fg||sr_gaze||(s.nr_layout.warp&&s.nr_layout.packing!=2))out->gaze_mask|=2u;
         }
     }
-    out->show_sr=s.alignment_border_enabled||gaze_fallback_preview_enabled(s);out->show_nr=s.nr_foveated&&s.nr_alignment_border_enabled;
+    out->show_sr=s.alignment_border_enabled||gaze_fallback_preview_enabled(s);
+    const bool quad_layout = s.nr_layout.packing == 2;
+    const bool warp = s.nr_layout.warp && !quad_layout;
+    out->show_nr = s.nr_alignment_border_enabled && (warp ? s.nr_layout.core > 0 : quad_layout || s.nr_foveated);
     out->automatic_alignment=s.auto_stereo_alignment;out->aligned_height_offset=placement_height_offset(s,true);
     out->width[0]=s.width;out->height[0]=s.height;
     out->width[1]=s.nr_use_sr_foveation?s.width:s.nr_width;
+
     out->height[1]=s.nr_use_sr_foveation?s.height:s.nr_height;
+    if (warp) out->width[1] = out->height[1] = s.nr_layout.core;
     for(unsigned eye=0;eye<2;++eye){
         const float sx=(bool(eye==1)!=s.invert_stereo_x_offset)?-s.x_offset:s.x_offset;
         out->center_u[eye]=fg_fallback_center(s.width,sx);

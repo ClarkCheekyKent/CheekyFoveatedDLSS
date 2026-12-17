@@ -4089,16 +4089,22 @@ cheeky::fg::StereoAlignment resolve_stereo_alignment(XrSession session,XrTime ti
         const auto* instance=find_instance_for_session_locked(session);
         if(instance)locate=instance->dispatch.locate_space;
     }
-    if(!located.valid)return {};
-    XrQuaternionf projection_from_tracked{0,0,0,1};
-    if(located.space!=projection->space){
-        XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
-        if(!locate||XR_FAILED(locate(located.space,projection->space,time,&location))||
-            !(location.locationFlags&XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))return {};
-        projection_from_tracked=location.pose.orientation;
+    cheeky::fg::StereoAlignment alignment;
+    if (located.valid) {
+        XrQuaternionf projection_from_tracked{0,0,0,1};
+        bool transform_valid = located.space == projection->space;
+        if (!transform_valid && locate) {
+            XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+            transform_valid = XR_SUCCEEDED(locate(located.space,projection->space,time,&location)) &&
+                (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT);
+            if (transform_valid) projection_from_tracked = location.pose.orientation;
+        }
+        if (transform_valid) {
+            alignment = cheeky::fg::project_stereo_alignment(projection,located.poses,projection_from_tracked);
+            if (located.gaze_valid)
+                cheeky::fg::project_stereo_gaze(projection,located.gaze,projection_from_tracked,alignment);
+        }
     }
-    auto alignment=cheeky::fg::project_stereo_alignment(projection,located.poses,projection_from_tracked);
-    if(located.gaze_valid)cheeky::fg::project_stereo_gaze(projection,located.gaze,projection_from_tracked,alignment);
     // Hold the last projected gaze through blinks and short tracking gaps
     // (400 ms, the runtime's default gaze hold) instead of snapping to the
     // static center and back.
@@ -4107,6 +4113,11 @@ cheeky::fg::StereoAlignment resolve_stereo_alignment(XrSession session,XrTime ti
     const auto owner=sessions.find(session);
     if(owner!=sessions.end()){
         auto& state=owner->second;
+        // The in-game gaze snapshot already uses the last submitted eye FOV
+        // when available. It can bridge a locate/submit timestamp mismatch.
+        if (!alignment.gaze_valid && state.gaze_valid)
+            cheeky::fg::recent_projected_gaze(time, state.predicted_display_time,
+                state.center_u, state.center_v, alignment);
         if(alignment.gaze_valid){
             state.held_gaze_u=alignment.gaze_u;state.held_gaze_v=alignment.gaze_v;state.held_gaze_time=time;
         }else if(state.held_gaze_time&&time>=state.held_gaze_time&&time-state.held_gaze_time<=gaze_hold_ns){

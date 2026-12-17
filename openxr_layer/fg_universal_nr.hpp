@@ -56,7 +56,8 @@ struct UniversalNr12 {
 
     layout::Pair layout_pair;
     bool used_layout{};
-    optical::Session12 flow[2],periphery[2];
+    optical::Session12 flow[2],periphery[2],stereo_flow;
+    bool used_stereo_flow{};
     ComPtr<ID3D12Resource> vectors[2];
     ComPtr<ID3D12Resource> zero_motion,zero_motion_upload;
     bool zero_motion_initialized{};
@@ -85,6 +86,7 @@ struct UniversalNr12 {
         average.add(left+right);measured_ms=float(average.mean());measured_at=GetTickCount64();
     }
     UniversalNr12(){flow[0].label=L"NR left flow input list";flow[1].label=L"NR right flow input list";
+        stereo_flow.label=L"NR stereo flow input list";
         periphery[0].label=L"NR-shared left periphery flow input list";periphery[1].label=L"NR-shared right periphery flow input list";}
     UniversalNr12(const UniversalNr12&)=delete;UniversalNr12& operator=(const UniversalNr12&)=delete;
     ~UniversalNr12(){wait();if(event)CloseHandle(event);}
@@ -93,7 +95,10 @@ struct UniversalNr12 {
         const auto runtime=GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll");
         const auto get=runtime?reinterpret_cast<CheekyNrGetUniversalOptionsV1Fn>(GetProcAddress(runtime,"CheekyNR_GetUniversalOptionsV1")):nullptr;
         if(!get)return false;
-        if(!get(&out)){
+        out = {};
+        if (!get(&out)) {
+            out={};out.abi=3;out.size=CHEEKY_NR_UNIVERSAL_OPTIONS_V3_SIZE;
+            if (get(&out)) return out.enabled != 0;
             out={};out.abi=2;out.size=CHEEKY_NR_UNIVERSAL_OPTIONS_V2_SIZE;
             if(!get(&out)){
                 out={};out.abi=1;out.size=CHEEKY_NR_UNIVERSAL_OPTIONS_V1_SIZE;
@@ -138,6 +143,7 @@ struct UniversalNr12 {
         if(device.Get()!=dev||queue.Get()!=q){
             wait();for(auto& a:allocators)a.Reset();for(auto& l:lists)l.Reset();list=nullptr;fence.Reset();serial=0;device=dev;queue=q;
             layout_pair = {};
+            used_stereo_flow = false;
             for(auto& v:vectors)v.Reset();
             zero_motion.Reset();zero_motion_upload.Reset();zero_motion_initialized=false;last_motion_mode=~0u;retained_raw={};
             spans[0]={};spans[1]={};spans_used=false;average={};frequency=0;q->GetTimestampFrequency(&frequency);
@@ -245,16 +251,28 @@ struct UniversalNr12 {
         if(!commands(in.device,in.queue)){out.reason="Universal DLSS 5 command allocation failed";return false;}
         retained_raw={in.previous_raw[0],in.previous_raw[1],in.current_raw[0],in.current_raw[1]};
         NrLayoutOptions layout_options;
-        const auto query = reinterpret_cast<NrLayoutQuery>(GetProcAddress(runtime,"CheekyNR_LayoutV1"));
+        auto query = reinterpret_cast<NrLayoutQuery>(GetProcAddress(runtime,"CheekyNR_LayoutV5"));
+        if (!query) query = reinterpret_cast<NrLayoutQuery>(GetProcAddress(runtime,"CheekyNR_LayoutV4"));
+        if (!query) query = reinterpret_cast<NrLayoutQuery>(GetProcAddress(runtime,"CheekyNR_LayoutV3"));
+        if (!query) query = reinterpret_cast<NrLayoutQuery>(GetProcAddress(runtime,"CheekyNR_LayoutV2"));
+        if (!query) query = reinterpret_cast<NrLayoutQuery>(GetProcAddress(runtime,"CheekyNR_LayoutV1"));
         const auto atlas = reinterpret_cast<CheekyNrEvaluateUniversalV1Fn>(GetProcAddress(runtime,"CheekyNR_AtlasV1"));
         const bool custom = query && atlas && query(&layout_options);
-        const bool full_flow = custom && (layout_options.warp || layout_options.packing == 2);
+        if (custom && (layout_options.spatial & NrWarp) &&
+            layout_options.core == 0 && layout_options.warp_distance == 0) {
+            layout_pair.valid = false;
+            out.reason = "DLSS 5 warp has no coverage";
+            close_all();
+            return false;
+        }
+        const bool full_flow = custom && ((layout_options.spatial & NrWarp) || layout_options.packing == 2);
         CheekyNrUniversalEyeV1 pair[2]{};
         if (!custom) layout_pair = {};
-        const bool reset=in.reset||last_motion_mode!=opts.motion||custom!=used_layout;
+        bool reset=in.reset||last_motion_mode!=opts.motion||custom!=used_layout;
+        const bool pack_flow = opts.motion == 0 && opts.packed_optical;
         used_layout=custom;
         if(opts.motion==2&&!prepare_zero_motion()){out.reason="Universal DLSS 5 zero-vector allocation failed";close_all();return false;}
-        struct EyeWork {unsigned w{},h{};OpticalConstants c{};bool flow{};ID3D12Resource* motion{};ID3D12Resource* depth{};
+        struct EyeWork {unsigned w{},h{},flow_preset{};OpticalConstants c{};bool flow{},needs_flow{},share{};ID3D12Resource* motion{};ID3D12Resource* depth{};
             unsigned motion_rect[4]{},depth_rect[4]{};float motion_scale[2]{1,1};bool game_motion{},game_depth{},depth_inverted{};
             float motion_cover[4]{0,0,1,1},depth_cover[4]{0,0,1,1}; // Eye UV the motion/depth rects cover.
             bool has_center{};float center[2]{.5f,.5f};};
@@ -298,8 +316,12 @@ struct UniversalNr12 {
             if(e.game_motion)continue;
             // Flow window: the NR region (with the usual halo), widened to FG's
             // center when FG shares this flow.
-            const bool share=opts.share_optical&&cheeky_fg_optical(g.center_method);
+            const bool share=!pack_flow&&opts.share_optical&&cheeky_fg_optical(g.center_method);
             auto rect=opts.foveated&&!full_flow?centered(opts.width,opts.height,e.center[0],e.center[1]):std::array<float,4>{0,0,1,1};
+            if (custom && (layout_options.spatial & NrWarp) && layout_options.warp_distance >= 0) {
+                const float coverage = nr_warp_coverage(layout_options.core, layout_options.warp_distance);
+                rect = centered(coverage, coverage, e.center[0], e.center[1]);
+            }
             auto flow_eye=g;flow_eye.width=e.w;flow_eye.height=e.h;
             if(share)rect=bounds(rect,fg_center(g,e.w,e.h));
             else{flow_eye.optical.center_preset=opts.optical_preset;flow_eye.optical.center_percent=opts.optical_percent;flow_eye.optical.center_grid=opts.optical_grid;}
@@ -310,16 +332,42 @@ struct UniversalNr12 {
             if(in.cameras[eye].valid)optical::pose_mapping(e.c,in.cameras[eye].previous_pose,in.cameras[eye].previous_fov,
                 in.cameras[eye].pose,in.cameras[eye].view_fov,.5f);
             const auto old_format=in.previous_raw[eye]->texture->GetDesc().Format,now_format=raw->texture->GetDesc().Format;
-            // Submits its input preparation and the flow. The queue waits for it
-            // only right before this eye's vectors, so both eyes' flows run
-            // back-to-back on the optical flow engine.
-            if(!flow[eye].prepare(in.device,in.queue,in.previous_raw[eye]->texture.Get(),raw->texture.Get(),
-                share?g.optical.center_preset:opts.optical_preset,e.c,reset||g.reset!=0,D3D12_RESOURCE_STATE_GENERIC_READ,old_format,now_format,true)){
-                out.reason="Universal DLSS 5 optical flow failed";continue;
+            e.needs_flow = true;
+            e.share = share;
+            e.flow_preset = share ? g.optical.center_preset : opts.optical_preset;
+            e.motion_rect[2]=unsigned(vd.Width);e.motion_rect[3]=vd.Height;
+        }
+        const bool reset_flow = reset || in.guides->eyes[0].reset || in.guides->eyes[1].reset;
+        bool packed_flow = false;
+        if (pack_flow && work[0].needs_flow && work[1].needs_flow) {
+            std::array<optical::Session12::StereoEye,2> eyes;
+            for (unsigned eye = 0; eye < eyes.size(); ++eye)
+                eyes[eye] = {in.previous_raw[eye]->texture.Get(), in.current_raw[eye]->texture.Get(), work[eye].c};
+            packed_flow = stereo_flow.prepare_stereo(in.device, in.queue, eyes, opts.optical_preset,
+                reset_flow || !used_stereo_flow);
+        }
+        reset |= packed_flow != used_stereo_flow;
+        used_stereo_flow = packed_flow;
+        for (unsigned eye = 0; eye < 2; ++eye) {
+            auto& e = work[eye];
+            if (!e.needs_flow) continue;
+            if (!packed_flow) {
+                auto* old = in.previous_raw[eye]->texture.Get();
+                auto* now = in.current_raw[eye]->texture.Get();
+                // Enqueue both estimates before waiting for either result.
+                if (!flow[eye].prepare(in.device, in.queue, old, now, e.flow_preset, e.c,
+                        reset || in.guides->eyes[eye].reset != 0, D3D12_RESOURCE_STATE_GENERIC_READ,
+                        old->GetDesc().Format, now->GetDesc().Format, true)) {
+                    out.reason = "Universal DLSS 5 optical flow failed";
+                    continue;
+                }
+                out.shared[eye] = e.share;
+                out.flow_constants[eye] = e.c;
+                out.flow_constants[eye].sizes[0] = float(flow[eye].width);
+                out.flow_constants[eye].sizes[1] = float(flow[eye].height);
             }
-            e.flow=true;out.shared[eye]=share;out.flow_constants[eye]=e.c;
-            out.flow_constants[eye].sizes[0]=float(flow[eye].width);out.flow_constants[eye].sizes[1]=float(flow[eye].height);
-            e.motion=vectors[eye].Get();e.motion_rect[2]=unsigned(vd.Width);e.motion_rect[3]=vd.Height;
+            e.flow = true;
+            e.motion = vectors[eye].Get();
         }
         // FG's periphery flows queue behind both NR flows on the flow engine
         // and finish while DLSS-NR runs. FG consumes them before its reader.
@@ -346,7 +394,7 @@ struct UniversalNr12 {
         for(unsigned eye=0;eye<2;++eye){
             out.color[eye]=copy_image(*in.pool,in.current_raw[eye],format,work[eye].w,work[eye].h);
             if(!out.color[eye]){out.reason="Universal DLSS 5 image allocation failed";break;}
-            if(opts.foveated)center_border(out.color[eye]->alignment_borders[1],work[eye].center[0],work[eye].center[1]);
+            if(opts.foveated || full_flow)center_border(out.color[eye]->alignment_borders[1],work[eye].center[0],work[eye].center[1]);
         }
         bool good=out.color[0]&&out.color[1]&&(!in.convert_previous||(out.previous_copy[0]&&out.previous_copy[1]));
         bool submitted=true;
@@ -360,12 +408,13 @@ struct UniversalNr12 {
         // Lists 1 and 2: each eye after only its own flow.
         const bool timed=measure.load(std::memory_order_relaxed)&&frequency;
         if(!timed)average={};
-        measured_foveated=opts.foveated!=0;
+        measured_foveated=custom ? layout_options.packing == 2 || (!full_flow && opts.foveated) : opts.foveated != 0;
         for(unsigned eye=0;eye<2;++eye){
             auto& e=work[eye];list=lists[1+eye].Get();
-            if(e.flow&&!flow[eye].consume()){e.flow=false;e.motion=nullptr;out.shared[eye]=false;out.reason="Universal DLSS 5 optical flow wait failed";}
+            auto& session = packed_flow ? stereo_flow : flow[eye];
+            if(e.flow&&!session.consume()){e.flow=false;e.motion=nullptr;out.shared[eye]=false;out.reason="Universal DLSS 5 optical flow wait failed";}
             const bool stamped=timed&&spans[eye].begin(in.device,list);
-            if(e.flow&&!flow[eye].nr_vectors(list,vectors[eye].Get(),e.c,false)){
+            if(e.flow&&!session.nr_vectors(list,vectors[eye].Get(),e.c,false,packed_flow ? int(eye) : -1)){
                 e.flow=false;e.motion=nullptr;out.shared[eye]=false;out.reason="Universal DLSS 5 vector conversion failed";}
             if(e.flow)transition(list,vectors[eye].Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             if(good&&e.motion){
@@ -387,7 +436,21 @@ struct UniversalNr12 {
                         try {
                             const bool success = layout_pair.record({in.device,list},pair,layout_options,opts,atlas);
                             out.evaluated.fill(success);
-                            if (success) out.game_depth = work[0].game_depth || work[1].game_depth;
+                            if (success) {
+                                out.game_depth = work[0].game_depth || work[1].game_depth;
+                                for (unsigned j=0;j<2;++j) {
+                                    auto& border = out.color[j]->alignment_borders[1];
+                                    if (!border.visible) continue;
+                                    const auto& c = layout_pair.history[j];
+                                    if (layout_options.spatial & NrWarp) {
+                                        border = {c.cx.start/c.full.width, c.cy.start/c.full.height,
+                                            (c.cx.end-c.cx.start)/c.full.width, (c.cy.end-c.cy.start)/c.full.height, true};
+                                    } else {
+                                        border = {c.crop[0]/c.full.width, c.crop[1]/c.full.height,
+                                            c.extent[0]/c.full.width, c.extent[1]/c.full.height, true};
+                                    }
+                                }
+                            }
                             else out.reason = "DLSS 5 layout rejected the stereo pair";
                         } catch (...) {
                             layout_pair.valid = false;
