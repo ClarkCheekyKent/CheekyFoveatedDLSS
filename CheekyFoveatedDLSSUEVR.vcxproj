@@ -41,7 +41,7 @@
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
-    <TargetName>CheekyFoveatedDLSS</TargetName>
+    <TargetName>CheekyUEVRBridge</TargetName>
     <TargetExt>.dll</TargetExt>
     <OutDir>$(MSBuildThisFileDirectory)bin\$(Configuration)\</OutDir>
     <IntDir>$(MSBuildThisFileDirectory)build\msbuild\CheekyFoveatedDLSSUEVR\$(Configuration)\</IntDir>

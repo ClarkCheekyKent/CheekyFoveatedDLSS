@@ -201,7 +201,7 @@ void App::set_value(const char* key, double value) {
 }
 void App::send(const std::string& command, const std::string& payload) { app.last_edit = app.worker->command(app.selected, command, payload); app.redraw(); }
 void toggle_game(const Game& game) {
-    if (!(game.uevr.empty() ? set_opted_in(game.executable, !game.enabled) : set_uevr_enabled(game.uevr, !game.enabled))) { fail("Could not change this game"); return; }
+    if (!set_opted_in(game.executable, !game.enabled)) { fail("Could not change this game"); return; }
     for (auto& entry : app.games) if (entry.executable == game.executable) entry.enabled = !game.enabled;
     app.worker->refresh();
     app.redraw();
@@ -263,15 +263,12 @@ void include_game(const std::filesystem::path& chosen) {
     const auto& path = real.empty() ? chosen : real;
     if (!real.empty()) remember_folder(launchers_key, real, chosen);
     const auto name = lower(path.filename().wstring());
-    // Cheeky's UEVR plugin is already on for it.
-    if (const auto folder = uevr_folder(name); !opted_in(name) && uevr_enabled(folder) && !uevr_runtime_directory(folder).empty()) remember_uevr(name, folder);
-    const auto profile = uevr_profile(name);
-    if (!(profile.empty() ? set_opted_in(name, true) : set_uevr_enabled(profile, true))) { fail("Could not add this program"); return; }
+    if (!set_opted_in(name, true)) { fail("Could not add this program"); return; }
     set_removed(name, false);
     remember_path(path);
     const auto listed = std::find_if(app.games.begin(), app.games.end(), [&](const Game& game) { return game.executable == name; });
-    if (listed == app.games.end()) app.games.push_back({name, display_name(name), true, 0, path, profile});
-    else { listed->enabled = true; listed->path = path; listed->uevr = profile; }
+    if (listed == app.games.end()) app.games.push_back({name, display_name(name), true, 0, path, uevr_profile(name)});
+    else { listed->enabled = true; listed->path = path; }
     select_game(name);
     inspect_games();
     app.worker->refresh();
@@ -507,11 +504,9 @@ float draw_update(float x, float y, float width) {
     const bool skipped = release.version == app.skipped, failed = !app.update_error.empty(), busy = app.update != nullptr;
     if (skipped && app.open_page != Page::diagnostics && !busy) return y;
     const auto name = version_name(release.version), size = megabytes(release.size) + L" MB";
-    const bool uevr = std::any_of(app.games.begin(), app.games.end(), [](const Game& game) { return !game.uevr.empty(); });
     const std::wstring title = busy ? L"Downloading Cheeky " + name : L"Cheeky " + name + L" is available";
     const std::wstring text = busy ? (app.update->done >= release.size ? std::wstring(L"Checking it...") : megabytes(app.update->done) + L" of " + size)
-        : failed ? app.update_error : L"You have " + wide(CHEEKY_VERSION) + L". Cheeky Companion closes for the update and comes back by itself." +
-            (uevr ? L" UEVR games also need the new UEVR package, from the release page." : L"");
+        : failed ? app.update_error : L"You have " + wide(CHEEKY_VERSION) + L". Cheeky Companion closes for the update and comes back by itself.";
     std::vector<Entry> entries;
     if (busy) entries = {{"update-cancel", L"Cancel", false, true, [state = app.update] { state->cancel = true; }}};
     else entries = {{"update", L"Update (" + size + L")", true, true, start_update},
@@ -640,7 +635,7 @@ float draw_hint(const Game& game, float x, float y, float width) {
     if (!live && not_ready(game)) return draw_steamvr(game, x, y, width);
     const bool held = held_off(game);
     const std::wstring text = live ? std::wstring(L"Live. Changes reach the game as you make them.") + (held ? L" The OpenXR layer is off from the next start." : L"")
-        : game.pid ? (app.status.detached ? L"The game is running, but Cheeky is off in UEVR's menu." : L"The game is running, but Cheeky in it is not answering yet.")
+        : game.pid ? (app.status.detached ? L"The game is running, but Cheeky is off in it." : L"The game is running, but Cheeky in it is not answering yet.")
         : starting(game.executable) ? (uevr ? L"Starting the game. Inject UEVR once it runs, and this page connects by itself." : L"Starting the game. This can take a minute.")
         : held && app.windows_layer == LayerState::missing ? L"Cheeky's OpenXR layer is not installed. Run CheekyOpenXRSetup.exe again."
         : held ? L"The OpenXR layer is off, so Cheeky does not start in any OpenXR game. Turn it on at the bottom left."
@@ -681,7 +676,7 @@ float draw_game(const Game& game, float x, float y, float width) {
     }
     const auto& title = longest > room || canvas.measure_height(game.name, t::hero, room) > 100 ? t::hero_small : t::hero;
     const float name_h = canvas.measure_height(game.name, title, room), hero = 118 + name_h;
-    const std::wstring help = app.status.detached ? L"Running now, but off in UEVR's menu." : game.pid ? (game.enabled ? L"Running now with Cheeky." : L"Running now. Cheeky stays off from the next start.")
+    const std::wstring help = app.status.detached ? L"Running now, but Cheeky is off." : game.pid ? (game.enabled ? L"Running now with Cheeky." : L"Running now. Cheeky stays off from the next start.")
         : game.enabled && held_off(game) ? L"On, but the OpenXR layer is off." : game.enabled ? (game.uevr.empty() ? L"Cheeky starts with this game." : L"Cheeky starts when you inject UEVR.") : L"Turn on to use Cheeky in this game.";
     const auto& own = app.files[frame_gen_file];
     const auto& wanted = nvidia_files[frame_gen_file];
@@ -807,11 +802,6 @@ void repair(const Problem& problem, Fix fix) {
     case Fix::layer_on: set_layer(true); return;
     case Fix::layer_off: set_layer(false); return;
     case Fix::download_nr: app.go(Page::dlss5); start_download(dlss5_file); return;
-    case Fix::use_uevr:
-        remember_uevr(game->executable, problem.files.front());
-        if (!set_opted_in(game->executable, false)) fail("Could not change this game");
-        app.worker->refresh();
-        break;
     case Fix::clean_up: {
         if (is_running(*game)) { MessageBoxW(app.window, L"Close the game first.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
         const auto files = problem.files; // The page can change while the question is open.
@@ -863,7 +853,6 @@ float draw_problems(float x, float y, float width) {
             case Fix::turn_on: case Fix::layer_on: return L"Turn on";
             case Fix::layer_off: return L"Turn off in Windows";
             case Fix::clean_up: return L"Clean up...";
-            case Fix::use_uevr: return L"Let UEVR do it";
             case Fix::download_nr: return L"Download";
             case Fix::opencomposite: return app.composing ? L"Installing..." : L"Install OpenComposite";
             case Fix::update_opencomposite: return L"Update";
@@ -954,7 +943,7 @@ float draw_welcome(float x, float y, float width) {
     if (card.w >= 660) app.canvas.logo({card.right() - 226, y + 25, 200, 200});
     app.canvas.text(L"Add your first game", t::hero, {x + 30, y + 30, card.w - 60, 40}, t::text);
     app.canvas.text(L"Choose an OpenXR game's program file. Cheeky then starts with that game, with no files in its folder. "
-        L"Do not add a game that already uses Cheeky's dxgi.dll, the ReShade add-on or the UEVR plugin.",
+        L"Do not add a game that already uses Cheeky's dxgi.dll or the ReShade add-on.",
         t::body, {x + 30, y + 80, std::min(card.w - 60, 400.F), 100}, t::text, Align::leading, true);
     app.badge_finish(card);
     app.button("first", {x + 30, y + 190, 150, t::control_height + 4}, L"Add a game...", true, add_game, true);

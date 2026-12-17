@@ -13,7 +13,7 @@ struct Game {
     bool enabled{};
     DWORD pid{}; // 0: not running with Cheeky.
     std::filesystem::path path; // Empty when never seen.
-    std::filesystem::path uevr; // UEVR's folder for it, when UEVR starts Cheeky there.
+    std::filesystem::path uevr; // UEVR's folder for it, when it is played with UEVR.
 };
 
 inline std::wstring version_text(const std::filesystem::path& file, const wchar_t* field) {
@@ -132,7 +132,7 @@ inline std::wstring display_name(const std::wstring& executable) {
             }
     return readable_name((path.empty() ? std::filesystem::path(executable) : path).stem().wstring());
 }
-// Those UEVR last started Cheeky in.
+// Those UEVR was last used with.
 inline std::vector<std::wstring> uevr_games() {
     std::vector<std::wstring> games;
     Key key;
@@ -146,20 +146,9 @@ inline std::vector<std::wstring> uevr_games() {
         if (const std::wstring game(name.data(), length); valid_executable_name(game) && !uevr_profile(game).empty()) games.push_back(game);
     }
 }
-// Taken off the list by the user. Their settings stay.
-inline constexpr wchar_t removed_key[] = L"Software\\CheekyFoveatedDLSS\\Companion\\Removed";
-inline bool is_removed(const std::wstring& executable) {
-    return RegGetValueW(HKEY_CURRENT_USER, removed_key, lower(executable).c_str(), RRF_RT_REG_DWORD, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
-}
-inline void set_removed(const std::wstring& executable, bool removed) {
-    const DWORD value = 1;
-    if (removed) RegSetKeyValueW(HKEY_CURRENT_USER, removed_key, lower(executable).c_str(), REG_DWORD, &value, sizeof(value));
-    else RegDeleteKeyValueW(HKEY_CURRENT_USER, removed_key, lower(executable).c_str());
-}
 // Off first, so a game that stays on also stays on the list.
 inline bool remove_game(const std::wstring& executable) {
-    const auto profile = uevr_profile(executable);
-    if (!set_opted_in(executable, false) || (uevr_enabled(profile) && !set_uevr_enabled(profile, false))) return false;
+    if (!set_opted_in(executable, false)) return false;
     set_removed(executable, true);
     return is_removed(executable);
 }
@@ -170,8 +159,7 @@ inline std::vector<Game> list_games(const std::vector<std::wstring>& kept) {
     const auto add = [&](const std::wstring& executable) -> Game& {
         const auto name = lower(executable);
         for (auto& game : games) if (game.executable == name) return game;
-        const auto profile = uevr_profile(name);
-        return games.emplace_back(Game{name, display_name(executable), profile.empty() ? opted_in(name) : uevr_enabled(profile), 0, known_path(name), profile});
+        return games.emplace_back(Game{name, display_name(executable), opted_in(name), 0, known_path(name), uevr_profile(name)});
     };
     for (const auto& running : running_games()) {
         remember_path(running.executable);
@@ -200,25 +188,13 @@ inline std::vector<Game> list_games(const std::vector<std::wstring>& kept) {
 // ---- NVIDIA's files ----
 // For DLSS 5 and for frame generation.
 inline constexpr wchar_t nr_file[] = L"nvngx_dlssnr.dll", fg_file[] = L"nvngx_dlssg.dll";
-// The folder of the layer that games load, which is where its host looks. Also
-// while it is turned off, unless another copy is on.
-inline std::filesystem::path layer_directory() {
-    std::filesystem::path found;
-    for (const auto& layer : listed_layers()) {
-        if (!is_cheeky_layer(layer.manifest)) continue;
-        if (layer.enabled) return layer.manifest.parent_path();
-        if (found.empty()) found = layer.manifest.parent_path();
-    }
-    return found;
-}
 // One copy of each for all games, which the app downloads.
 inline std::filesystem::path shared_directory() { return foveated_dlss::shared_runtime_directory().data(); }
-// The DLSS 5 file a game loads, in the order load_nr_runtime_module searches. Beside
-// Cheeky is the host's folder, or the UEVR plugin's. Any may be empty.
-inline std::filesystem::path find_nr(const std::filesystem::path& shared, const std::filesystem::path& layer, const std::filesystem::path& program, const std::filesystem::path& plugin = {}) {
+// The DLSS 5 file a game loads, in the order load_nr_runtime_module searches. Any may be empty.
+inline std::filesystem::path find_nr(const std::filesystem::path& shared, const std::filesystem::path& layer, const std::filesystem::path& program) {
     std::error_code error;
     const auto host = layer.empty() ? layer : layer / L"Host";
-    for (const auto& directory : {shared, plugin.empty() ? host : plugin, layer, host, program.parent_path()})
+    for (const auto& directory : {shared, host, layer, program.parent_path()})
         if (!directory.empty() && std::filesystem::is_regular_file(directory / nr_file, error)) return directory / nr_file;
     return {};
 }

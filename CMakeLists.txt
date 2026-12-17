@@ -362,7 +362,7 @@ if(CHEEKY_BUILD_UEVR)
     set_target_properties(CheekyFoveatedDLSSRuntime PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>/CheekyFoveatedDLSS"
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>/CheekyFoveatedDLSS")
-    set_target_properties(CheekyFoveatedDLSSUEVR PROPERTIES OUTPUT_NAME "CheekyFoveatedDLSS"
+    set_target_properties(CheekyFoveatedDLSSUEVR PROPERTIES OUTPUT_NAME "CheekyUEVRBridge"
         ARCHIVE_OUTPUT_NAME "CheekyFoveatedDLSSUEVR" PDB_NAME "CheekyFoveatedDLSSUEVR")
     add_dependencies(CheekyFoveatedDLSSUEVR CheekyFoveatedDLSSRuntime)
     add_dependencies(CheekyUEVRTests CheekyFoveatedDLSSUEVR CheekyFakeNGX CheekyFakeStreamline CheekyFakeOpenVR CheekyFakeRealVR)

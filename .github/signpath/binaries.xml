@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
   <zip-file>
-    <pe-file path="CheekyFoveatedDLSS.dll"><authenticode-sign /></pe-file>
+    <pe-file path="CheekyUEVRBridge.dll"><authenticode-sign /></pe-file>
     <pe-file path="CheekyOpenXRLayer.dll"><authenticode-sign /></pe-file>
     <pe-file path="CheekyVulkanLayer.dll"><authenticode-sign /></pe-file>
     <pe-file path="CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll"><authenticode-sign /></pe-file>

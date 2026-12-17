@@ -844,8 +844,8 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeSta
             s.directory = input->config_directory;
             std::filesystem::create_directories(s.directory);
             s.config = s.directory / L"CheekyFoveatedDLSS.ini";
-            // This host's DLL folder is shared and read-only; NGX writes to its data folder.
-            if (s.host == CheekyRuntimeHost::openxr_layer) set_nr_data_directory(s.directory.c_str());
+            // These hosts use the DLL in the shared, read-only install folder; NGX writes to its data folder.
+            if (s.host == CheekyRuntimeHost::openxr_layer || s.host == CheekyRuntimeHost::uevr) set_nr_data_directory(s.directory.c_str());
             { std::lock_guard log_lock(s.log_mutex);
               s.log = CreateFileW((s.directory / runtime_log_filename(s.host)).c_str(), FILE_APPEND_DATA,
                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr); }

@@ -555,44 +555,106 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
             contents("windows-events.txt").find("Graphics driver messages") != std::string::npos, "What the companion knows, and Windows' crash reports");
         for (const auto& file : files) if (file.name != "companion.txt") require(file.contents.find(narrow(profile) + "\\") == std::string::npos, "No user folder in " + file.name);
     }
-    { // A game that UEVR starts Cheeky in: UEVR's folder has its settings and its switch.
+    { // A game that UEVR starts Cheeky in has its switch and settings in the same places as any other.
         const std::wstring name = L"cheeky-uevr-test.exe";
-        const struct Forget { const std::wstring& name; ~Forget() { RegDeleteKeyValueW(HKEY_CURRENT_USER, uevr_key, name.c_str()); RegDeleteKeyValueW(HKEY_CURRENT_USER, paths_key, name.c_str()); } } forget{name};
+        const struct Forget {
+            const std::wstring& name;
+            ~Forget() { RegDeleteKeyValueW(HKEY_CURRENT_USER, uevr_key, name.c_str()); RegDeleteKeyValueW(HKEY_CURRENT_USER, paths_key, name.c_str()); set_opted_in(name, false); set_removed(name, false); }
+        } forget{name};
+        const auto before = environment(L"LOCALAPPDATA");
+        SetEnvironmentVariableW(L"LOCALAPPDATA", (root / "uevr-data").c_str());
         const auto vr = root / "UnrealVRMod", game_profile = vr / "cheeky-uevr-test";
         fs::create_directories(game_profile);
-        require(uevr_profile(name).empty() && settings_directory(name) == config_directory(name) && !uevr_enabled({}) && uevr_runtime_directory({}).empty(), "Other games keep their own folder");
+        write(game_profile / "CheekyFoveatedDLSS.ini", "[CheekyFoveatedDLSS]\r\nWidth=0.4\r\n");
+        require(uevr_profile(name).empty(), "Other games have no UEVR folder");
         remember_uevr(root / name, game_profile);
-        require(uevr_profile(name) == game_profile && settings_file(name) == game_profile / "CheekyFoveatedDLSS.ini", "Settings are read from UEVR's folder");
+        require(uevr_profile(name) == game_profile && settings_file(name) == config_directory(name) / "CheekyFoveatedDLSS.ini", "Settings are where every game has them");
         const auto listed = [&] {
             for (const auto& entry : list_games({})) if (entry.executable == name) return entry;
             return Game{};
         };
         require(listed().uevr == game_profile && !listed().enabled, "The game is listed, and off until it is turned on");
-        require(set_uevr_enabled(game_profile, true) && read(game_profile / "data" / "cheeky.txt") == "disableMod=0\n" && uevr_enabled(game_profile) && listed().enabled, "The switch is the one in UEVR's menu");
-        write(game_profile / "data" / "cheeky.txt", " disableMod = 0 \r\n"); require(uevr_enabled(game_profile), "As the script reads it");
-        write(game_profile / "data" / "cheeky.txt", "disableMod=2"); require(!uevr_enabled(game_profile), "A damaged file is off");
+        require(set_opted_in(name, true) && listed().enabled, "With the switch of every game");
         std::string message;
         Settings settings;
+        require(load_settings(name, settings, message) && settings.width == .4F && fs::exists(settings_file(name)), "Settings from UEVR's folder are carried over");
         require(change_settings(name, "Width=0.3\nFgReleasePoint=5\n", message) && load_settings(name, settings, message) && settings.width == .3F && settings.fg.release_point == 5,
-            "Edits reach that file, and what only UEVR's menu shows is kept");
-        const auto problem = [&](const wchar_t* title, bool harmless) {
-            const auto problems = find_problems({name, {}, {}, true, false, false, game_profile}, {});
+            "Once only, and settings without a control are kept");
+        require(read(game_profile / "CheekyFoveatedDLSS.ini").find("Width=0.4") != std::string::npos, "The old file stays as it was");
+        const auto problem = [&](const wchar_t* title, bool harmless, UevrState state) {
+            SetupCheck setup{name, {}, {}, true, false, false, game_profile};
+            setup.in_uevr = state;
+            const auto problems = find_problems(setup, {});
             return std::any_of(problems.begin(), problems.end(), [&](const Problem& found) { return found.title == title && found.harmless == harmless; });
         };
-        require(problem(L"Cheeky's UEVR plugin is missing", false) && problem(L"Cheeky's OpenXR layer is not installed", true), "UEVR needs the plugin, not the layer");
-        require(set_uevr_enabled(game_profile, true) && remove_game(name) && !uevr_enabled(game_profile) && listed().executable.empty(), "A UEVR game is removed the same way");
-        require(set_uevr_enabled(game_profile, true) && listed().enabled && set_uevr_enabled(game_profile, false), "And comes back when UEVR's menu turns it on");
-        const auto plugin = vr / "UEVR" / "plugins" / "CheekyFoveatedDLSS";
-        fs::create_directories(plugin); write(plugin / "CheekyFoveatedDLSSRuntime.dll", "");
-        require(uevr_runtime_directory(game_profile) == plugin && !problem(L"Cheeky's UEVR plugin is missing", false), "The plugin can be installed for every game");
-        write(plugin / nr_file, "");
-        require(find_nr({}, layer, nr_game / "a.exe", plugin) == plugin / nr_file && find_nr(nr_shared, layer, nr_game / "a.exe", plugin) == nr_shared / nr_file, "The plugin looks beside itself after the shared folder");
+        constexpr auto no_bridge = L"Cheeky is not in UEVR yet", old_bridge = L"Cheeky in UEVR is another version";
+        require(problem(no_bridge, false, UevrState::missing) && problem(L"Cheeky's OpenXR layer is not installed", true, UevrState::missing), "UEVR needs the bridge, not the layer");
+        require(problem(old_bridge, false, UevrState::outdated) && !problem(old_bridge, false, UevrState::current) && !problem(no_bridge, false, UevrState::current), "And the one of this version");
+        require(remove_game(name) && !opted_in(name) && listed().executable.empty(), "A UEVR game is removed the same way");
+        require(set_opted_in(name, true) && listed().enabled && set_opted_in(name, false), "And comes back when UEVR's menu turns it on");
+        write(game_profile / "log.txt", "UEVR's own log");
         const auto zip = create_support_zip({name, {}, {}, true, false, false, game_profile}, {}, root / "temp");
-        require(zip.file.parent_path() == game_profile / "support" && zip.file.filename().wstring().starts_with(L"Cheeky-UEVR-") && zip.summary.find("(UEVR)") != std::string::npos, "Its support ZIP names UEVR");
+        const auto files = read_support_zip(zip.file);
+        require(zip.file.parent_path() == config_directory(name) / "support" && zip.file.filename().wstring().starts_with(L"Cheeky-UEVR-") && zip.summary.find("(UEVR)") != std::string::npos, "Its support ZIP names UEVR");
+        require(std::any_of(files.begin(), files.end(), [](const SupportFile& file) { return file.name == "log.txt" && file.contents == "UEVR's own log"; }), "And has UEVR's log");
         require(read_status(R"({"protocol":1,"attached":false})").detached && !read_status(R"({"protocol":1,"attached":false})").reachable && read_status(R"({"protocol":1,"attached":true})").reachable,
-            "Turned off in UEVR's menu");
+            "Turned off while the game runs");
         remember_uevr(root / name, {});
-        require(uevr_profile(name).empty() && listed().executable.empty(), "Started another way, it is an ordinary game again");
+        require(uevr_profile(name).empty(), "Started another way, it is an ordinary game again");
+        SetEnvironmentVariableW(L"LOCALAPPDATA", before.c_str());
+    }
+    { // Set up for UEVR.
+        constexpr FILEOP_FLAGS quiet = FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+        const auto vr = root / "SetUp" / "UnrealVRMod", package = root / "SetUp" / "app", programs = root / "SetUp" / "games";
+        require(uevr_state(package, vr) == UevrState::none && scan_uevr(vr).empty() && old_uevr_plugins(vr).empty(), "Without UEVR there is nothing to set up");
+        const auto game = [&](const std::wstring& folder, const std::wstring& program, const char* menu = nullptr) {
+            const auto path = programs / program;
+            fs::create_directories(path.parent_path()); write(path, "");
+            fs::create_directories(vr / folder / "data");
+            const auto name = path.u8string();
+            write(vr / folder / "log.txt", "[2026-01-01] [UnrealVR] [info] Start\r\n[2026-01-01] [UnrealVR] [info] [PluginLoader] Module path " + std::string(name.begin(), name.end()) + "\r\nmore\r\n");
+            if (menu) write(vr / folder / "data" / "cheeky.txt", menu);
+            fs::create_directories(vr / folder / "plugins" / "CheekyFoveatedDLSS"); fs::create_directories(vr / folder / "scripts");
+            write(vr / folder / "plugins" / "CheekyFoveatedDLSS.dll", "old"); write(vr / folder / "scripts" / "cheeky_foveated_dlss.lua", "old"); write(vr / folder / "scripts" / "mine.lua", "");
+            return path;
+        };
+        const auto first = game(L"cheeky-scan-one", L"One\\Binaries\\Win64\\Cheeky-Scan-One.exe", "disableMod=0\n"), second = game(L"cheeky-scan-tw\u00f6", L"Two\\Binaries\\Win64\\cheeky-scan-tw\u00f6.exe", "disableMod=1\n");
+        game(L"cheeky-scan-one_backup", L"One\\Binaries\\Win64\\Cheeky-Scan-One.exe", "disableMod=0\n");
+        game(L"tool", L"Tool\\tool.exe");
+        fs::remove(game(L"gone", L"Gone\\Binaries\\Win64\\gone.exe"));
+        fs::create_directories(vr / "no-log" / "plugins"); write(vr / "no-log" / "plugins" / "CheekyFoveatedDLSS.dll", "old");
+        const auto found = scan_uevr(vr);
+        require(found == std::vector<UevrGame>{{first, vr / "cheeky-scan-one", true}, {second, vr / L"cheeky-scan-tw\u00f6", false}}, "Only installed Unreal games in their own folder are found");
+
+        require(uevr_state(package, vr) == UevrState::none, "Without the files beside the app nothing is offered");
+        fs::create_directories(package); write(package / "CheekyUEVRBridge.dll", "bridge 1"); write(package / "cheeky_foveated_dlss.lua", "script 1");
+        require(uevr_state(package, vr) == UevrState::missing, "Not set up yet");
+        fs::create_directories(vr / "UEVR" / "plugins" / "CheekyFoveatedDLSS"); fs::create_directories(vr / "UEVR" / "scripts");
+        write(vr / "UEVR" / "plugins" / "CheekyFoveatedDLSS.dll", "old"); write(vr / "UEVR" / "scripts" / "cheeky_foveated_dlss.lua", "old");
+        require(install_uevr(package, vr) == ERROR_SUCCESS && uevr_state(package, vr) == UevrState::current && read(vr / "UEVR" / "scripts" / "cheeky_foveated_dlss.lua") == "script 1", "Both files are in UEVR's folder for all games");
+        write(package / "cheeky_foveated_dlss.lua", "script 2");
+        require(uevr_state(package, vr) == UevrState::outdated, "A newer app has newer files");
+        {
+            write(package / "CheekyUEVRBridge.dll", "bridge 2");
+            const Handle used(CreateFileW((vr / "UEVR" / "plugins" / "CheekyUEVRBridge.dll").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+            require(used && install_uevr(package, vr) != ERROR_SUCCESS && uevr_state(package, vr) == UevrState::outdated && !fs::exists(vr / "UEVR" / "plugins" / "CheekyUEVRBridge.dll.new"), "A file in use is reported, and nothing is left over");
+        }
+        require(install_uevr(package, vr) == ERROR_SUCCESS && uevr_state(package, vr) == UevrState::current, "Updated");
+
+        const auto old = old_uevr_plugins(vr);
+        const auto is_old = [&](const fs::path& file) { return std::find(old.begin(), old.end(), file) != old.end(); };
+        require(is_old(vr / "UEVR" / "plugins" / "CheekyFoveatedDLSS.dll") && is_old(vr / "UEVR" / "plugins" / "CheekyFoveatedDLSS") && !is_old(vr / "UEVR" / "scripts" / "cheeky_foveated_dlss.lua"), "The shared script is the new one");
+        require(is_old(vr / "cheeky-scan-one" / "scripts" / "cheeky_foveated_dlss.lua") && is_old(vr / "cheeky-scan-one" / "plugins" / "CheekyFoveatedDLSS.dll"), "Old ones in a game's folder are found");
+        require(std::none_of(old.begin(), old.end(), [](const fs::path& file) { return file.wstring().find(L"_backup") != std::wstring::npos || file.wstring().find(L"no-log") != std::wstring::npos || file.filename() == "mine.lua"; }), "The user's own copies and scripts are left alone");
+        require(clean_up(old, nullptr, quiet) && old_uevr_plugins(vr).empty() && uevr_state(package, vr) == UevrState::current && fs::exists(vr / "cheeky-scan-one" / "scripts" / "mine.lua") &&
+            fs::exists(vr / "cheeky-scan-one_backup" / "plugins" / "CheekyFoveatedDLSS.dll"), "Clean up takes only those");
+
+        for (const auto& entry : found) add_uevr_game(entry);
+        const auto one = first.filename().wstring(), two = second.filename().wstring();
+        const auto games = list_games({});
+        const auto has = [&](const std::wstring& name, bool enabled) { return std::any_of(games.begin(), games.end(), [&](const Game& entry) { return entry.executable == lower(name) && entry.enabled == enabled && !entry.uevr.empty() && !entry.path.empty(); }); };
+        require(has(one, true) && has(two, false), "Found games are listed, and on only if they were on in UEVR");
+        for (const auto& name : {one, two}) { set_opted_in(name, false); remember_uevr(name, {}); RegDeleteKeyValueW(HKEY_CURRENT_USER, paths_key, lower(name).c_str()); }
     }
     {
         require(parse_version("v0.7.0") == FileVersion{0, 7, 0, 0} && parse_version("0.10.2.1-beta3") == FileVersion{0, 10, 2, 1} && parse_version("v1.2-beta") == FileVersion{1, 2, 0, 0} &&

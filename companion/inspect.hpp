@@ -139,7 +139,7 @@ inline void read_openvr(DlssFiles& found, const std::filesystem::path& executabl
     // without SteamVR: a game that finds no headset there can go on to OpenXR.
     const bool replaced = dlss_flag(name, installed_value) || std::any_of(found.vr.copies.begin(), found.vr.copies.end(), [&](const auto& file) { return std::filesystem::exists(backup_of(file), error); });
     found.vr.works = std::filesystem::is_directory(uevr_folder(name), error) ||
-        openxr_time(name) > steamvr || (!replaced && !steamvr && std::filesystem::exists(settings_directory(lower(name)) / L"CheekyFoveatedDLSS-OpenXR.log", error));
+        openxr_time(name) > steamvr || (!replaced && !steamvr && std::filesystem::exists(config_directory(lower(name)) / L"CheekyFoveatedDLSS-OpenXR.log", error));
 }
 inline DlssFiles game_dlss(const std::filesystem::path& executable, bool again, const std::atomic<bool>& stop) {
     const auto key = dlss_subkey(executable.filename().wstring());

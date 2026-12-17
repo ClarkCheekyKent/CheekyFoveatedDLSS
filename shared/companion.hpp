@@ -1,6 +1,6 @@
 #pragma once
 // What external tools and Cheeky share about games started by the OpenXR
-// layer or by the UEVR plugin: the per-game switch, the settings folder, the
+// layer or by the UEVR bridge: the per-game switch, the settings folder, the
 // list of running games and the local command pipe. Windows and the standard
 // library only.
 #include <Windows.h>
@@ -91,6 +91,17 @@ inline DWORD set_windows_layer(bool on) {
             if (const auto result = RegSetValueExW(key.value, layer.manifest.c_str(), 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value))) return static_cast<DWORD>(result);
     return ERROR_SUCCESS;
 }
+// The folder of the layer that games load, whose Host subfolder has the files
+// that run in them. Also while it is turned off, unless another copy is on.
+inline std::filesystem::path layer_directory() {
+    std::filesystem::path found;
+    for (const auto& layer : listed_layers()) {
+        if (!is_cheeky_layer(layer.manifest)) continue;
+        if (layer.enabled) return layer.manifest.parent_path();
+        if (found.empty()) found = layer.manifest.parent_path();
+    }
+    return found;
+}
 // The same for this user alone, which needs no administrator: the layer then
 // loads but only passes calls on. Read when a game starts OpenXR, so a running
 // game keeps what it started with.
@@ -125,7 +136,7 @@ inline bool opted_in(const std::wstring& executable) {
 inline bool valid_executable_name(const std::wstring& name) {
     return name.size() > 4 && lower(name).ends_with(L".exe") && name.find_first_of(L"\\/:*?\"<>|") == name.npos;
 }
-// Takes effect when the game next starts.
+// The layer reads it when the game starts, the UEVR bridge also while it runs.
 inline bool set_opted_in(const std::wstring& executable, bool enabled) {
     if (!valid_executable_name(executable)) return false;
     const auto name = lower(executable);
@@ -183,10 +194,20 @@ inline bool remember_folder(const wchar_t* key, const std::filesystem::path& exe
 }
 inline std::filesystem::path known_path(const std::wstring& executable) { return registry_text(HKEY_CURRENT_USER, paths_key, lower(executable).c_str()); }
 inline void remember_path(const std::filesystem::path& path) { remember_folder(paths_key, path, path); }
+// Taken off the companion's list by the user. Their settings stay.
+inline constexpr wchar_t removed_key[] = L"Software\\CheekyFoveatedDLSS\\Companion\\Removed";
+inline bool is_removed(const std::wstring& executable) {
+    return RegGetValueW(HKEY_CURRENT_USER, removed_key, lower(executable).c_str(), RRF_RT_REG_DWORD, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
+}
+inline void set_removed(const std::wstring& executable, bool removed) {
+    const DWORD value = 1;
+    if (removed) RegSetKeyValueW(HKEY_CURRENT_USER, removed_key, lower(executable).c_str(), REG_DWORD, &value, sizeof(value));
+    else RegDeleteKeyValueW(HKEY_CURRENT_USER, removed_key, lower(executable).c_str());
+}
 
 // ---- UEVR ----
-// The plugin keeps its settings in UEVR's folder for the game. Empty for a
-// game that last started Cheeky another way, or whose folder is gone.
+// UEVR's folder for a game that UEVR was used with. Empty for a game that last
+// started Cheeky another way, or whose folder is gone.
 inline std::filesystem::path uevr_profile(const std::filesystem::path& executable) {
     std::error_code error;
     std::filesystem::path folder(registry_text(HKEY_CURRENT_USER, uevr_key, lower(executable.filename().wstring()).c_str()));
@@ -196,37 +217,18 @@ inline void remember_uevr(const std::filesystem::path& executable, const std::fi
     if (profile.empty()) RegDeleteKeyValueW(HKEY_CURRENT_USER, uevr_key, lower(executable.filename().wstring()).c_str());
     else remember_folder(uevr_key, executable, profile);
 }
-// "Enable Cheeky for this game" in UEVR's menu, as uevr/scripts/cheeky_foveated_dlss.lua keeps it.
-inline std::filesystem::path uevr_switch_file(const std::filesystem::path& profile) { return profile / L"data" / L"cheeky.txt"; }
-inline bool uevr_enabled(const std::filesystem::path& profile) {
-    if (profile.empty()) return false;
-    std::ifstream file(uevr_switch_file(profile), std::ios::binary);
-    std::string text{std::istreambuf_iterator<char>(file), {}};
-    std::erase_if(text, [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; });
-    return text == "disableMod=0";
-}
-// Takes effect when UEVR next starts with the game.
-inline bool set_uevr_enabled(const std::filesystem::path& profile, bool enabled) {
+// Where Unreal Engine games have their program. UEVR also makes folders for
+// launchers and tools it was once injected into by mistake.
+inline bool is_unreal_game(const std::filesystem::path& executable) { return lower(executable.wstring()).find(L"\\binaries\\win64\\") != std::wstring::npos; }
+// Cheeky once kept a UEVR game's settings in UEVR's folder. They are copied once,
+// never over settings that are already there.
+inline void carry_over_settings(const std::filesystem::path& executable, const std::filesystem::path& profile) {
+    const auto config = config_directory(executable);
     std::error_code error;
-    std::filesystem::create_directories(uevr_switch_file(profile).parent_path(), error);
-    std::ofstream file(uevr_switch_file(profile), std::ios::binary | std::ios::trunc);
-    file << (enabled ? "disableMod=0\n" : "disableMod=1\n");
-    file.close();
-    return !file.fail();
-}
-// The folder of the plugin's runtime: in the game's own UEVR folder, or in
-// the one UEVR uses for every game. Empty when the plugin is in neither.
-inline std::filesystem::path uevr_runtime_directory(const std::filesystem::path& profile) {
-    std::error_code error;
-    if (!profile.empty())
-        for (const auto& folder : {profile, profile.parent_path() / L"UEVR"})
-            if (const auto runtime = folder / L"plugins" / L"CheekyFoveatedDLSS"; std::filesystem::is_regular_file(runtime / L"CheekyFoveatedDLSSRuntime.dll", error)) return runtime;
-    return {};
-}
-// Where the game reads its settings the next time it starts.
-inline std::filesystem::path settings_directory(const std::filesystem::path& executable) {
-    const auto profile = uevr_profile(executable);
-    return profile.empty() ? config_directory(executable) : profile;
+    if (profile.empty() || config.empty() || std::filesystem::exists(config / L"CheekyFoveatedDLSS.ini", error) ||
+        !std::filesystem::is_regular_file(profile / L"CheekyFoveatedDLSS.ini", error)) return;
+    std::filesystem::create_directories(config, error);
+    for (const auto* name : {L"CheekyOverlay.ini", L"CheekyFoveatedDLSS.ini"}) std::filesystem::copy_file(profile / name, config / name, error);
 }
 
 // ---- Running games ----
@@ -245,8 +247,7 @@ inline std::uint64_t creation_time(HANDLE process) noexcept {
     return std::uint64_t{created.dwHighDateTime} << 32 | created.dwLowDateTime;
 }
 inline bool publish_running_game(const std::filesystem::path& executable, const std::filesystem::path& config, bool uevr = false) {
-    remember_uevr(executable, uevr ? config : std::filesystem::path{});
-    if (uevr) remember_path(executable); // The companion may not be open to see it.
+    if (!uevr) remember_uevr(executable, {}); // UEVR's own folder is noted by uevr/plugin.cpp.
     Key parent, running, entry;
     const auto create = [](HKEY root, const wchar_t* name, DWORD options, HKEY* out) {
         return RegCreateKeyExW(root, name, 0, nullptr, options, KEY_READ | KEY_WRITE, nullptr, out, nullptr) == ERROR_SUCCESS;

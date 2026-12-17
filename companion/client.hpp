@@ -13,7 +13,7 @@ inline bool same_game(const std::filesystem::path& a, const std::filesystem::pat
     return lower(a.stem().wstring()) == lower(b.stem().wstring());
 }
 inline std::filesystem::path settings_file(const std::filesystem::path& executable) {
-    const auto directory = settings_directory(executable);
+    const auto directory = config_directory(executable);
     return directory.empty() ? directory : directory / L"CheekyFoveatedDLSS.ini";
 }
 // The same limits the game applies, so a closed game shows what it will use.
@@ -26,11 +26,13 @@ inline Settings within_limits(const Settings& settings) {
 // Defaults when the game has never saved any.
 inline bool load_settings(const std::filesystem::path& executable, Settings& settings, std::string& error) {
     settings = Settings{};
+    const auto uevr = uevr_profile(executable);
+    carry_over_settings(executable, uevr);
     const auto file = settings_file(executable);
     if (file.empty()) { error = "No settings folder"; return false; }
     std::error_code ignored;
     if (std::filesystem::exists(file, ignored) && !foveated_dlss::read_settings_file(file, settings, error)) return false;
-    if (uevr_profile(executable).empty()) foveated_dlss::drop_hidden_settings(settings); // As the game does at launch.
+    if (uevr.empty()) foveated_dlss::drop_hidden_settings(settings); // As the game does at launch.
     settings = within_limits(settings);
     return true;
 }

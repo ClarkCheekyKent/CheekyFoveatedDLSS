@@ -3,6 +3,7 @@
 // setup, and the support ZIP, which also works while the game is closed.
 #include "launch.hpp"
 #include "snapshot.hpp"
+#include "uevr_scan.hpp"
 #include "../shared/version.h"
 #include "../src/support_zip.hpp"
 #include <shellapi.h>
@@ -122,11 +123,11 @@ inline std::vector<Layer> openxr_layers() {
 
 
 // ---- Problems ----
-enum class Fix { none, turn_on, layer_on, layer_off, clean_up, download_nr, use_uevr, opencomposite, update_opencomposite, switch_opencomposite, roll_back };
+enum class Fix { none, turn_on, layer_on, layer_off, clean_up, download_nr, set_up_uevr, opencomposite, update_opencomposite, switch_opencomposite, roll_back };
 struct Problem {
     std::wstring title, text;
     Fix fix{};
-    std::vector<std::filesystem::path> files; // For clean_up and use_uevr.
+    std::vector<std::filesystem::path> files; // For clean_up.
     bool harmless{};                          // Good to know, nothing to repair.
     Fix also{};                               // A second choice.
 };
@@ -138,14 +139,19 @@ struct SetupCheck {
     bool layer_off{};           // By the app's own switch.
     OpenVr vr;
     FileVersion opencomposite{}; // The newest there is, if it was looked up.
+    UevrState in_uevr{UevrState::current}; // Cheeky's part in UEVR.
     bool operator==(const SetupCheck&) const = default;
 };
 inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vector<Layer>& layers) {
     std::vector<Problem> problems;
     std::error_code error;
     const bool uevr = !game.uevr.empty();
-    if (uevr && uevr_runtime_directory(game.uevr).empty())
-        problems.push_back({L"Cheeky's UEVR plugin is missing", L"Neither this game's UEVR folder nor the one for all games has it. Extract the Cheeky package for UEVR into one of them again."});
+    if (uevr && game.in_uevr == UevrState::missing)
+        problems.push_back({L"Cheeky is not in UEVR yet", L"UEVR cannot start Cheeky in this game without it. Set it up once, for all your UEVR games.", Fix::set_up_uevr});
+    else if (uevr && game.in_uevr == UevrState::outdated)
+        problems.push_back({L"Cheeky in UEVR is another version", L"It should be the one that came with this app. Update it, for all your UEVR games.", Fix::set_up_uevr});
+    else if (uevr && game.in_uevr == UevrState::none)
+        problems.push_back({L"Cheeky's files for UEVR are missing", L"They belong beside this app. Run CheekyOpenXRSetup.exe again."});
     const auto cheeky = std::find_if(layers.begin(), layers.end(), [](const Layer& layer) { return layer.cheeky; });
     const auto layer_problems = problems.size();
     if (cheeky == layers.end()) problems.push_back({L"Cheeky's OpenXR layer is not installed", L"No game can load Cheeky without it. Run CheekyOpenXRSetup.exe again."});
@@ -169,9 +175,6 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
     const bool missing = !game.path.empty() && !std::filesystem::is_regular_file(game.path, error);
     if (missing) problems.push_back({L"The game's program is gone", L"It was moved or uninstalled: " + game.path.wstring()});
     if (!game.enabled) problems.push_back({L"Cheeky is off for this game", L"Turn it on, then start the game again.", Fix::turn_on});
-    // Only one can have the game, and the layer is there first.
-    if (const auto profile = uevr ? game.uevr : uevr_folder(game.executable); opted_in(game.executable) && uevr_enabled(profile))
-        problems.push_back({L"Cheeky is on in two ways", L"Both this app and UEVR's menu would start Cheeky in this game, and only one of them can. If you play it with UEVR, let UEVR do it.", Fix::use_uevr, {profile}});
     if (game.vr.needs_opencomposite() && !uevr)
         problems.push_back({game.vr.only_steamvr() ? L"This game uses SteamVR, not OpenXR" : L"This game starts in SteamVR",
             std::wstring(game.vr.only_steamvr() ? L"Cheeky cannot load in it like this." : !game.vr.game ? L"SteamVR has been in it before, and Cheeky cannot load there." : L"It can use OpenXR too, but tries SteamVR first, and Cheeky cannot load there.") + L" OpenComposite makes the game run on OpenXR. The game's own openvr_api.dll stays beside it as openvr_api.dll_bak, so you can roll back.", Fix::opencomposite});
@@ -323,7 +326,7 @@ struct SupportZip {
 // archive, which has its state, logs and pictures of both eyes.
 inline SupportZip create_support_zip(const SetupCheck& game, std::vector<SupportFile> files, const std::filesystem::path& temporary = std::filesystem::temp_directory_path()) {
     constexpr std::size_t most = 19U << 20, log_limit = 2U << 20;
-    const auto settings = settings_directory(game.executable);
+    const auto settings = config_directory(game.executable);
     const bool uevr = !game.uevr.empty();
     if (settings.empty()) throw std::runtime_error("No settings folder");
     const auto has = [&](const std::string& name) { return std::any_of(files.begin(), files.end(), [&](const SupportFile& file) { return file.name == name; }); };
@@ -359,12 +362,15 @@ inline SupportZip create_support_zip(const SetupCheck& game, std::vector<Support
     }
     about += "\r\nNVIDIA files in the game's folder:\r\n" + (game.path.empty() ? std::string("  the game's folder is unknown\r\n") : dlss_versions(game_folder(game.path)));
 
-    if (const auto directory = uevr_runtime_directory(game.uevr); !directory.empty())
-        about += "\r\nCheeky's files in " + narrow(directory.wstring()) + ":\r\n  CheekyFoveatedDLSSRuntime.dll  " + file_date(directory / L"CheekyFoveatedDLSSRuntime.dll") + "\r\n";
+    if (uevr) {
+        about += "\r\nCheeky's files in UEVR:\r\n";
+        for (const auto& file : uevr_files({}, game.uevr.parent_path())) about += "  " + narrow(file.target.wstring()) + "  " + file_date(file.target) + "\r\n";
+        for (const auto& file : old_uevr_plugins(game.uevr.parent_path())) about += "  older: " + narrow(file.wstring()) + "  " + file_date(file) + "\r\n";
+    }
 
     add("windows-events.txt", windows_events(game.executable));
     if (!has("settings.ini")) add("settings.ini", file_tail(settings / L"CheekyFoveatedDLSS.ini", log_limit));
-    if (uevr) for (const auto* name : {"log.txt", "config.txt"}) add(name, file_tail(settings / name, log_limit)); // UEVR's own.
+    if (uevr) for (const auto* name : {"log.txt", "config.txt"}) add(name, file_tail(game.uevr / name, log_limit)); // UEVR's own.
     std::error_code error;
     for (std::filesystem::directory_iterator entry(settings, error), end; !error && entry != end; entry.increment(error))
         if (const auto name = entry->path().filename(); lower(name.extension().wstring()) == L".log" && name.wstring().find_first_of(L"/\\:") == std::wstring::npos)
@@ -426,7 +432,7 @@ inline SupportZip support_zip(const SetupCheck& game) {
             files = read_support_zip(made);
             std::error_code ignored;
             // Everything in it goes into the new one.
-            if (!files.empty() && made.parent_path() == settings_directory(running.executable) / L"support") std::filesystem::remove(made, ignored);
+            if (!files.empty() && made.parent_path() == config_directory(running.executable) / L"support") std::filesystem::remove(made, ignored);
             break;
         }
         break;

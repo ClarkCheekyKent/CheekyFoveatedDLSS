@@ -107,7 +107,7 @@ private:
                 for (const auto& game : next.games) kept.push_back(game.executable);
                 const auto selected = std::find_if(next.games.begin(), next.games.end(), [&](const Game& game) { return game.executable == next.executable; });
                 if (selected != next.games.end()) {
-                    next.files[dlss5_file].path = find_nr(shared_directory(), layer_directory(), selected->path, uevr_runtime_directory(selected->uevr));
+                    next.files[dlss5_file].path = find_nr(shared_directory(), layer_directory(), selected->path);
                     std::error_code missing;
                     if (const auto file = shared_directory() / fg_file; std::filesystem::is_regular_file(file, missing)) next.files[frame_gen_file].path = file;
                     for (auto& file : next.files) if (!file.path.empty()) file.version = file_version(file.path);

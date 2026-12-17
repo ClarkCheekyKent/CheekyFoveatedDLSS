@@ -95,8 +95,7 @@ inline std::string replace_launcher(const std::filesystem::path& launcher, const
         std::filesystem::create_directories(target.parent_path(), error);
         if (!MoveFileExW(source.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) return "Could not move the settings (error " + std::to_string(GetLastError()) + ")";
     }
-    const auto profile = uevr_profile(to);
-    if (opted_in(from) && !(profile.empty() ? set_opted_in(to, true) : set_uevr_enabled(profile, true))) return "Could not turn Cheeky on for this program";
+    if (opted_in(from) && !set_opted_in(to, true)) return "Could not turn Cheeky on for this program";
     remember_path(program);
     remember_folder(launchers_key, program, launcher);
     if (dlss_flag(from, L"ShowAll")) set_dlss_flag(to, L"ShowAll", true);

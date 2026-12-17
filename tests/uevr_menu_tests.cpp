@@ -1,13 +1,15 @@
-// The real UEVR plugin, runtime and F8 menu with a fake UEVR: the connection
+// The real UEVR bridge, runtime and F8 menu with a fake UEVR: the connection
 // to the companion, and the menu drawn on a software-rendered swap chain. The
 // window is on a desktop of its own, so nothing appears on the user's.
 #include "../companion/client.hpp"
+#include "registry_scratch.hpp"
 #include <uevr/API.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <MinHook.h>
 #include <wrl/client.h>
 #include <cstdio>
+#include <optional>
 #include <stdexcept>
 
 namespace {
@@ -30,7 +32,7 @@ unsigned int persistent_dir(wchar_t* text, unsigned int size) {
 void to_lua(const char* event, const char* data) { if (!strcmp(event, "cheeky.foveated_dlss.load_state.v1")) loader_state = data; }
 void log(const char* text, ...) { std::puts(text); }
 bool drop(void*) { return true; }
-constexpr char load_event[] = "cheeky.foveated_dlss.load.v1", menu_event[] = "cheeky.foveated_dlss.menu.v1";
+constexpr char load_event[] = "cheeky.foveated_dlss.load.v2";
 
 struct Chain {
     static constexpr UINT width = 1000, height = 700;
@@ -102,11 +104,18 @@ int run_uevr_menu_tests(const fs::path& bin) {
     const auto self = module_file();
     int result = 1;
     HWND window{};
+    std::optional<RegistryScratch> user, machine; // The Cheeky of this test, not the one that is installed.
     const auto desktop = CreateDesktopW(L"CheekyUEVRMenuTest", nullptr, nullptr, 0, GENERIC_ALL, nullptr);
     try {
         require(desktop && SetThreadDesktop(desktop), "A desktop of its own");
         profile = root / "UnrealVRMod" / self.stem();
         fs::create_directories(profile);
+        SetEnvironmentVariableW(L"LOCALAPPDATA", (root / "local").c_str());
+        std::ofstream(profile / "CheekyOverlay.ini") << "[Overlay]\nTextScalePercent=100\n";
+        std::ofstream(profile / "CheekyFoveatedDLSS.ini") << "[CheekyFoveatedDLSS]\nHeight=0.43\n";
+        const auto config = config_directory(self), installed = root / "installed";
+        fs::create_directories(installed / "Host");
+        for (const auto* name : {"CheekyFoveatedDLSSRuntime.dll", "CheekyFoveatedDLSSHost.dll"}) fs::copy_file(bin / "CheekyFoveatedDLSS" / name, installed / "Host" / name);
         WNDCLASSW type{}; type.lpfnWndProc = DefWindowProcW; type.hInstance = GetModuleHandleW(nullptr); type.lpszClassName = L"CheekyUEVRMenuTest";
         RegisterClassW(&type);
         window = CreateWindowExW(0, type.lpszClassName, L"Game", WS_POPUP | WS_VISIBLE, 0, 0, Chain::width, Chain::height, nullptr, nullptr, type.hInstance, nullptr);
@@ -116,6 +125,12 @@ int run_uevr_menu_tests(const fs::path& bin) {
         require(MH_Initialize() == MH_OK && MH_CreateHook(reinterpret_cast<void*>(&GetForegroundWindow), reinterpret_cast<void*>(&in_front), nullptr) == MH_OK &&
             MH_EnableHook(reinterpret_cast<void*>(&GetForegroundWindow)) == MH_OK, "The game is in front");
         Chain gpu(window);
+
+        user.emplace(HKEY_CURRENT_USER); machine.emplace(HKEY_LOCAL_MACHINE);
+        const DWORD listed_on = 0;
+        require(RegSetKeyValueW(HKEY_LOCAL_MACHINE, layers_key, (installed / "XR_APILAYER_CHEEKY_foveated_dlss.json").c_str(), REG_DWORD, &listed_on, sizeof(listed_on)) == ERROR_SUCCESS, "Install Cheeky");
+        const auto game_name = self.filename().wstring();
+        require(set_opted_in(game_name, true), "On in the companion");
 
         UEVR_PluginVersion version{UEVR_PLUGIN_VERSION_MAJOR, UEVR_PLUGIN_VERSION_MINOR, 0};
         UEVR_PluginFunctions functions{};
@@ -128,10 +143,10 @@ int run_uevr_menu_tests(const fs::path& bin) {
         UEVR_RendererData renderer{UEVR_RENDERER_D3D12, gpu.device.Get(), gpu.chain.Get(), gpu.queue.Get()};
         UEVR_PluginInitializeParam api{};
         api.version = &version; api.functions = &functions; api.callbacks = &callbacks; api.renderer = &renderer;
-        const auto plugin = LoadLibraryW((bin / "CheekyFoveatedDLSS.dll").c_str());
+        const auto plugin = LoadLibraryW((bin / "CheekyUEVRBridge.dll").c_str());
         const auto begin = plugin ? reinterpret_cast<UEVR_PluginInitializeFn>(GetProcAddress(plugin, "uevr_plugin_initialize")) : nullptr;
         require(begin && begin(&api), "The plugin starts");
-        custom(load_event, "true"); present();
+        present();
         require(loader_state == "enabled", "Cheeky starts in the game");
 
         // The companion finds it, reads its folder and changes it live.
@@ -139,18 +154,17 @@ int run_uevr_menu_tests(const fs::path& bin) {
         for (int i = 0; i < 100 && !send_request(GetCurrentProcessId(), "snapshot", text, 200); ++i) Sleep(20);
         require(text.find("\"host\":\"uevr\"") != text.npos && text.find("\"attached\":true") != text.npos, "The game answers the companion");
         bool listed{};
-        for (int i = 0; i < 100 && !listed; ++i, Sleep(20)) for (const auto& game : running_games()) listed |= game.pid == GetCurrentProcessId() && game.config == profile;
-        require(listed && uevr_profile(self) == profile && known_path(self.filename().wstring()) == self && settings_directory(self) == profile, "It is listed with UEVR's folder");
+        for (int i = 0; i < 100 && !listed; ++i, Sleep(20)) for (const auto& game : running_games()) listed |= game.pid == GetCurrentProcessId() && game.config == config;
+        require(listed && uevr_profile(self) == profile && known_path(game_name) == self && settings_file(self) == config / "CheekyFoveatedDLSS.ini", "It is listed as a UEVR game, with the settings folder of every other game");
         require(change_settings(self, "Width=0.31\n", text) && send_request(GetCurrentProcessId(), "snapshot", text) && text.find("\"Width\":0.31") != text.npos, "An edit reaches the game");
+        require(text.find("\"Height\":0.43") != text.npos && fs::exists(config / "CheekyOverlay.ini") && fs::exists(profile / "CheekyFoveatedDLSS.ini"), "Settings from UEVR's folder were copied");
 
         const auto frame = [&](int count = 1) {
             while (count--) { pump(); present(); gpu.wait(); if (count) check(gpu.chain->Present(0, 0), "Present"); }
         };
         const auto key = [&](WPARAM code) { SendMessageW(window, WM_KEYDOWN, code, 1); SendMessageW(window, WM_KEYUP, code, 0xC0000001); };
-        custom(menu_event, "nonsense"); frame(2);
-        require(!GetModuleHandleW(L"CheekyFoveatedDLSSHost.dll"), "The menu's file is not loaded before it is asked for");
-        custom(menu_event, "true"); frame(3);
-        require(GetModuleHandleW(L"CheekyFoveatedDLSSHost.dll") != nullptr, "Then it is");
+        frame(3);
+        require(GetModuleHandleW(L"CheekyFoveatedDLSSHost.dll") != nullptr, "The F8 menu is there without asking for it");
         require(!gpu.drawn(), "The menu starts closed");
         key(VK_F8); frame(6);
         const auto open = gpu.drawn();
@@ -159,24 +173,22 @@ int run_uevr_menu_tests(const fs::path& bin) {
         check(gpu.chain->ResizeBuffers(0, Chain::width, Chain::height, DXGI_FORMAT_UNKNOWN, 0), "The game can resize its window");
         frame(3); key(VK_F8); frame(6);
         require(gpu.drawn() > Chain::width * Chain::height / 3, "The menu works after that");
-        custom(menu_event, "false"); frame();
-        check(gpu.chain->ResizeBuffers(0, Chain::width, Chain::height, DXGI_FORMAT_UNKNOWN, 0), "Turned off, it keeps nothing");
-        frame(3); require(!gpu.drawn(), "And draws nothing");
-        custom(menu_event, "true"); frame(3); key(VK_F8); frame(6);
-        require(gpu.drawn() > 0, "It can be turned on again");
         custom(load_event, "false"); present();
-        require(loader_state == "disabled" && send_request(GetCurrentProcessId(), "snapshot", text) && text.find("\"attached\":false") != text.npos, "Turning Cheeky off is reported");
+        require(!opted_in(game_name) && loader_state == "disabled" && send_request(GetCurrentProcessId(), "snapshot", text) && text.find("\"attached\":false") != text.npos, "Turning Cheeky off is reported");
         check(gpu.chain->ResizeBuffers(0, Chain::width, Chain::height, DXGI_FORMAT_UNKNOWN, 0), "And the menu lets go");
-        printf("PASS: UEVR plugin, companion connection and F8 menu (%u pixels)\n", open);
+        frame(3); require(!gpu.drawn(), "And draws nothing");
+        require(set_opted_in(game_name, true), "Turned on in the companion");
+        for (int i = 0; i < 100 && loader_state != "enabled"; ++i) { Sleep(20); frame(); }
+        frame(3); key(VK_F8); frame(6);
+        require(loader_state == "enabled" && gpu.drawn() > 0, "Cheeky and its menu are back without restarting the game");
+        printf("PASS: UEVR bridge, companion connection and F8 menu (%u pixels)\n", open);
         result = 0;
     } catch (const std::exception& error) { fprintf(stderr, "UEVR MENU TEST FAILED: %s\n", error.what()); }
     if (result) for (const auto* name : {"CheekyFoveatedDLSS-Host.log", "CheekyFoveatedDLSS-UEVR.log"}) {
-        std::ifstream file(profile / name);
+        std::ifstream file(config_directory(self) / name);
         std::fprintf(stderr, "--- %s\n%s\n", name, std::string(std::istreambuf_iterator<char>(file), {}).substr(0, 6000).c_str());
     }
-    const auto name = lower(self.filename().wstring());
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, uevr_key, name.c_str());
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, paths_key, name.c_str());
+    machine.reset(); user.reset();
     std::error_code ignored;
     fs::remove_all(root, ignored);
     std::fflush(nullptr);

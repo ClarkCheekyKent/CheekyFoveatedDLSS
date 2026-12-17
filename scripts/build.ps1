@@ -238,7 +238,7 @@ Write-Host (Join-Path $projectRoot "bin\$Configuration\standalone-loader\dxgi.dl
 Write-Host (Join-Path $projectRoot "bin\$Configuration\version-loader\version.dll")
 Write-Host (Join-Path $projectRoot "bin\$Configuration\CheekyFoveatedDLSS.asi")
 Write-Host (Join-Path $projectRoot "bin\$Configuration\CheekyFoveatedDLSS\CheekyFoveatedDLSSHost.dll")
-Write-Host (Join-Path $projectRoot "bin\$Configuration\CheekyFoveatedDLSS.dll")
+Write-Host (Join-Path $projectRoot "bin\$Configuration\CheekyUEVRBridge.dll")
 Write-Host (Join-Path $projectRoot "bin\$Configuration\CheekyFoveatedDLSS\CheekyFoveatedDLSSRuntime.dll")
 Write-Host (Join-Path $projectRoot "bin\$Configuration\CheekyFoveatedDLSS.addon64")
 Write-Host (Join-Path $projectRoot "bin\$Configuration\CheekyOpenXRLayer.dll")

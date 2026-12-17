@@ -22,10 +22,10 @@ if ($versionText -notmatch '#define CHEEKY_VERSION "([0-9.]+)"') { throw "Versio
 $version = $Matches[1]
 $stage = Join-Path $projectRoot ("build\uevr-package-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
+# The same two files that Cheeky Companion's "Set up for UEVR" copies. The rest of
+# Cheeky comes with the included OpenXR installer.
 $files = [ordered]@{
-    "plugins\CheekyFoveatedDLSS.dll" = Join-Path $binaryRoot "CheekyFoveatedDLSS.dll"
-    "plugins\CheekyFoveatedDLSS\CheekyFoveatedDLSSRuntime.dll" = Join-Path $binaryRoot "CheekyFoveatedDLSS\CheekyFoveatedDLSSRuntime.dll"
-    "plugins\CheekyFoveatedDLSS\CheekyFoveatedDLSSHost.dll" = Join-Path $binaryRoot "CheekyFoveatedDLSS\CheekyFoveatedDLSSHost.dll"
+    "plugins\CheekyUEVRBridge.dll" = Join-Path $binaryRoot "CheekyUEVRBridge.dll"
     "scripts\cheeky_foveated_dlss.lua" = Join-Path $projectRoot "uevr\scripts\cheeky_foveated_dlss.lua"
     "licenses\Cheeky-GPLv3.txt" = Join-Path $projectRoot "LICENSE"
     "licenses\MinHook.txt" = Join-Path $projectRoot "third_party\reshade\deps\minhook\LICENSE.txt"

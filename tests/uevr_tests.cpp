@@ -13,6 +13,7 @@
 #include "../shared/cheeky_fg_shader11.hpp"
 #include "../shared/cheeky_xr_borders.hpp"
 #include "mock_ngx_parameters.hpp"
+#include "registry_scratch.hpp"
 #include <uevr/API.h>
 #include <d3d12.h>
 #include <d3d11.h>
@@ -37,7 +38,8 @@ using Microsoft::WRL::ComPtr;
 namespace {
 void require(bool ok, const char* why) { if (!ok) throw std::runtime_error(why); }
 void check(HRESULT hr, const char* why) { require(SUCCEEDED(hr), why); }
-std::wstring directory;
+std::wstring directory; // UEVR's own folder for the game.
+constexpr char load_event[] = "cheeky.foveated_dlss.load.v2";
 std::string received, loader_received;
 unsigned present_registrations{}, reset_registrations{}, custom_registrations{};
 UEVR_OnPresentCb present{};
@@ -373,19 +375,18 @@ int main(int argc, char** argv) {
         const auto bin = std::filesystem::path(exe).parent_path();
         SetEnvironmentVariableW(L"LOCALAPPDATA", (bin / "test-local-app-data").c_str()); // Not the DLSS 5 file that the user downloaded.
         if (argc > 1 && std::string(argv[1]) == "--menu") return run_uevr_menu_tests(bin);
-        // The runtime lists this program as a game that UEVR starts.
-        const struct Unlist {
-            std::wstring name;
-            ~Unlist() {
-                for (const auto* key : {cheeky::companion::uevr_key, cheeky::companion::paths_key}) RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name.c_str());
-            }
-        } unlist{cheeky::companion::lower(std::filesystem::path(exe).filename().wstring())};
+        // Neither the user's own switches and games, nor the Cheeky that is installed on this PC.
+        const RegistryScratch user(HKEY_CURRENT_USER);
         // Windows reuses PIDs. Keep fixtures from earlier runs from masquerading
         // as the files and reports produced by this invocation.
         const auto run = std::to_wstring(GetCurrentProcessId()) + L"-" +
             std::to_wstring(std::chrono::system_clock::now().time_since_epoch().count());
         const auto root = bin / "uevr-test-data" / run;
         std::filesystem::create_directories(root); directory = root.wstring();
+        SetEnvironmentVariableW(L"LOCALAPPDATA", (root / "local").c_str());
+        namespace companion = cheeky::companion;
+        const auto game = std::filesystem::path(exe).filename().wstring();
+        const auto config = companion::config_directory(exe);
         settings_tests(root);
         const auto issue = support_issue_url(L"report #&.zip", "state & details\n");
         require(issue.starts_with(L"https://github.com/ClarkCheekyKent/CheekyFoveatedDLSS/issues/new?") &&
@@ -509,19 +510,14 @@ int main(int argc, char** argv) {
             original_wait = (*static_cast<void***>(cached_compositor))[2];
             api.vr = &vr_api; api.openvr = &openvr_api;
         }
-        auto plugin_path = bin / "CheekyFoveatedDLSS.dll";
-        if ((late && !dx11) || afw || realvr) {
-            // Isolate the optional fake NR runtime from ordinary host fixtures
-            // and from other concurrently running test processes.
-            const auto isolated = root / "nr-hooks";
-            const auto runtime_dir = isolated / "CheekyFoveatedDLSS";
-            std::filesystem::create_directories(runtime_dir);
-            std::filesystem::copy_file(plugin_path, isolated / plugin_path.filename());
-            std::filesystem::copy_file(bin / "CheekyFoveatedDLSS" / "CheekyFoveatedDLSSRuntime.dll",
-                runtime_dir / "CheekyFoveatedDLSSRuntime.dll");
-            std::filesystem::copy_file(bin / "test-fixtures" / "nvngx_dlss.dll", runtime_dir / "nvngx_dlssnr.dll");
-            plugin_path = isolated / plugin_path.filename();
-        }
+        const auto plugin_path = bin / "CheekyUEVRBridge.dll";
+        // The installed Cheeky, as setup registers it.
+        const auto installed = root / "installed", host_files = installed / "Host";
+        std::filesystem::create_directories(host_files);
+        const auto runtime_file = host_files / "CheekyFoveatedDLSSRuntime.dll";
+        if (mode != "--loader-missing") std::filesystem::copy_file(bin / "CheekyFoveatedDLSS" / "CheekyFoveatedDLSSRuntime.dll", runtime_file);
+        // A fake NR runtime, apart from ordinary host fixtures and other test processes.
+        if ((late && !dx11) || afw || realvr) std::filesystem::copy_file(bin / "test-fixtures" / "nvngx_dlss.dll", host_files / "nvngx_dlssnr.dll");
         std::filesystem::path late_ngx_path;
         for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--ota-runtime") {
             require(late, "OTA runtime option requires a late-attachment test");
@@ -541,12 +537,12 @@ int main(int argc, char** argv) {
             Settings initial; initial.d3d12_lower_hook = false; std::string error;
             require(write_settings_file(root / "CheekyFoveatedDLSS.ini", initial, error), "Save higher-hook startup setting");
         }
-        if (mode == "--loader-missing") {
-            const auto isolated = root / "missing-runtime";
-            std::filesystem::create_directories(isolated);
-            std::filesystem::copy_file(plugin_path, isolated / plugin_path.filename());
-            plugin_path = isolated / plugin_path.filename();
-        }
+        const RegistryScratch machine(HKEY_LOCAL_MACHINE);
+        const auto install = [&] {
+            const DWORD on = 0;
+            require(RegSetKeyValueW(HKEY_LOCAL_MACHINE, companion::layers_key, (installed / "XR_APILAYER_CHEEKY_foveated_dlss.json").c_str(), REG_DWORD, &on, sizeof(on)) == ERROR_SUCCESS, "Register the layer");
+        };
+        if (mode != "--loader-missing") install();
         HMODULE plugin = LoadLibraryW(plugin_path.c_str()); require(plugin != nullptr, "Load actual UEVR plugin DLL");
         auto init = reinterpret_cast<UEVR_PluginInitializeFn>(GetProcAddress(plugin, "uevr_plugin_initialize"));
         require(init != nullptr, "Plugin entry export");
@@ -560,31 +556,38 @@ int main(int argc, char** argv) {
         present(); reset();
         require(GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll") == nullptr && loader_received == "disabled",
             "Plugin stays dormant without loading runtime");
-        custom("load", "true"); custom("cheeky.foveated_dlss.load.v1", "invalid"); present();
+        require(companion::uevr_profile(game).empty() && companion::known_path(game).empty(), "A program that is no Unreal game is not listed by itself");
+        custom("load", "true"); custom(load_event, "invalid"); custom("cheeky.foveated_dlss.load.v1", "true"); present();
         require(GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll") == nullptr,
             "Foreign and malformed events must not load Cheeky");
-        custom("cheeky.foveated_dlss.load.v1", "true");
+        custom(load_event, "true");
         require(GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll") == nullptr,
             "Custom callback must defer loading to present");
+        require(companion::opted_in(game), "UEVR's checkbox is the companion's switch");
         present();
         if (mode == "--loader-missing") {
-            require(loader_received == "failed" && GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll") == nullptr,
+            require(loader_received == "not_installed" && GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll") == nullptr,
                 "Missing runtime reports failure without leaving pointers active");
             reset(); present();
-            const auto destination = plugin_path.parent_path() / "CheekyFoveatedDLSS" / "CheekyFoveatedDLSSRuntime.dll";
-            std::filesystem::create_directories(destination.parent_path());
+            install();
+            custom(load_event, "false"); present(); custom(load_event, "true"); present();
+            require(loader_received == "not_installed", "A layer without its Host files is not an installed Cheeky");
+            const auto& destination = runtime_file;
             std::filesystem::copy_file(bin / "test-fixtures" / "nvngx_dlss.dll", destination);
-            custom("cheeky.foveated_dlss.load.v1", "false"); present();
-            custom("cheeky.foveated_dlss.load.v1", "true"); present(); reset();
+            custom(load_event, "false"); present();
+            custom(load_event, "true"); present(); reset();
             require(loader_received == "failed" && GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll") == nullptr,
                 "Incomplete runtime exports leave no dangling callbacks");
             std::filesystem::copy_file(bin / "CheekyFoveatedDLSS" / "CheekyFoveatedDLSSRuntime.dll",
                 destination, std::filesystem::copy_options::overwrite_existing);
-            custom("cheeky.foveated_dlss.load.v1", "false"); present();
-            custom("cheeky.foveated_dlss.load.v1", "true"); present();
+            custom(load_event, "false"); present();
+            custom(load_event, "true"); present();
             require(loader_received == "enabled", "Explicit retry can recover after package repair");
         }
         const auto runtime = GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll"); require(runtime != nullptr, "Runtime dependency loaded");
+        require(companion::module_file(runtime) == runtime_file, "The installed files run in the game");
+        require(companion::uevr_profile(game) == root && companion::known_path(game) == exe, "The companion knows it is played with UEVR");
+        if (higher_hook) require(std::filesystem::exists(config / "CheekyFoveatedDLSS.ini"), "Settings from UEVR's folder are carried over");
         auto get = reinterpret_cast<CheekyUEVRSnapshotFn>(GetProcAddress(runtime, "CheekyUEVR_Snapshot"));
         auto start = reinterpret_cast<CheekyUEVRStartFn>(GetProcAddress(runtime, "CheekyUEVR_Start"));
         if (mode == "--fg-controls") {
@@ -717,10 +720,10 @@ int main(int argc, char** argv) {
             require(capture_health&&capture_health(&health)&&
                 !GetProcAddress(runtime,"CheekyFG_AttachUEVRFrameSource")&&!GetProcAddress(runtime,"CheekyFG_NeedsUEVRFrameSourceV1"),
                 "UEVR matches FG guides at xrEndFrame without frame-source hooks");
-            custom("cheeky.foveated_dlss.load.v1","false");present();
+            custom(load_event,"false");present();
             require(control_fn(&control) && !control.enabled && snapshot(get).find("\"FgEnabled\":true")!=std::string::npos,
                 "Host detach pauses FG without discarding saved preference");
-            custom("cheeky.foveated_dlss.load.v1","true");present();
+            custom(load_event,"true");present();
             require(control_fn(&control) && control.enabled,"Host re-enable restores FG preference");
             command("1\n902\ndefaults_fg");
             direct=CheekyFgDirectOutput{};require(direct_fn(&direct)&&!direct.requested&&
@@ -818,7 +821,7 @@ int main(int argc, char** argv) {
                 if(!revision.empty()&&revision==saved)break;
                 Sleep(10);
             }
-            require(read_settings_file(root/"CheekyFoveatedDLSS.ini",native_nr_saved,native_nr_error)&&
+            require(read_settings_file(config/"CheekyFoveatedDLSS.ini",native_nr_saved,native_nr_error)&&
                 native_nr_saved.nr_universal.motion==2&&!native_nr_saved.fg.enabled,
                 "Native NR and no-motion preference persist independently of FG");
             std::puts("PASS FG protocol, control ABI, host detach/re-enable, group reset and direct OpenXR alignment options");
@@ -827,7 +830,7 @@ int main(int argc, char** argv) {
         if (mode == "--loader-lifecycle" || mode == "--loader-missing") {
             const auto before = field(snapshot(get), "Width");
             custom("cheeky.foveated_dlss.command.v1", "1\n999\nset\nWidth=0.777");
-            custom("cheeky.foveated_dlss.load.v1", "false");
+            custom(load_event, "false");
             require(snapshot(get).find("\"attached\":true") != std::string::npos,
                 "Event callback must defer detachment");
             present();
@@ -835,36 +838,37 @@ int main(int argc, char** argv) {
                 "Disable detaches processing");
             require(GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll") == runtime,
                 "Hook runtime stays resident after disable");
-            custom("cheeky.foveated_dlss.load.v1", "true"); present();
+            custom(load_event, "true"); present();
             require(loader_received == "enabled" && field(snapshot(get), "Width") == before,
                 "Re-enable must discard commands from the old attachment");
             auto stale_detach = reinterpret_cast<CheekyUEVRDetachFn>(GetProcAddress(runtime, "CheekyUEVR_Detach"));
-            custom("cheeky.foveated_dlss.load.v1", "true"); present();
+            custom(load_event, "true"); present();
             stale_detach(1);
             require(snapshot(get).find("\"attached\":true") != std::string::npos,
                 "Repeated enable is idempotent and stale detach cannot disable new attachment");
             // Requests may arrive from a Lua/game thread while render/reset callbacks run.
             std::thread events([] { for (int i = 0; i < 200; ++i)
-                custom("cheeky.foveated_dlss.load.v1", i % 2 ? "true" : "false"); });
+                custom(load_event, i % 2 ? "true" : "false"); });
             for (int i = 0; i < 20; ++i) { present(); reset(); }
             events.join();
-            custom("cheeky.foveated_dlss.load.v1", "false"); present();
-            require(loader_received == "disabled", "Final concurrent request is applied");
+            custom(load_event, "false"); present();
+            require(loader_received == "disabled" && !companion::opted_in(game), "Final concurrent request is applied");
+            // The companion changes the switch while the game runs.
+            const auto wait_for = [&](const char* state) { for (int i = 0; i < 100 && loader_received != state; ++i) { present(); Sleep(20); } return loader_received == state; };
+            require(companion::set_opted_in(game, true) && wait_for("enabled") && snapshot(get).find("\"attached\":true") != std::string::npos, "Turned on in the companion, Cheeky starts");
+            require(companion::set_opted_in(game, false) && wait_for("disabled") && snapshot(get).find("\"attached\":false") != std::string::npos, "And stops again");
+            loader_received.clear();
+            require(wait_for("disabled"), "A script that starts late hears the state");
             puts("PASS: deferred loader lifecycle, failure recovery and event isolation");
             return 0;
         }
         if (openvr_late) {
             auto attach = reinterpret_cast<CheekyUEVRAttachOpenVRFn>(GetProcAddress(runtime, "CheekyUEVR_AttachOpenVR"));
             require(attach && !attach(0, cached_compositor), "Reject unowned compositor attachment");
-            // Host reports no active OpenVR session first. Do not touch its
-            // cached interface until it becomes active, then attach without a
-            // second host VR_GetGenericInterface request.
-            present();
-            require((*static_cast<void***>(cached_compositor))[2] == original_wait, "Inactive OpenVR stays untouched");
-            openvr_active = true;
-            for (unsigned i = 0; i < 20 && (*static_cast<void***>(cached_compositor))[2] == original_wait; ++i) {
-                present(); Sleep(25);
-            }
+            // The bridge itself never touches OpenVR; older plugins attach it through this export.
+            for (unsigned i = 0; i < 5; ++i) present();
+            require((*static_cast<void***>(cached_compositor))[2] == original_wait, "The bridge leaves OpenVR alone");
+            require(attach(1, cached_compositor), "Attach the cached compositor");
             auto hooked_wait = (*static_cast<void***>(cached_compositor))[2];
             require(hooked_wait != original_wait, "Late attachment hooks cached compositor without a new host request");
             using Wait = int (*)(void*, void*, unsigned, void*, unsigned);
@@ -885,6 +889,11 @@ int main(int argc, char** argv) {
             require((*static_cast<void***>(cached_compositor))[2] == hooked_wait, "Device reset can reattach without stacking hooks");
             reinterpret_cast<Wait>(hooked_wait)(cached_compositor, nullptr, 0, nullptr, 0);
             require(calibration_frames(snapshot(get)) == 3, "Observation continues after device reset");
+            openvr_active = true; present();
+            require(loader_received == "openvr" && snapshot(get).find("\"attached\":false") != std::string::npos, "Cheeky stops when UEVR uses OpenVR");
+            present(); require(snapshot(get).find("\"attached\":false") != std::string::npos, "And stays off");
+            openvr_active = false; present();
+            require(loader_received == "enabled", "With OpenXR it starts again");
             puts("PASS: cached OpenVR compositor late attachment");
             return 0;
         }
@@ -983,7 +992,7 @@ int main(int argc, char** argv) {
             plugin = LoadLibraryW(plugin_path.c_str()); require(plugin != nullptr, "Reload AFW adapter");
             init = reinterpret_cast<UEVR_PluginInitializeFn>(GetProcAddress(plugin, "uevr_plugin_initialize"));
             require(init(&api), "Reconnect AFW adapter");
-            custom("cheeky.foveated_dlss.load.v1", "true"); present();
+            custom(load_event, "true"); present();
             hmd_active = false; present(); hmd_active = true;
             require(snapshot(get).find("\"projection_valid\":false") != std::string::npos,
                 "Reattachment does not inherit another adapter generation's projections");
@@ -1005,7 +1014,7 @@ int main(int argc, char** argv) {
             require(received.find("Settings applied")!=received.npos,"DX11 defaults remain usable");
         }
         std::uint64_t duplicate_attachment = 99;
-        CheekyUEVRStart duplicate; duplicate.config_directory=directory.c_str(); duplicate.attachment=&duplicate_attachment;
+        CheekyUEVRStart duplicate; duplicate.config_directory=config.c_str(); duplicate.attachment=&duplicate_attachment;
         require(!start(&duplicate) && duplicate_attachment==0, "Duplicate runtime attachment rejected");
         auto detach = reinterpret_cast<CheekyUEVRDetachFn>(GetProcAddress(runtime,"CheekyUEVR_Detach"));
         detach(duplicate_attachment);
@@ -1096,16 +1105,16 @@ int main(int argc, char** argv) {
         require(field(snapshot(get),"destroyed")>=field(before,"destroyed")+3,"Resource and list lifetime sentinels");
         }
         command("1\n5\nreport");
-        for (int i=0;i<500 && !std::filesystem::exists(root/"CheekyFoveatedDLSS-diagnostics.json");++i) Sleep(10);
-        require(std::filesystem::exists(root/"CheekyFoveatedDLSS-diagnostics.json"),"Asynchronous report");
+        for (int i=0;i<500 && !std::filesystem::exists(config/"CheekyFoveatedDLSS-diagnostics.json");++i) Sleep(10);
+        require(std::filesystem::exists(config/"CheekyFoveatedDLSS-diagnostics.json"),"Asynchronous report");
         for (int i=0;i<500 && snapshot(get).find("\"busy\":true")!=std::string::npos;++i) Sleep(10);
         require(snapshot(get).find("\"busy\":false")!=std::string::npos,"Support ZIP worker completed");
         bool zip_found{};
-        if (std::filesystem::exists(root/"support")) for (const auto& entry : std::filesystem::directory_iterator(root/"support"))
+        if (std::filesystem::exists(config/"support")) for (const auto& entry : std::filesystem::directory_iterator(config/"support"))
             if (entry.path().extension()==".zip" && entry.file_size()>0) zip_found=true;
         require(zip_found,"Headless report creates a support ZIP without opening applications");
         for (int i=0;i<500 && field(snapshot(get),"saved_revision")<field(snapshot(get),"revision");++i) Sleep(10);
-        Settings saved; std::string error; require(read_settings_file(root/"CheekyFoveatedDLSS.ini",saved,error),"Persisted runtime config");
+        Settings saved; std::string error; require(read_settings_file(config/"CheekyFoveatedDLSS.ini",saved,error),"Persisted runtime config");
         require(std::abs(saved.width-0.65f)<0.0001f && saved.enabled,"Persisted configured state");
         require(!saved.eye_calibration_continuous, "Calibration policy must be saved per game");
         require(saved.nr_processing_order == NrProcessingOrder::before_upscaling && saved.nr_working_scale == 0.37f,
@@ -1113,14 +1122,14 @@ int main(int argc, char** argv) {
         // Reproduce UEVR clearing callbacks before FreeLibrary.
         present=nullptr; custom=nullptr; reset=nullptr;
         FreeLibrary(plugin);
-        require(GetModuleHandleW(L"CheekyFoveatedDLSS.dll")==nullptr,"Thin plugin really unloads");
+        require(GetModuleHandleW(L"CheekyUEVRBridge.dll")==nullptr,"Thin plugin really unloads");
         require(snapshot(get).find("\"attached\":false")!=std::string::npos,"Unload detaches resident runtime");
         require(snapshot(get).find("\"processing\":false")!=std::string::npos,"Unload disables processing");
         require(snapshot(get).find("\"status\":\"Disabled\"")!=std::string::npos,"Unload suspends calibration without loader-lock GPU work");
         plugin=LoadLibraryW(plugin_path.c_str()); require(plugin!=nullptr,"Reload plugin");
         init=reinterpret_cast<UEVR_PluginInitializeFn>(GetProcAddress(plugin,"uevr_plugin_initialize"));
         require(init(&api),"Reconnect existing runtime");
-        custom("cheeky.foveated_dlss.load.v1", "true"); present(); command("1\n6\nget");
+        custom(load_event, "true"); present(); command("1\n6\nget");
         require(received.find("\"attached\":true")!=received.npos && std::abs(field(received,"Width")-0.65)<0.0001,"Reload retains settings");
         require(received.find("\"EyeCalibrationContinuous\":false") != received.npos,
             "Reconnect must retain the saved calibration policy");

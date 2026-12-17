@@ -9,7 +9,7 @@ $installer = Join-Path $fixture 'installer/CheekyOpenXRSetup.exe'
 New-Item -ItemType Directory -Path (Split-Path -Parent $installer) -Force | Out-Null
 Set-Content -LiteralPath $installer -Value 'synthetic signed installer fixture' -Encoding ascii
 $relativePaths = @(
-    'CheekyFoveatedDLSS.dll',
+    'CheekyUEVRBridge.dll',
     'CheekyOpenXRLayer.dll', 'CheekyVulkanLayer.dll',
     'CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll',
     'CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll',
@@ -76,8 +76,7 @@ foreach ($archive in $archives) {
         foreach ($entry in $zip.Entries) { $entries[$entry.FullName.Replace('\', '/')] = $entry }
         $expected = @{'OpenXR/CheekyOpenXRSetup.exe' = $installer}
         if ($archive.Name -like '*-UEVR-*') {
-            $expected['plugins/CheekyFoveatedDLSS.dll'] = Join-Path $binaries 'CheekyFoveatedDLSS.dll'
-            $expected['plugins/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll'] = Join-Path $binaries 'CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll'
+            $expected['plugins/CheekyUEVRBridge.dll'] = Join-Path $binaries 'CheekyUEVRBridge.dll'
         } else {
             $expected['dxgi.dll'] = Join-Path $binaries 'standalone-loader/dxgi.dll'
             $expected['version.dll'] = Join-Path $binaries 'version-loader/version.dll'

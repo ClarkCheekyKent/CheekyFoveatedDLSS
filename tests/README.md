@@ -392,7 +392,8 @@ reach calibration exactly once, including after repeated presents/device reset.
 The original implementation fails at the late-attachment assertion.
 
 This is an offline hook/ABI regression, not a headset or gaze accuracy test.
-For live verification, restart the game with both updated UEVR DLLs. The log
+The UEVR bridge itself refuses OpenVR, so this covers the runtime's older entry
+point, not a game in UEVR. The log
 should report `OpenVR cached host compositor attached interface=...`, and the
 calibration backend should become OpenVR with increasing frame counts. Then
 verify simulated gaze and runtime gaze separately.
@@ -771,9 +772,6 @@ NVIDIA hardware, including 2x/3x/4x phases, translation, occlusions, head rotati
 and the separate optical preparation/exposed-wait GPU scope. The full optical
 case also sweeps presets and vector grids. No headset is needed.
 
-`python tests/uevr_menu_tests.py --fg-center` checks menu selection/IDs in LuaJIT
-and Lua 5.4. The full menu test additionally checks independent optical timing
-rows and fallback labels for older layers. The V2 timing export removes optical
-preparation/exposed waits from generated frame 1; V1 remains inclusive. GPU work
+The V2 timing export removes optical preparation/exposed waits from generated frame 1; V1 remains inclusive. GPU work
 that overlaps optical estimation is not counted twice, and profiling adds no
 GPU waits or submissions.
