@@ -2021,7 +2021,7 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyNR_GetUniversalOptionsV1(Che
     out->motion = s.nr_universal.motion;
     out->depth = s.nr_universal.depth;
     out->share_optical = s.nr_universal.share_optical ? 1U : 0U;
-    if (out->abi >= 4) out->packed_optical = s.nr_universal.packed_optical ? 1U : 0U;
+    if (out->abi >= 4) out->reserved_optical = 0;
     out->optical_preset = s.nr_universal.optical_preset;
     out->optical_percent = s.nr_universal.optical_percent;
     out->optical_grid = s.nr_universal.optical_grid;

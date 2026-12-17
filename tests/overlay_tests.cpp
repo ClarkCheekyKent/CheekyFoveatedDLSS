@@ -362,8 +362,8 @@ void test_ui_diagnostics() {
             text.find("Shared region width")!=text.npos&&text.find("Shared transition width")!=text.npos,
             "FG says a saved game-only method runs as Optiflow and keeps the shared region editable");
         require(text.find("FG center method")!=text.npos&&text.find("Center optical flow preset")!=text.npos&&
-            text.find("Center optical flow vector grid")!=text.npos&&text.find("FG periphery method")!=text.npos&&
-            text.find("Periphery optical flow preset")!=text.npos&&text.find("Periphery optical flow vector grid")!=text.npos&&
+            text.find("Center optical flow vector grid")==text.npos&&text.find("FG periphery method")!=text.npos&&
+            text.find("Periphery optical flow preset")!=text.npos&&text.find("Periphery optical flow vector grid")==text.npos&&
             state.draft.fg.center_method==cheeky_fg_dlss&&state.draft.fg.peripheral_method==cheeky_fg_dlss_vectors_simple,
             "FG draws the Optiflow controls it runs before the switch lands and leaves the saved methods alone");
         // Sharing needs FG on, Universal DLSS 5 (here the NR fallback) and NR motion estimation.
@@ -377,7 +377,8 @@ void test_ui_diagnostics() {
             "With FG off the center flow is not shared, and FG keeps its flow settings");
         render("DLSS-NR");text=render("DLSS-NR");
         require(text.find("Frame Generation is off; DLSS-NR uses its own optical flow.")!=text.npos&&
-            text.find("NR optical flow preset")!=text.npos,"With FG off NR shows its own flow settings");
+            text.find("NR optical flow preset")!=text.npos&&text.find("NR optical flow vector grid")==text.npos,
+            "With FG off NR shows its flow preset and hides the grid");
         state.draft.fg.enabled=true;state.draft.nr_universal.motion=2;
         render("Frame Gen (Experimental)",false);text=render("Frame Gen (Experimental)",false);
         require(text.find("Center optical flow is shared with DLSS-NR")==text.npos,"Zero NR vectors share no flow");

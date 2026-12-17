@@ -58,12 +58,12 @@ struct CheekyNrUniversalOptionsV1 {
     // v3: Eye tracking (real or simulated) is the center source. When NR does
     // not reuse FG's region, the layer centers it on the frame's projected gaze.
     std::uint32_t follow_gaze{};
-    std::uint32_t packed_optical{}; // One stereo optical-flow evaluation.
+    std::uint32_t reserved_optical{}; // Former packed optical-flow option. Must be zero.
 };
 constexpr std::uint32_t CHEEKY_NR_UNIVERSAL_OPTIONS_V1_SIZE = offsetof(CheekyNrUniversalOptionsV1, automatic_alignment);
 constexpr std::uint32_t CHEEKY_NR_UNIVERSAL_OPTIONS_V2_SIZE = offsetof(CheekyNrUniversalOptionsV1, follow_gaze);
 
-constexpr std::uint32_t CHEEKY_NR_UNIVERSAL_OPTIONS_V3_SIZE = offsetof(CheekyNrUniversalOptionsV1, packed_optical);
+constexpr std::uint32_t CHEEKY_NR_UNIVERSAL_OPTIONS_V3_SIZE = offsetof(CheekyNrUniversalOptionsV1, reserved_optical);
 
 // One eye. The runtime records guides, NR and codec passes on `list`; the
 // caller executes it. `color` is the full eye image, UAV-capable, and is

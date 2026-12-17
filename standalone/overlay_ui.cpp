@@ -382,11 +382,11 @@ void draw_nr_universal(Settings& s, const Settings& effective, bool quad, bool g
     if (hidden) {
         // Saved game inputs fall back in the layer: optical flow and flat depth.
         auto motion = u.motion == 2 ? 2U : 0U;
-        game_combo("Motion vectors", motion, {{0, "Optical flow", false}, {2, "None (zero vectors)", false}}, game_dlss, hidden);
+        game_combo("Motion Vectors", motion, {{0, "Optical flow", false}, {2, "None (zero vectors)", false}}, game_dlss, hidden);
         if (motion != (u.motion == 2 ? 2U : 0U)) u.motion = motion;
         ImGui::TextWrapped("Inputs: %s, flat depth.", u.motion == 2 ? "zero motion vectors" : "optical flow motion vectors");
     } else {
-    game_combo("Motion vectors", u.motion, {{0, "Optical flow", false}, {1, "Game DLSS vectors", true}, {2, "None (zero vectors)", false}}, game_dlss, hidden);
+    game_combo("Motion Vectors", u.motion, {{0, "Optical flow", false}, {1, "Game DLSS vectors", true}, {2, "None (zero vectors)", false}}, game_dlss, hidden);
     game_combo("Depth", u.depth, {{0, "Automatic", false}, {1, "Game DLSS depth", true}, {2, "None (flat)", false}}, game_dlss, hidden);
     if (u.depth == 0) ImGui::TextDisabled(game_dlss ? "Automatic uses the game's DLSS depth." : "Automatic uses flat depth without game DLSS.");
     }
@@ -409,10 +409,8 @@ void draw_nr_universal(Settings& s, const Settings& effective, bool quad, bool g
     }
     if (u.share_optical && fg_flow) {
         constexpr const char* presets[]{"Slow (quality)", "Medium", "Fast (performance)"};
-        const auto grid = s.fg.optical.center_grid;
-        ImGui::TextWrapped("Using FG optical flow: %s, %u%%, %s. Change it in the Frame Gen tab.",
-            presets[std::min(s.fg.optical.center_preset, 2U)], s.fg.optical.center_percent,
-            grid == 1 ? "1x1 (per pixel)" : grid == 2 ? "2x2 blocks" : "4x4 blocks");
+        ImGui::TextWrapped("Using FG optical flow: %s, %u%%. Change it in the Frame Gen tab.",
+            presets[std::min(s.fg.optical.center_preset, 2U)], s.fg.optical.center_percent);
         ImGui::TextWrapped("The flow area covers both the NR region and the FG center.");
         return;
     }
@@ -425,13 +423,6 @@ void draw_nr_universal(Settings& s, const Settings& effective, bool quad, bool g
     ImGui::SetNextItemWidth(-1);
     if (ImGui::Combo("##value", &percent, "25%\0" "50%\0" "75%\0" "100% native\0"))
         u.optical_percent = static_cast<std::uint32_t>(percent + 1) * 25;
-    ImGui::PopID();
-    int grid = u.optical_grid == 1 ? 2 : u.optical_grid == 2 ? 1 : 0;
-    ImGui::PushID("NR optical flow vector grid");
-    ImGui::TextUnformatted("NR optical flow vector grid");
-    ImGui::SetNextItemWidth(-1);
-    if (ImGui::Combo("##value", &grid, "4x4 blocks\0" "2x2 blocks\0" "1x1 (per pixel)\0"))
-        u.optical_grid = grid == 2 ? 1U : grid == 1 ? 2U : 4U;
     ImGui::PopID();
 }
 
@@ -1115,13 +1106,6 @@ void fg_percent(const char* label, std::uint32_t& value) {
         value = static_cast<std::uint32_t>(index + 1) * 25;
 }
 
-// NVIDIA Optical Flow output: one vector per grid x grid flow-input pixels.
-void optical_grid(const char* label, std::uint32_t& value) {
-    int index = value == 1 ? 2 : value == 2 ? 1 : 0;
-    if (ImGui::Combo(label, &index, "4x4 blocks\0" "2x2 blocks\0" "1x1 (per pixel)\0"))
-        value = index == 2 ? 1U : index == 1 ? 2U : 4U;
-}
-
 void draw_fg(Settings& settings, std::string_view snapshot, bool dx11) {
     // Game-composited quad views submit stereo, so they keep the stereo FG controls.
     const bool outer_guides=flag(member(snapshot,"quad_views"),"fg_outer_guides");
@@ -1224,7 +1208,6 @@ void draw_fg(Settings& settings, std::string_view snapshot, bool dx11) {
     if(cheeky_fg_optical(runs(s.center_method))){
         combo("Center optical flow preset",s.optical.center_preset,"Slow (quality)\0Medium\0Fast (performance)\0");
         fg_percent("Center optical flow resolution",s.optical.center_percent);
-        optical_grid("Center optical flow vector grid",s.optical.center_grid);
         // The layer shares it only while FG runs and NR estimates motion.
         if(s.enabled&&universal&&settings.nr_universal.share_optical&&settings.nr_universal.motion!=2&&
             !(settings.nr_universal.motion==1&&flag(member(member(snapshot,"nr_details"),"universal"),"game_motion")))
@@ -1264,7 +1247,6 @@ void draw_fg(Settings& settings, std::string_view snapshot, bool dx11) {
         if(cheeky_fg_optical(runs(s.peripheral_method))){
             combo("Periphery optical flow preset",s.optical.peripheral_preset,"Slow (quality)\0Medium\0Fast (performance)\0");
             fg_percent("Periphery optical flow resolution",s.optical.peripheral_percent);
-            optical_grid("Periphery optical flow vector grid",s.optical.peripheral_grid);
         }
         ImGui::Checkbox("Show blue FG region border", &s.show_border);
     }

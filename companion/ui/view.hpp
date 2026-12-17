@@ -363,7 +363,7 @@ struct View {
         if (stats_h > 0) {
             float top = at + metrics_h + 12 + note_h;
             canvas.line(x + 20, top, x + width - 20, top, t::line, 1);
-            canvas.text(L"Right now", t::strong, {x + 20, top + 10, eye, 22}, t::text);
+            canvas.text(L"Live measurements", t::strong, {x + 20, top + 10, eye, 22}, t::text);
             top += 34;
             for (const auto& stat : stats) {
                 const bool part = stat.label.starts_with(' ');

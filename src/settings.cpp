@@ -67,7 +67,7 @@ NrUniversalSettings sanitized_universal(NrUniversalSettings u) noexcept {
     if (u.optical_preset > 2U) u.optical_preset = 2U;
     if (u.optical_percent != 25U && u.optical_percent != 50U && u.optical_percent != 75U && u.optical_percent != 100U)
         u.optical_percent = 25U;
-    if (u.optical_grid != 1U && u.optical_grid != 2U && u.optical_grid != 4U) u.optical_grid = 4U;
+    u.optical_grid = 4;
     return u;
 }
 
@@ -365,9 +365,8 @@ void update_settings(const Settings& settings) noexcept {
     fg_settings.optical.peripheral_preset=std::min(fg_settings.optical.peripheral_preset,2u);
     fg_settings.optical.center_percent=fg_percent(fg_settings.optical.center_percent);
     fg_settings.optical.peripheral_percent=fg_percent(fg_settings.optical.peripheral_percent);
-    auto fg_grid=[](std::uint32_t n) {return n==1||n==2||n==4?n:4u;};
-    fg_settings.optical.center_grid=fg_grid(fg_settings.optical.center_grid);
-    fg_settings.optical.peripheral_grid=fg_grid(fg_settings.optical.peripheral_grid);
+    fg_settings.optical.center_grid = 4;
+    fg_settings.optical.peripheral_grid = 4;
     // Image agreement validation is fixed; older profiles cannot select another mode.
     fg_settings.optical.center_validation=fg_settings.optical.peripheral_validation=1;
     d3d12_lower_hook.store(settings.d3d12_lower_hook, std::memory_order_release);

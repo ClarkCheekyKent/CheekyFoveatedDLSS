@@ -242,17 +242,6 @@ struct Menu::View : cc::ui::View {
             button(entries[i].id, places[i], entries[i].label, entries[i].primary, [this, id = entries[i].id] { send(id); }, true, entries[i].enabled);
         return by + t::control_height + 36;
     }
-    // Why DLSS 5 is on and still does nothing.
-    float draw_nr_state(float x, float y, float width) {
-        if (!cc::is_on(values, "NrEnabled") || status.dlss5.empty()) return y;
-        const auto text = wide(status.dlss5);
-        const float height = canvas.measure_height(text, t::detail, width - 40) + 46;
-        panel({x, y, width, height});
-        canvas.text(L"Right now", t::strong, {x + 20, y + 10, width - 40, 22}, t::text);
-        canvas.text(text, t::detail, {x + 20, y + 34, width - 40, height}, t::muted, Align::leading, true);
-        return y + height + 14;
-    }
-
     // ---- Pages ----
     float draw_overview(float x, float y, float width) {
         const bool side_by_side = width >= 720;
@@ -309,7 +298,6 @@ struct Menu::View : cc::ui::View {
         if (!loaded) {}
         else if (open_page == Page::overview) bottom = draw_overview(x, top, column);
         else if (open_page == Page::diagnostics) bottom = draw_diagnostics(x, top, column);
-        else if (open_page == Page::dlss5) bottom = draw_settings(x, top, column, [this](float cx, float cy, float w) { return draw_nr_state(cx, cy, w); });
         else bottom = draw_settings(x, top, column);
         finish_page(bottom);
         draw_failure(x, viewport.bottom() - 16, settings_width(column));

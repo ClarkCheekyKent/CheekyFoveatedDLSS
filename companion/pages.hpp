@@ -101,7 +101,6 @@ inline constexpr Option fg_interpolation[]{{0, L"Simple warping"}, {1, L"Bidirec
 inline constexpr Option dlssg_preset[]{{1, L"A"}, {2, L"B"}, {3, L"C (Lite)"}};
 inline constexpr Option flow_speed[]{{0, L"Quality"}, {1, L"Medium"}, {2, L"Fast"}};
 inline constexpr Option quarter[]{{25, L"25%"}, {50, L"50%"}, {75, L"75%"}, {100, L"100%"}};
-inline constexpr Option flow_grid[]{{4, L"4x4"}, {2, L"2x2"}, {1, L"1x1"}};
 inline constexpr Option refresh[]{{0, L"Automatic"}, {60, L"60 Hz"}, {72, L"72 Hz"}, {75, L"75 Hz"}, {80, L"80 Hz"}, {90, L"90 Hz"}, {100, L"100 Hz"},
     {120, L"120 Hz"}, {144, L"144 Hz"}, {165, L"165 Hz"}, {180, L"180 Hz"}, {200, L"200 Hz"}, {240, L"240 Hz"}, {360, L"360 Hz"}};
 inline constexpr Option nr_location[]{{2, L"Headset image (Universal)"}, {1, L"Game, before upscaling", true}, {0, L"Game, after upscaling", true}};
@@ -196,8 +195,7 @@ inline bool whole_eye_residual(V v) {
     return preserve_detail_available(v) && residual(v) && !four_tiles(v) && !warped(v) && !is_on(v, "NrFoveated");
 }
 inline bool nr_flow(V v) { return universal(v) && value_of(v, "NrUniversalMotion") == 0; }
-inline bool nr_packed_flow(V v) { return layouts(v) && nr_flow(v) && is_on(v, "NrPackedOptical"); }
-inline bool nr_can_share(V v) { return nr_flow(v) && !nr_packed_flow(v) && is_on(v, "FgEnabled") && center_flow(v); }
+inline bool nr_can_share(V v) { return nr_flow(v) && is_on(v, "FgEnabled") && center_flow(v); }
 inline bool nr_own_flow(V v) { return nr_flow(v) && !(nr_can_share(v) && is_on(v, "NrOpticalShare")); }
 inline float warp_center(V v) { return float(value_of(v, "NrWarpCore")); }
 inline float warp_coverage(V v) {
@@ -317,7 +315,6 @@ inline const std::vector<Row>& frame_gen() {
         choice("FgResolutionPercent", L"Scale", choices::quarter),
         choice("FgOpticalCenterPreset", L"Optical flow", choices::flow_speed, L"", shown::center_flow),
         choice("FgOpticalCenterPercent", L"Optical flow resolution", choices::quarter, L"", shown::center_flow),
-        choice("FgOpticalCenterGrid", L"Optical flow blocks", choices::flow_grid, L"Smaller blocks follow finer detail.", shown::center_flow),
         heading(L"Periphery"),
         toggle("FgFoveated", L"Foveated frame generation", L"Uses a cheaper method around the center.", shown::not_quad_fg),
         part(choice("FgPeripheralMethod.type", L"Type", choices::fg_periphery_type, L"", shown::fg_foveated), read_type<periphery>, write_type<periphery>),
@@ -326,7 +323,6 @@ inline const std::vector<Row>& frame_gen() {
         choice("FgPeripheralPercent", L"Scale", choices::quarter, L"", shown::fg_foveated),
         choice("FgOpticalPeripheralPreset", L"Optical flow", choices::flow_speed, L"", shown::periphery_flow),
         choice("FgOpticalPeripheralPercent", L"Optical flow resolution", choices::quarter, L"", shown::periphery_flow),
-        choice("FgOpticalPeripheralGrid", L"Optical flow blocks", choices::flow_grid, L"", shown::periphery_flow),
         toggle("FgMatchSrRegion", L"Use the shared focus area", L"", shown::fg_region),
         slider("FgWidth", L"Width", .2F, 1, .01F, Unit::percent, L"", shown::fg_own_region),
         slider("FgHeight", L"Height", .2F, 1, .01F, Unit::percent, L"", shown::fg_own_region),
@@ -355,12 +351,10 @@ inline const std::vector<Row>& dlss5() {
     static const std::vector<Row> rows{
         toggle("NrEnabled", L"DLSS 5 neural rendering", L"Needs a file from NVIDIA, which Cheeky Companion downloads."),
         choice("NrProcessingOrder", L"Apply to", choices::nr_location, L"The headset image works in games without DLSS."),
-        choice("NrUniversalMotion", L"Motion", choices::nr_motion, L"", shown::universal),
-        toggle("NrPackedOptical", L"Pack optical flow", L"Estimates both eyes in one NVIDIA Optical Flow call. Independent of DLSS 5 eye packing. Frame Gen uses its own center flow.", [](shown::V v){ return shown::layouts(v) && shown::nr_flow(v); }),
+        choice("NrUniversalMotion", L"Motion Vectors", choices::nr_motion, L"", shown::universal),
         toggle("NrOpticalShare", L"Share Frame Gen's optical flow", L"Saves GPU work. Its quality is then set on the Frame Gen page.", shown::nr_can_share),
         choice("NrOpticalPreset", L"Optical flow", choices::flow_speed, L"", shown::nr_own_flow),
         choice("NrOpticalPercent", L"Optical flow resolution", choices::quarter, L"", shown::nr_own_flow),
-        choice("NrOpticalGrid", L"Optical flow blocks", choices::flow_grid, L"Smaller blocks follow finer detail.", shown::nr_own_flow),
         needs_game(choice("NrUniversalDepth", L"Depth", choices::nr_depth, L"", shown::universal)),
         toggle("D3D11D3D12Transport", L"DX11 to DX12 transport", L"Runs the game's DLSS on DX12. DLSS 5 inside the game turns it on by itself.", shown::uevr_dx11),
         heading(L"Look"),

@@ -107,21 +107,15 @@ float4 flow(Texture2D<int2> field,Texture2D<uint> cost,Texture2D<float4> cached,
 }
 // Fast reconstruction does not read the matching-cost surfaces. Native fields
 // remain in their own grid; changing interpolator never repeats estimation.
-float2 vectorAt(Texture2D<int2> field,float2 p,bool guided=false,int tileOrigin=-1){
+float2 vectorAt(Texture2D<int2> field,float2 p,bool guided=false){
  uint w,h;field.GetDimensions(w,h);
  float2 pos=p*Sizes.xy/Texel.x-.5;int2 i=int2(floor(pos));float2 a=frac(pos);int2 hi=int2(w,h)-1;
  int2 q[4]={clamp(i,0,hi),clamp(i+int2(1,0),0,hi),clamp(i+int2(0,1),0,hi),clamp(i+1,0,hi)};
  float k[4]={(1-a.x)*(1-a.y),a.x*(1-a.y),(1-a.x)*a.y,a.x*a.y};
  if(guided&&Flags.z>.5){float n=nearness(p);
   [unroll]for(uint j=0;j<4;++j){float e=(nearness((float2(q[j])+.5)*Texel.x/Sizes.xy)-n)/(.03*n);k[j]*=1/(1+e*e);}}
- int2 origin = 0;
- if (tileOrigin >= 0) {
-  origin.x = tileOrigin;
-  [unroll] for (uint cell = 0; cell < 4; ++cell)
-   q[cell].x = min(q[cell].x, int(Sizes.x / Texel.x) - 1);
- }
  float2 v=0;float sum=1e-6;
- [unroll]for(uint j=0;j<4;++j){v+=k[j]*float2(field.Load(int3(q[j]+origin,0)));sum+=k[j];}
+ [unroll]for(uint j=0;j<4;++j){v+=k[j]*float2(field.Load(int3(q[j],0)));sum+=k[j];}
  return v/(sum*32*Sizes.xy);
 }
 float4 fastInterpolation(float2 uv,float2 q,float t){
@@ -149,17 +143,6 @@ float3 inputColor(float3 c){return boundedRgb(c);}
  float2 source=oldUV(uv);
  Result[id.xy]=float4(within(source)?inputColor(packed(Old,source,OldCrop,OldSpans).rgb):0,1);
  Reference[id.xy]=float4(inputColor(packed(Now,uv,Crop,Spans).rgb),1);
-}
-// Paint one eye and its replicated guards into both stereo flow inputs.
-[numthreads(8,8,1)]void PrepareStereo(uint3 id:SV_DispatchThreadID){
- uint guard = uint(Flags.z);
- if (id.x >= uint(Sizes.x) + 2 * guard || id.y >= uint(Sizes.y)) return;
- float2 pixel = float2(clamp(int(id.x) - int(guard), 0, int(Sizes.x) - 1), id.y) + .5;
- float2 uv = FlowRect.xy + pixel / Sizes.xy * FlowRect.zw;
- float2 source = oldUV(uv);
- uint2 outPixel = id.xy + uint2(uint(Flags.w), 0);
- Result[outPixel] = float4(within(source) ? inputColor(packed(Old,source,OldCrop,OldSpans).rgb) : 0,1);
- Reference[outPixel] = float4(inputColor(packed(Now,uv,Crop,Spans).rgb),1);
 }
 // Store the original cost before its nonlinear confidence mapping so cached
 // and uncached filtering have the same meaning, including depth-guided reads.
@@ -250,8 +233,7 @@ float quality(float2 p,float2 other,float4 v,float4 reverse,float2 residual){
  float2 q=(uv-FlowRect.xy)/FlowRect.zw;
  bool inside=all(q>=0)&&all(q<=1);
  if(!inside&&Flags.x>.5)return;
- int tileOrigin = int(Flags.y); // First vector-grid cell of this eye, or -1 for separate flow.
- float2 previous=inside?oldUV(FlowRect.xy+(q+vectorAt(Backward,q,false,tileOrigin))*FlowRect.zw):oldUV(uv);
+ float2 previous=inside?oldUV(FlowRect.xy+(q+vectorAt(Backward,q))*FlowRect.zw):oldUV(uv);
  // rotateView() returns -10 for rays behind the previous camera.
  bool valid=all(isfinite(previous))&&all(previous>-9);
  Result[id.xy]=float4(valid?previous-uv:float2(0,0),0,0);
