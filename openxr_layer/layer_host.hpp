@@ -39,11 +39,22 @@ inline const wchar_t* loaded_cheeky_module() noexcept {
     return nullptr;
 }
 
+// In a game that UEVR made a VR game, Cheeky's bridge in UEVR starts it.
+inline bool uevr_is_host() noexcept {
+    if (GetModuleHandleW(L"UEVRBackend.dll") || GetModuleHandleW(L"CheekyUEVRBridge.dll")) return true;
+    const auto old_plugin = GetModuleHandleW(L"CheekyFoveatedDLSS.dll");
+    return old_plugin && GetProcAddress(old_plugin, "uevr_plugin_initialize");
+}
+
 // Never throws and never reports failure to OpenXR: the game must start anyway.
 inline void start(const std::filesystem::path& layer_directory, Log log) noexcept {
     try {
         const auto executable = module_path(nullptr);
         if (!opted_in(executable.filename().wstring())) return;
+        if (uevr_is_host()) {
+            log("LAYER-HOST skipped: UEVR\n");
+            return;
+        }
         if (const auto* present = loaded_cheeky_module()) {
             log("LAYER-HOST skipped: %ls is already loaded\n", present);
             return;

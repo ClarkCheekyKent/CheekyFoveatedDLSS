@@ -196,6 +196,15 @@ void run_layer_host_test(const std::filesystem::path& bin, const std::filesystem
     require(run_tool(tool, L"enable " + name, output) == 0 && run_tool(tool, L"list", output) == 0 &&
         output.find("enabled  cheekystandalonehosttests.exe") != std::string::npos, "The tool enables a game");
     require(opted_in(L"CHEEKYStandaloneHostTests.EXE"), "Executable names ignore case");
+    {   // With UEVR in the game its bridge starts Cheeky. Any DLL will do, only the name counts.
+        fs::copy_file(L"C:\\Windows\\System32\\version.dll", root / "UEVRBackend.dll");
+        const auto uevr = LoadLibraryW((root / "UEVRBackend.dll").c_str());
+        require(uevr && uevr_is_host(), "UEVR is recognized");
+        instance = create_instance();
+        require(!GetModuleHandleW(L"CheekyFoveatedDLSSHost.dll"), "The layer leaves the game to UEVR's bridge");
+        call(instance, "xrDestroyInstance", PFN_xrDestroyInstance{})(instance);
+        require(FreeLibrary(uevr) && !uevr_is_host(), "UEVR is gone");
+    }
     instance = create_instance();
     const auto host = GetModuleHandleW(L"CheekyFoveatedDLSSHost.dll");
     require(host && module_path(host).parent_path() == root / "Host", "An enabled game loads the layer's own host");
