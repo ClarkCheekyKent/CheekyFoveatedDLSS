@@ -56,6 +56,7 @@ std::atomic<bool> manual_stereo_mapping{false};
 std::atomic<bool> manual_stereo_right_first{false};
 std::atomic<bool> quad_manual_assignment{false},quad_show_numbers{false};
 std::array<unsigned,8> quad_saved_roles{};unsigned quad_saved_source_count{}; // settings_mutex
+NrLayoutSettings nr_layout{}; // settings_mutex
 std::uint32_t nr_passes{1U}; // settings_mutex
 std::array<NrExtraPass, max_nr_passes - 1U> nr_extra_passes{}; // settings_mutex
 NrUniversalSettings nr_universal{}; // settings_mutex
@@ -199,6 +200,7 @@ Settings configured_settings() noexcept {
     std::lock_guard lock(settings_mutex);
     Settings settings{};
     settings.fg = fg_settings;
+    settings.nr_layout = nr_layout;
     settings.nr_passes = nr_passes;
     settings.nr_extra_passes = nr_extra_passes;
     settings.nr_universal = nr_universal;
@@ -327,6 +329,13 @@ Settings current_settings() noexcept {
 void update_settings(const Settings& settings) noexcept {
     std::unique_lock lock(settings_mutex);
     fg_settings = settings.fg;
+    nr_layout = settings.nr_layout;
+    nr_layout.packing = std::min(nr_layout.packing, 2u);
+    nr_layout.vertical = std::min(nr_layout.vertical, 1u);
+    nr_layout.half_periphery = std::min(nr_layout.half_periphery, 1u);
+    nr_layout.warp = std::min(nr_layout.warp, 1u);
+    nr_layout.core = std::clamp(nr_layout.core, .05f, .6f);
+    nr_layout.curve = std::clamp(nr_layout.curve, 0.f, 1.f);
     nr_passes = std::clamp(settings.nr_passes, 1U, max_nr_passes);
     for (std::size_t i = 0; i < nr_extra_passes.size(); ++i)
         nr_extra_passes[i] = sanitized_extra_pass(settings.nr_extra_passes[i]);

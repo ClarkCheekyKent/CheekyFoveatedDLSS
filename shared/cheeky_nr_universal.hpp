@@ -10,6 +10,13 @@ struct ID3D12Resource;
 
 constexpr std::uint32_t CHEEKY_NR_UNIVERSAL_ABI = 1;
 
+struct NrLayoutOptions {
+    unsigned packing{}, vertical{}, half_periphery{}, warp{};
+    float scale{1}, core{.2f}, curve{.5f}, feather{.08f}, motion_x{1}, motion_y{1};
+    bool operator==(const NrLayoutOptions&) const = default;
+};
+using NrLayoutQuery = bool(__cdecl*)(NrLayoutOptions*);
+
 // Read once per native stereo pair.
 struct CheekyNrUniversalOptionsV1 {
     std::uint32_t abi{3}; // Options v3; eye/status ABI stays v1.

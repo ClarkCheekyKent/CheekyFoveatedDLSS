@@ -106,6 +106,10 @@ inline constexpr Option refresh[]{{0, L"Automatic"}, {60, L"60 Hz"}, {72, L"72 H
 inline constexpr Option nr_location[]{{2, L"Headset image (Universal)"}, {1, L"Game, before upscaling", true}, {0, L"Game, after upscaling", true}};
 inline constexpr Option nr_motion[]{{0, L"Optical flow"}, {1, L"Game vectors", true}, {2, L"None"}};
 inline constexpr Option nr_depth[]{{0, L"Automatic"}, {1, L"Game depth"}, {2, L"None"}};
+inline constexpr Option packing[]{{0,L"Separate eyes"}, {1,L"Packed stereo"}, {2,L"Packed quad"}};
+inline constexpr Option orientation[]{{0,L"Side by side"}, {1,L"Top / bottom"}};
+inline constexpr Option periphery_scale[]{{0,L"25%"}, {1,L"50%"}};
+inline constexpr Option spatial[]{{0,L"Uniform"}, {1,L"Gaze warp"}};
 inline constexpr Option nr_preset[]{{0, L"Default"}, {1, L"A (Original)"}, {2, L"B (Faster)"}};
 inline constexpr Option nr_style[]{{0, L"Standard"}, {1, L"Natural"}, {2, L"Cinematic"}};
 inline constexpr Option passes[]{{1, L"1"}, {2, L"2"}, {3, L"3"}};
@@ -178,10 +182,16 @@ inline bool periphery_shader(V v) { return fg_foveated(v) && cheeky_fg_shader(me
 inline bool center_flow(V v) { return cheeky_fg_optical(method_of(v, "FgCenterMethod")); }
 inline bool periphery_flow(V v) { return fg_foveated(v) && cheeky_fg_optical(method_of(v, "FgPeripheralMethod")); }
 inline bool universal(V v) { return value_of(v, "NrProcessingOrder") == 2; }
+inline bool layouts(V v) { return universal(v) && !quad(v); }
+inline bool packed(V v) { return layouts(v) && value_of(v,"NrPacking") != 0; }
+inline bool four_tiles(V v) { return layouts(v) && value_of(v,"NrPacking") == 2; }
+inline bool warpable(V v) { return layouts(v) && !four_tiles(v); }
+inline bool warped(V v) { return warpable(v) && value_of(v,"NrWarp") == 1; }
 inline bool nr_flow(V v) { return universal(v) && value_of(v, "NrUniversalMotion") == 0; }
 inline bool nr_can_share(V v) { return nr_flow(v) && is_on(v, "FgEnabled") && center_flow(v); }
 inline bool nr_own_flow(V v) { return nr_flow(v) && !(nr_can_share(v) && is_on(v, "NrOpticalShare")); }
-inline bool nr_foveated(V v) { return is_on(v, "NrFoveated") && !quad(v); }
+inline bool optional_crop(V v) { return !quad(v) && !warped(v) && !four_tiles(v); }
+inline bool nr_foveated(V v) { return four_tiles(v) || (optional_crop(v) && is_on(v, "NrFoveated")); }
 inline bool nr_own_region(V v) { return nr_foveated(v) && !is_on(v, "NrUseSrFoveation"); }
 inline bool skin(V v) { return is_on(v, "NrAutomaticMask"); }
 inline bool hdr(V v) { return is_on(v, fact::hdr); }
@@ -351,6 +361,12 @@ inline const std::vector<Row>& dlss5() {
         heading(L"Speed"),
         choice("NrPreset", L"Model preset", choices::nr_preset, L"Preset B needs version 310.9.16 or newer."),
         slider("NrWorkingScale", L"Working scale", .1F, 1, .05F, Unit::percent),
+        choice("NrPacking", L"Experimental packing", choices::packing, L"Universal stereo submissions. Quad adds two reduced whole-eye views to the focus pair.", shown::layouts),
+        choice("NrVertical", L"Eye layout", choices::orientation, L"", shown::packed),
+        choice("NrHalfPeriphery", L"Periphery scale", choices::periphery_scale, L"Relative to each focus tile on both axes. Quad always uses the configured focus rectangle.", shown::four_tiles),
+        choice("NrWarp", L"Spatial mapping", choices::spatial, L"Warp uses the entire eye. Working scale sets its compressed size.", shown::warpable),
+        slider("NrWarpCore", L"Native center", .05F, .60F, .05F, Unit::percent, L"Limited to 75% of working scale.", shown::warped),
+        slider("NrWarpCurve", L"Warp falloff", 0, 1, .05F, Unit::percent, L"Higher values widen the transition and compress the edges more.", shown::warped),
         choice("NrPasses", L"Model passes", choices::passes, L"Each extra pass costs about as much as the first."),
         heading(L"Second pass"),
         part(toggle("NrPass2SameAsPass1", L"Same look as the first pass", L"", shown::has_pass<2>), read_same<2>, write_same<2>),
@@ -366,13 +382,13 @@ inline const std::vector<Row>& dlss5() {
         slider("NrPass3LocalStructureStrength", L"Local structure", 0, 2, .05F, Unit::percent, L"", shown::own_pass<3>),
         heading(L"Focus area"),
         when(shown::quad, note(L"This game draws separate views for the center. DLSS 5 runs on all of those and not on the outer ones.")),
-        toggle("NrFoveated", L"Foveated DLSS 5", L"Runs the model only where you look.", shown::not_quad),
+        toggle("NrFoveated", L"Foveated DLSS 5", L"Runs the model only where you look.", shown::optional_crop),
         toggle("NrUseSrFoveation", L"Use the shared focus area", L"", shown::nr_foveated),
         slider("NrWidth", L"Width", .2F, 1, .01F, Unit::percent, L"", shown::nr_own_region),
         slider("NrHeight", L"Height", .2F, 1, .01F, Unit::percent, L"", shown::nr_own_region),
         slider("NrTransitionWidth", L"Soft edge", 0, .3F, .005F, Unit::percent, L"", shown::nr_own_region),
-        slider("NrRoundness", L"Roundness", 0, 1, .05F, Unit::percent, L"Looks only; no effect on speed.", shown::nr_own_region),
-        with_view(toggle("NrAlignmentBorder", L"Show green border", L"Outlines the area in the headset.", shown::nr_foveated)),
+        slider("NrRoundness", L"Roundness", 0, 1, .05F, Unit::percent, L"Looks only; no effect on speed.", [](shown::V v){ return shown::nr_own_region(v) && !shown::packed(v); }),
+        with_view(toggle("NrAlignmentBorder", L"Show green border", L"Outlines the area in the headset.", [](shown::V v){ return shown::nr_foveated(v) && !shown::packed(v); })),
         heading(L"Debug"),
         choice("NrDepthConvention", L"Depth direction", choices::nr_depth_direction),
         slider("NrMotionScaleXMultiplier", L"Motion scale, sideways", -4, 4, .05F, Unit::times),

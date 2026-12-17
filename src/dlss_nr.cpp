@@ -1871,14 +1871,19 @@ FoveationCenter universal_static_center(const Settings& settings, std::uint32_t 
 }
 }  // namespace
 
-bool evaluate_universal_nr(const CheekyNrUniversalEyeV1& eye) noexcept {
+bool evaluate_universal_nr(const CheekyNrUniversalEyeV1& eye, bool atlas = false) noexcept {
     if (eye.eye > 1U || !eye.list || !eye.color || !eye.motion || !eye.width || !eye.height) return false;
     auto settings = universal_nr_settings();
     if (!nr_universal_active(settings)) return false;
     settings.nr_alignment_border_enabled = false;
+    if (atlas) {
+        settings.nr_foveated = false;
+        settings.nr_working_scale = 1;
+        settings.nr_motion_scale_x_multiplier = settings.nr_motion_scale_y_multiplier = 1;
+    }
     settings.eye_independent_coverage = false;
     DlssNrFrame frame{};
-    frame.view_id = universal_view_base | (eye.eye + 1U);
+    frame.view_id = universal_view_base | (eye.eye + (atlas ? 3U : 1U));
     frame.route = DlssNrRoute::universal;
     frame.command_list = eye.list;
     frame.color = eye.color;
@@ -1969,6 +1974,20 @@ void report_universal_nr(const CheekyNrUniversalStatusV1& status) noexcept {
 
 }  // namespace cheeky::foveated_dlss
 
+extern "C" __declspec(dllexport) bool __cdecl CheekyNR_LayoutV1(NrLayoutOptions* out) noexcept {
+    using namespace cheeky::foveated_dlss;
+    const auto s = universal_nr_settings();
+    const auto& l = s.nr_layout;
+    if (!out || !nr_universal_active(s) || (!l.packing && !l.warp)) return false;
+    *out = {l.packing, l.vertical, l.half_periphery, l.packing == 2 ? 0u : l.warp,
+        s.nr_working_scale, l.core, l.curve, s.nr_transition_width,
+        s.nr_motion_scale_x_multiplier, s.nr_motion_scale_y_multiplier};
+    return true;
+}
+extern "C" __declspec(dllexport) bool __cdecl CheekyNR_AtlasV1(const CheekyNrUniversalEyeV1* eye) noexcept {
+    return eye && eye->size == sizeof(*eye) && cheeky::foveated_dlss::evaluate_universal_nr(*eye, true);
+}
+
 extern "C" __declspec(dllexport) bool __cdecl CheekyNR_GetUniversalOptionsV1(CheekyNrUniversalOptionsV1* out) noexcept {
     using namespace cheeky::foveated_dlss;
     if (!out || !((out->abi == 3 && out->size == sizeof(*out)) ||
@@ -1988,7 +2007,7 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyNR_GetUniversalOptionsV1(Che
     }
     // Eye tracking or simulated gaze: the layer centers NR's own region on the
     // frame's projected gaze, with or without the game's DLSS views.
-    if (out->abi >= 3) out->follow_gaze = s.nr_foveated && s.center_mode != FoveationCenterMode::fixed &&
+    if (out->abi >= 3) out->follow_gaze = (s.nr_foveated || s.nr_layout.warp || s.nr_layout.packing == 2) && s.center_mode != FoveationCenterMode::fixed &&
         !gaze_fallback_preview_enabled(s) ? 1U : 0U;
     // FG's guide/color metadata carries SR placement and gaze when it matches SR.
     out->center_from_fg = s.fg.foveated && s.fg.match_sr_region && s.nr_foveated && s.nr_use_sr_foveation ? 1U : 0U;

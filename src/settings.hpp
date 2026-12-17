@@ -67,6 +67,11 @@ struct NrUniversalSettings {
     bool operator==(const NrUniversalSettings&) const = default;
 };
 
+struct NrLayoutSettings {
+    unsigned packing{}, vertical{}, half_periphery{1}, warp{};
+    float core{.20f}, curve{.5f};
+};
+
 struct Settings {
     struct FrameGeneration {
         bool enabled{false};
@@ -172,6 +177,7 @@ struct Settings {
     float nr_height{0.56F};
     float nr_roundness{0.0F};
     float nr_transition_width{0.08F};
+    NrLayoutSettings nr_layout{};
     float nr_working_scale{1.0F};
     std::uint32_t nr_preset{};
     std::uint32_t nr_style{};

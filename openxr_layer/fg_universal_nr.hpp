@@ -18,6 +18,8 @@
 #include "../shared/cheeky_nr_universal.hpp"
 #include "../shared/cheeky_fg_bridge.hpp"
 #include "../shared/cheeky_gpu_span.hpp"
+#include <memory>
+#include "nr_layout.hpp"
 #include "fg_timing.hpp"
 #include <array>
 #include <atomic>
@@ -52,6 +54,8 @@ struct UniversalNr12 {
         const char* reason{};
     };
 
+    layout::Pair layout_pair;
+    bool used_layout{};
     optical::Session12 flow[2],periphery[2];
     ComPtr<ID3D12Resource> vectors[2];
     ComPtr<ID3D12Resource> zero_motion,zero_motion_upload;
@@ -133,6 +137,7 @@ struct UniversalNr12 {
     bool commands(ID3D12Device* dev,ID3D12CommandQueue* q) noexcept {
         if(device.Get()!=dev||queue.Get()!=q){
             wait();for(auto& a:allocators)a.Reset();for(auto& l:lists)l.Reset();list=nullptr;fence.Reset();serial=0;device=dev;queue=q;
+            layout_pair = {};
             for(auto& v:vectors)v.Reset();
             zero_motion.Reset();zero_motion_upload.Reset();zero_motion_initialized=false;last_motion_mode=~0u;retained_raw={};
             spans[0]={};spans[1]={};spans_used=false;average={};frequency=0;q->GetTimestampFrequency(&frequency);
@@ -239,7 +244,15 @@ struct UniversalNr12 {
         if(format==DXGI_FORMAT_UNKNOWN){out.reason="Universal DLSS 5 cannot write this headset image format";return false;}
         if(!commands(in.device,in.queue)){out.reason="Universal DLSS 5 command allocation failed";return false;}
         retained_raw={in.previous_raw[0],in.previous_raw[1],in.current_raw[0],in.current_raw[1]};
-        const bool reset=in.reset||last_motion_mode!=opts.motion;
+        NrLayoutOptions layout_options;
+        const auto query = reinterpret_cast<NrLayoutQuery>(GetProcAddress(runtime,"CheekyNR_LayoutV1"));
+        const auto atlas = reinterpret_cast<CheekyNrEvaluateUniversalV1Fn>(GetProcAddress(runtime,"CheekyNR_AtlasV1"));
+        const bool custom = query && atlas && query(&layout_options);
+        const bool full_flow = custom && (layout_options.warp || layout_options.packing == 2);
+        CheekyNrUniversalEyeV1 pair[2]{};
+        if (!custom) layout_pair = {};
+        const bool reset=in.reset||last_motion_mode!=opts.motion||custom!=used_layout;
+        used_layout=custom;
         if(opts.motion==2&&!prepare_zero_motion()){out.reason="Universal DLSS 5 zero-vector allocation failed";close_all();return false;}
         struct EyeWork {unsigned w{},h{};OpticalConstants c{};bool flow{};ID3D12Resource* motion{};ID3D12Resource* depth{};
             unsigned motion_rect[4]{},depth_rect[4]{};float motion_scale[2]{1,1};bool game_motion{},game_depth{},depth_inverted{};
@@ -286,7 +299,7 @@ struct UniversalNr12 {
             // Flow window: the NR region (with the usual halo), widened to FG's
             // center when FG shares this flow.
             const bool share=opts.share_optical&&cheeky_fg_optical(g.center_method);
-            auto rect=opts.foveated?centered(opts.width,opts.height,e.center[0],e.center[1]):std::array<float,4>{0,0,1,1};
+            auto rect=opts.foveated&&!full_flow?centered(opts.width,opts.height,e.center[0],e.center[1]):std::array<float,4>{0,0,1,1};
             auto flow_eye=g;flow_eye.width=e.w;flow_eye.height=e.h;
             if(share)rect=bounds(rect,fg_center(g,e.w,e.h));
             else{flow_eye.optical.center_preset=opts.optical_preset;flow_eye.optical.center_percent=opts.optical_percent;flow_eye.optical.center_grid=opts.optical_grid;}
@@ -368,11 +381,27 @@ struct UniversalNr12 {
                     nr.depth_width=e.depth_rect[2];nr.depth_height=e.depth_rect[3];nr.depth_inverted=e.depth_inverted?1u:0u;}
                 nr.has_center=e.has_center?1u:0u;nr.center_u=e.center[0];nr.center_v=e.center[1];
                 nr.game_motion=e.game_motion?1u:0u;nr.shared_flow=out.shared[eye]?1u:0u;
-                out.evaluated[eye]=evaluate(&nr);
+                if (custom) {
+                    pair[eye] = nr;
+                    if (eye == 1 && pair[0].motion) {
+                        try {
+                            const bool success = layout_pair.record({in.device,list},pair,layout_options,opts,atlas);
+                            out.evaluated.fill(success);
+                            if (success) out.game_depth = work[0].game_depth || work[1].game_depth;
+                            else out.reason = "DLSS 5 layout rejected the stereo pair";
+                        } catch (...) {
+                            layout_pair.valid = false;
+                            out.reason = "DLSS 5 layout allocation or shader failure";
+                        }
+                    }
+                } else out.evaluated[eye]=evaluate(&nr);
                 out.game_motion|=e.game_motion;out.game_depth|=e.game_depth&&out.evaluated[eye];
-                if(!out.evaluated[eye]&&!out.reason)out.reason="DLSS-NR rejected this eye; see the DLSS-NR runtime state";
+                if(!custom&&!out.evaluated[eye]&&!out.reason)out.reason="DLSS-NR rejected this eye; see the DLSS-NR runtime state";
             }
-            if(e.flow)transition(list,vectors[eye].Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COMMON);
+            if (!custom || eye == 1) {
+                for (unsigned j=custom ? 0 : eye;j<=eye;++j)
+                    if (work[j].flow) transition(list,vectors[j].Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COMMON);
+            }
             if(stamped)spans[eye].end(list);
             submit(1+eye);
         }
@@ -381,6 +410,7 @@ struct UniversalNr12 {
         if(!submitted){out={};out.reason="Universal DLSS 5 recording failed";return false;}
         if(!good){out.color={};out.previous_copy={};out.shared={};out.periphery_shared={};}
         spans_used=timed&&out.evaluated[0]&&out.evaluated[1];
+        if (custom && !spans_used && (!submitted || !out.evaluated[0] || !out.evaluated[1])) layout_pair.valid=false;
         if(good)last_motion_mode=opts.motion;
         return good;
     }

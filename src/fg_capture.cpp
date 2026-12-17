@@ -343,7 +343,7 @@ static FgNrGuideRequest nr_guide_request(float u,float v) noexcept {
     if(!universal_nr_wants_game_guides())return r;
     const auto s=universal_nr_settings();
     r.motion=s.nr_universal.motion==1U;r.depth=s.nr_universal.depth!=2U;
-    if(!s.nr_foveated||!std::isfinite(u)||!std::isfinite(v))return r; // Whole eye.
+    if(s.nr_layout.warp||s.nr_layout.packing==2||!s.nr_foveated||!std::isfinite(u)||!std::isfinite(v))return r; // Whole eye.
     const bool from_fg=s.fg.foveated&&s.fg.match_sr_region&&s.nr_use_sr_foveation;
     const float margin=from_fg?0.f:.03f;
     const float w=std::clamp((s.nr_use_sr_foveation?s.width:s.nr_width)+2*margin,0.01f,1.f);
