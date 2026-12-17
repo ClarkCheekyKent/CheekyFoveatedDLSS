@@ -57,7 +57,7 @@ struct NrGuidePass {
         D3D12_DESCRIPTOR_RANGE ranges[2]{};
         ranges[0]={D3D12_DESCRIPTOR_RANGE_TYPE_SRV,2,0,0,0}; ranges[1]={D3D12_DESCRIPTOR_RANGE_TYPE_UAV,2,0,0,2};
         D3D12_ROOT_PARAMETER params[2]{}; params[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; params[0].DescriptorTable={2,ranges};
-        params[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; params[1].Constants={0,0,sizeof(NrGuideConstants)/4};
+        params[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; params[1].Constants={0,0,sizeof(D3DNrGuideConstants)/4};
         D3D12_ROOT_SIGNATURE_DESC rd{}; rd.NumParameters=2; rd.pParameters=params;
         Ptr<ID3DBlob> blob,errors;
         if (FAILED(D3D12SerializeRootSignature(&rd,D3D_ROOT_SIGNATURE_VERSION_1,&blob,&errors)) ||
@@ -81,6 +81,10 @@ struct NrGuidePass {
     }
     void dispatch(ID3D12GraphicsCommandList* list, const NrGuideConstants& c,
         D3D12_RESOURCE_STATES mv_state, D3D12_RESOURCE_STATES depth_state) {
+        dispatch(list, D3DNrGuideConstants{c}, mv_state, depth_state);
+    }
+    void dispatch(ID3D12GraphicsCommandList* list, const D3DNrGuideConstants& c,
+        D3D12_RESOURCE_STATES mv_state, D3D12_RESOURCE_STATES depth_state) {
         const auto barrier=[&](ID3D12Resource* r,D3D12_RESOURCE_STATES a,D3D12_RESOURCE_STATES b) {
             if(a==b) return;
             D3D12_RESOURCE_BARRIER v{};v.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -93,7 +97,7 @@ struct NrGuidePass {
         barrier(motion.Get(),read,write);barrier(depth.Get(),read,write);
         list->SetDescriptorHeaps(1,heap.GetAddressOf());list->SetComputeRootSignature(root.Get());list->SetPipelineState(pipeline.Get());
         list->SetComputeRootDescriptorTable(0,heap->GetGPUDescriptorHandleForHeapStart());
-        list->SetComputeRoot32BitConstants(1,sizeof(c)/4,&c,0);list->Dispatch((c.output[0]+7)/8,(c.output[1]+7)/8,1);
+        list->SetComputeRoot32BitConstants(1,sizeof(c)/4,&c,0);list->Dispatch((c.guide.output[0]+7)/8,(c.guide.output[1]+7)/8,1);
         barrier(motion.Get(),write,read);barrier(depth.Get(),write,read);
         barrier(source_motion.Get(),read,mv_state);
         if(source_depth.Get()!=source_motion.Get()) barrier(source_depth.Get(),read,depth_state);

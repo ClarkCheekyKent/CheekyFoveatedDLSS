@@ -706,9 +706,93 @@ void verify_nr_reset_isolation(void (*command)(const char*), bool lower_hook) {
             readback->Unmap(0,nullptr);
         }
     }
+    // At reduced scale the HDR toggle selects the full-resolution base or
+    // the model-grid base. Both still preserve values above SDR white.
+    check(color_upload->Map(0,nullptr,&mapped), "Map reduced HDR NR color");
+    for (unsigned y = 0; y < color_desc.Height; ++y) {
+        auto* row = reinterpret_cast<DirectX::PackedVector::HALF*>(
+            static_cast<std::byte*>(mapped) + color_fp.Offset + y*color_fp.Footprint.RowPitch);
+        for (unsigned x = 0; x < color_desc.Width; ++x)
+            row[4*x] = DirectX::PackedVector::XMConvertFloatToHalf(x % 2 ? 8.F : 4.F);
+    }
+    color_upload->Unmap(0,nullptr);
+    transition_resource(color_dst.pResource,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
+    f.list->CopyTextureRegion(&color_dst,0,0,0,&color_src,nullptr);
+    transition_resource(color_dst.pResource,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    unsigned reduced_width{};
+    for (bool preserve : {false, true}) {
+        command(preserve ? "1\n96\nset\nNrGameResidual=true"
+            : "1\n96\nset\nNrGameResidual=false\nNrWorkingScale=0.15\nNrPaperWhiteScale=0.25");
+        evaluate(0);
+        require(evaluation_order == "NS" && sr_inputs.size() == 1 &&
+            sr_inputs[0].color != f.textures12[0].Get(), "Reduced HDR NR did not substitute input");
+        if (!preserve) reduced_width = nr_motion_width;
+        else require(reduced_width == nr_motion_width && nr_reset == 0,
+            "HDR residual toggle changed the model resolution or history");
+        auto readback=make_buffer(256,D3D12_HEAP_TYPE_READBACK);
+        D3D12_TEXTURE_COPY_LOCATION from{}, to{};
+        from.pResource=sr_inputs[0].color; from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        to.pResource=readback.Get(); to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        to.PlacedFootprint.Footprint={DXGI_FORMAT_R16G16B16A16_FLOAT,1,1,1,256};
+        const D3D12_BOX pixel{0,0,0,1,1,1};
+        transition_resource(from.pResource,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_SOURCE);
+        f.list->CopyTextureRegion(&to,0,0,0,&from,&pixel);
+        transition_resource(from.pResource,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        f.finish_gpu(); check(readback->Map(0,nullptr,&mapped), "Map reduced HDR NR result");
+        const auto* result = static_cast<const DirectX::PackedVector::HALF*>(mapped);
+        require(std::abs(DirectX::PackedVector::XMConvertHalfToFloat(result[0]) - (preserve ? 4.F : 6.F)) < .01F &&
+            DirectX::PackedVector::XMConvertHalfToFloat(result[3]) == .25F,
+            "HDR residual toggle did not select the expected detail level");
+        readback->Unmap(0,nullptr);
+    }
+    auto* post_sr = f.textures12[3].Get();
+    const auto post_desc = post_sr->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT post_footprint{};
+    UINT64 post_bytes{};
+    f.device->GetCopyableFootprints(&post_desc, 0, 1, 0, &post_footprint, nullptr, nullptr, &post_bytes);
+    auto post_upload = make_buffer(post_bytes, D3D12_HEAP_TYPE_UPLOAD);
+    check(post_upload->Map(0,nullptr,&mapped), "Map post-SR HDR NR color");
+    for (unsigned y = 0; y < post_desc.Height; ++y) {
+        auto* row = reinterpret_cast<DirectX::PackedVector::HALF*>(
+            static_cast<std::byte*>(mapped) + post_footprint.Offset + y*post_footprint.Footprint.RowPitch);
+        for (unsigned x = 0; x < post_desc.Width; ++x) {
+            row[4*x] = DirectX::PackedVector::XMConvertFloatToHalf(x % 2 ? 8.F : 4.F);
+            row[4*x+1] = DirectX::PackedVector::XMConvertFloatToHalf(2.F);
+            row[4*x+2] = DirectX::PackedVector::XMConvertFloatToHalf(.75F);
+            row[4*x+3] = DirectX::PackedVector::XMConvertFloatToHalf(.25F);
+        }
+    }
+    post_upload->Unmap(0,nullptr);
+    auto post_readback = make_buffer(256, D3D12_HEAP_TYPE_READBACK);
+    D3D12_TEXTURE_COPY_LOCATION post_src{}, post_dst{}, post_pixel{};
+    post_src.pResource=post_upload.Get(); post_src.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    post_src.PlacedFootprint=post_footprint;
+    post_dst.pResource=post_sr; post_dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    post_pixel.pResource=post_readback.Get(); post_pixel.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    post_pixel.PlacedFootprint.Footprint={DXGI_FORMAT_R16G16B16A16_FLOAT,1,1,1,256};
+    const D3D12_BOX first_pixel{0,0,0,1,1,1};
+    for (bool preserve : {false, true}) {
+        command(preserve ? "1\n96\nset\nNrGameResidual=true"
+            : "1\n96\nset\nNrGameResidual=false\nNrProcessingOrder=0");
+        transition_resource(post_sr,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_DEST);
+        f.list->CopyTextureRegion(&post_dst,0,0,0,&post_src,nullptr);
+        transition_resource(post_sr,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        evaluate(0);
+        require(evaluation_order == "SN" && nr_motion_width == 38, "After NR did not use the reduced HDR model grid");
+        transition_resource(post_sr,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+        f.list->CopyTextureRegion(&post_pixel,0,0,0,&post_dst,&first_pixel);
+        transition_resource(post_sr,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        f.finish_gpu(); check(post_readback->Map(0,nullptr,&mapped), "Map post-SR HDR NR result");
+        const auto* result = static_cast<const DirectX::PackedVector::HALF*>(mapped);
+        const auto red = DirectX::PackedVector::XMConvertHalfToFloat(result[0]);
+        require((preserve ? red == 4.F && nr_reset == 0 : red > 7.F && red < 8.F) &&
+            DirectX::PackedVector::XMConvertHalfToFloat(result[3]) == .25F,
+            "After NR did not switch HDR detail without losing highlights or alpha");
+        post_readback->Unmap(0,nullptr);
+    }
     f.params.Set("ExposureTexture", previous_exposure);
     f.params.Set("DLSS.Feature.Create.Flags", 2U);
-    command("1\n96\nset\nNrPaperWhiteScale=1");
+    command("1\n96\nset\nNrPaperWhiteScale=1\nNrGameResidual=false\nNrWorkingScale=1\nNrProcessingOrder=1");
     copy_nr_color(false);
     // Exercise the production feature cache through the fake NVIDIA runtime:
     // warm two toggle states, then churn dimensions without growing live features.
@@ -797,7 +881,23 @@ void verify_nr_reset_isolation(void (*command)(const char*), bool lower_hook) {
     evaluate(0);
     expect_input(true, 1, "Reenabling NR after cache cleanup did not reset SR input history");
     require(evaluation_order == "NS" && nr_reset == 1, "Reenabled NR did not recreate/reset its feature");
-    command("1\n96\nset\nNrEnabled=false");
+    unsigned after_warp_width{};
+    for (bool before : {false, true}) {
+        const auto warp = std::string("1\n96\nset\nNrGameWarp=true\nNrGameResidual=true\nNrFoveated=false\n")
+            + "NrWarpCore=0.10\nNrWarpDistance=0.45\nNrWarpStrength=0.65\nNrWorkingScale=1\nNrProcessingOrder="
+            + (before ? "1" : "0");
+        command(warp.c_str());
+        evaluate(0);
+        require(evaluation_order == (before ? "NS" : "SN") && nr_reset == 1,
+            "Game warp ran out of order or reused the old model history");
+        if (before) require(nr_motion_width < after_warp_width && nr_motion_width > 32,
+            "Before warp should work in the smaller render-pixel domain");
+        else { after_warp_width = nr_motion_width; require(after_warp_width < 128 && after_warp_width > 32,
+            "After warp did not reduce the model input"); }
+        evaluate(0);
+        require(nr_reset == 0, "A stable in-game warp reset history");
+    }
+    command("1\n96\nset\nNrEnabled=false\nNrGameWarp=false\nNrGameResidual=false");
     evaluate(0);
     expect_input(false, 1, "Second disable lost the processed-to-raw SR reset");
     require(nr_creates() == nr_releases(), "Second disable retained completed NVIDIA features");

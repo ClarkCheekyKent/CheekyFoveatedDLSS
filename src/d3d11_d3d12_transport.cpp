@@ -1664,7 +1664,7 @@ bool evaluate_d3d11_via_d3d12(
     }
 
     bool has_nr_center{}, nr_gaze_reset{};
-    if (settings.nr_enabled && settings.nr_foveated) {
+    if (settings.nr_enabled && !nr_eye_tracking_disabled(nr_settings) && (settings.nr_foveated || nr_game_warp(settings))) {
         if (settings.enabled) {
             has_nr_center = true;
             nr_gaze_reset = gaze_reset;
@@ -2357,7 +2357,7 @@ bool evaluate_d3d11_via_d3d12(
     auto composite_settings = effective_settings;
     if (nr_before && settings.nr_alignment_border_enabled) {
         DlssNrGeometry border{};
-        if (calculate_dlss_nr_geometry(nr_settings, render_width, render_height, border, has_nr_center ? &nr_center : nullptr)) {
+        if (calculate_dlss_nr_geometry(nr_settings, render_width, render_height, border, has_nr_center ? &nr_center : nullptr, true)) {
             const auto x = scale_range(border.base_x, border.width, out_width, render_width);
             const auto y = scale_range(border.base_y, border.height, out_height, render_height);
             composite_settings.nr_border_x = x.base;

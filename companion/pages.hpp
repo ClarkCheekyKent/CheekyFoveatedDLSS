@@ -185,14 +185,17 @@ inline bool universal(V v) { return value_of(v, "NrProcessingOrder") == 2; }
 inline bool layouts(V v) { return universal(v) && !quad(v); }
 inline bool packed(V v) { return layouts(v) && value_of(v,"NrPacking") != 0; }
 inline bool four_tiles(V v) { return layouts(v) && value_of(v,"NrPacking") == 2; }
-inline bool residual(V v) { return layouts(v) && is_on(v, "NrResidual"); }
+inline bool game_nr(V v) { return !universal(v) && !quad(v); }
+inline bool residual(V v) { return is_on(v, universal(v) ? "NrResidual" : "NrGameResidual"); }
 inline bool warpable(V v) { return layouts(v) && !four_tiles(v); }
-inline bool warped(V v) { return warpable(v) && value_of(v,"NrWarp") == 1; }
-inline bool preserve_detail_available(V v) {
-    return layouts(v) && (warped(v) || four_tiles(v) || value_of(v, "NrWorkingScale") < 1.0);
+inline bool warped(V v) {
+    return (warpable(v) && is_on(v,"NrWarp")) || (game_nr(v) && is_on(v,"NrGameWarp"));
 }
+inline bool detail_useful(V v) { return warped(v) || four_tiles(v) || value_of(v, "NrWorkingScale") < 1.0; }
+inline bool preserve_detail_available(V v) { return layouts(v) && detail_useful(v); }
+inline bool game_detail_available(V v) { return game_nr(v) && detail_useful(v); }
 inline bool whole_eye_residual(V v) {
-    return preserve_detail_available(v) && residual(v) && !four_tiles(v) && !warped(v) && !is_on(v, "NrFoveated");
+    return (preserve_detail_available(v) || game_detail_available(v)) && residual(v) && !four_tiles(v) && !warped(v) && !is_on(v, "NrFoveated");
 }
 inline bool nr_flow(V v) { return universal(v) && value_of(v, "NrUniversalMotion") == 0; }
 inline bool nr_can_share(V v) { return nr_flow(v) && is_on(v, "FgEnabled") && center_flow(v); }
@@ -376,6 +379,7 @@ inline const std::vector<Row>& dlss5() {
         choice("NrPacking", L"Eye packing", choices::packing, L"Combine eye frames into one DLSS-NR call.", shown::layouts),
         choice("NrVertical", L"Eye Packing Layout", choices::orientation, L"How the eye frames are packed together into one call.", shown::packed),
         toggle("NrResidual", L"Preserve native detail", L"Applies DLSS-NR changes while retaining native detail. In Packed quad this applies to the periphery.", shown::preserve_detail_available),
+        toggle("NrGameResidual", L"Preserve native detail", L"Applies DLSS-NR changes while retaining the game's original detail.", shown::game_detail_available),
         when(shown::whole_eye_residual, note(L"Uses the whole eye. Start with Working scale at 35%.")),
         choice("NrPasses", L"Model passes", choices::passes, L"Each extra pass costs about as much as the first."),
         heading(L"Second pass"),
@@ -391,7 +395,10 @@ inline const std::vector<Row>& dlss5() {
         slider("NrPass3LocalToneStrength", L"Local tone", 0, 2, .05F, Unit::percent, L"", shown::own_pass<3>),
         slider("NrPass3LocalStructureStrength", L"Local structure", 0, 2, .05F, Unit::percent, L"", shown::own_pass<3>),
         heading(L"DLSS-NR Area"),
+        toggle("NrDisableEyeTracking", L"Disable eye tracking for DLSS-NR", L"Keeps the DLSS-NR area fixed while the other features can still follow your eyes.",
+            [](shown::V v){ return value_of(v, "CenterMode") == 1; }),
         choice("NrWarp", L"Area mode", choices::spatial, L"Warp compresses the image around the focus area. Set Focus area follows in the Headset tab to use eye tracking.", shown::warpable),
+        choice("NrGameWarp", L"Area mode", choices::spatial, L"Warp compresses the image around the focus area before DLSS-NR. Eye tracking uses the Headset settings.", shown::game_nr),
         slider("NrWarpCore", L"Focus area", 0, .60F, .01F, Unit::percent,
             L"Width and height of the unwarped center. At 0%, compression begins at gaze. A smaller focus area improves performance.", shown::warped),
         slider("NrWarpDistance", L"Warp distance", 0, 1, .05F, Unit::percent,

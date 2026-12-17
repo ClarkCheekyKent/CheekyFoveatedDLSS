@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include "../shared/nr_warp.hpp"
 namespace cheeky::foveated_dlss {
 struct CodecConstants {
         std::uint32_t size[2];
@@ -21,12 +22,19 @@ struct CodecConstants {
         float mask_bounds[4][4];
     };
     static_assert(sizeof(CodecConstants) == 40U * sizeof(std::uint32_t));
+struct D3DCodecConstants {
+    CodecConstants codec{};
+    NrWarpAxis x{}, y{};
+};
+static_assert(sizeof(D3DCodecConstants) == 56U * sizeof(std::uint32_t));
 inline constexpr char nr_codec_shader[] = R"(
 Texture2D<float4> Source0 : register(t0);
 Texture2D<float4> Source1 : register(t1);
 Texture2D<float4> Source2 : register(t2);
 #ifndef __spirv__
 Texture2D<float4> GameExposure : register(t3);
+Texture2D<float4> HdrWorkingColor : register(t4);
+RWTexture2D<float4> OutHdrWorkingColor : register(u2);
 #endif
 RWTexture2D<float4> Output0 : register(u0);
 RWTexture2D<float4> Output1 : register(u1);
@@ -49,8 +57,11 @@ cbuffer CodecConstants : register(b0) {
     uint ShowAlignmentBorder;
     uint MaskCount;
     float ExposureWhiteMultiplier;
-    uint ExposurePadding;
+    uint LayoutFlags;
     float4 MaskBounds[4];
+#ifndef __spirv__
+    Axis WarpX, WarpY;
+#endif
 };
 
 float FoveationShapeDistance(float2 pixel) {
@@ -169,6 +180,19 @@ float4 LoadSource2Bilinear(float2 position, uint2 dimensions) {
     );
 }
 
+#ifndef __spirv__
+float3 LoadHdrWorkingColor(float2 position) {
+    const int2 first = int2(floor(position));
+    const float2 fraction = frac(position);
+    const int2 high = int2(ProxySize) - 1;
+    const float3 a = HdrWorkingColor.Load(int3(clamp(first, 0, high), 0)).rgb;
+    const float3 b = HdrWorkingColor.Load(int3(clamp(first + int2(1, 0), 0, high), 0)).rgb;
+    const float3 c = HdrWorkingColor.Load(int3(clamp(first + int2(0, 1), 0, high), 0)).rgb;
+    const float3 d = HdrWorkingColor.Load(int3(clamp(first + 1, 0, high), 0)).rgb;
+    return lerp(lerp(a, b, fraction.x), lerp(c, d, fraction.x), fraction.y);
+}
+#endif
+
 float3 UpgradeToneMap(float3 original, float3 proxy, float3 neural) {
     // Apply the model's change to the original HDR color. Scaling the model
     // output by luminance loses HDR chroma when the SDR proxy clips a channel,
@@ -182,10 +206,12 @@ void EncodeMain(uint3 dispatch_id : SV_DispatchThreadID) {
         Output0[dispatch_id.xy] = Source0.Load(int3(SourceBase + dispatch_id.xy, 0));
     }
     if (all(dispatch_id.xy < ProxySize)) {
-        const float2 source_position =
-            float2(SourceBase) +
-            (float2(dispatch_id.xy) + 0.5) * float2(SourceSize) /
-            float2(ProxySize) - 0.5;
+        const float2 working = float2(dispatch_id.xy) + 0.5;
+        float2 local = working * float2(SourceSize) / float2(ProxySize);
+#ifndef __spirv__
+        if (LayoutFlags & 1) local = float2(inverse(working.x, WarpX), inverse(working.y, WarpY));
+#endif
+        const float2 source_position = float2(SourceBase) + local - 0.5;
         const float4 proxy_source = LoadSource0Bilinear(
             source_position,
             SourceBase,
@@ -197,6 +223,9 @@ void EncodeMain(uint3 dispatch_id : SV_DispatchThreadID) {
         );
         const float3 encoded = HdrMode != 0 ? SrgbEncode(linear_color) : proxy_source.rgb;
         Output1[dispatch_id.xy] = float4(encoded, proxy_source.a);
+#ifndef __spirv__
+        if (LayoutFlags & 4) OutHdrWorkingColor[dispatch_id.xy] = proxy_source;
+#endif
     }
 }
 
@@ -224,42 +253,77 @@ void DecodeMain(uint3 dispatch_id : SV_DispatchThreadID) {
         abs(FoveationShapeDistance(float2(dispatch_id.xy) + float2(0.0, 1.0)) -
             distance_from_center)
     );
-    const bool alignment_border = ShowAlignmentBorder != 0U &&
+    bool alignment_border = ShowAlignmentBorder != 0U &&
         inside_region && distance_from_center <= 1.0 &&
         distance_from_center >= 1.0 - 5.0 * distance_per_pixel;
+#ifndef __spirv__
+    const bool warp = (LayoutFlags & 1) != 0;
+    const float2 local = float2(dispatch_id.xy) - float2(RegionBase) + .5;
+    if (warp) {
+        const float2 near = local - float2(WarpX.start,WarpY.start);
+        const float2 far = float2(WarpX.end,WarpY.end) - local;
+        alignment_border = ShowAlignmentBorder && all(near >= 0) && all(far >= 0) && min(min(near.x,near.y),min(far.x,far.y)) < 2;
+    }
+#endif
     if (alignment_border) {
         Output0[SourceBase + dispatch_id.xy] = float4(0.0, 1.0, 0.0, 1.0);
         return;
     }
     const float normalized_feather = FoveationFeather /
         max(0.0001, min(FoveationWidth, FoveationHeight));
-    const float foveation_weight = FoveationFeather <= 0.0
+    float foveation_weight = FoveationFeather <= 0.0
         ? (distance_from_center <= 1.0 ? 1.0 : 0.0)
         : 1.0 - smoothstep(
             max(0.0, 1.0 - normalized_feather),
             1.0,
             distance_from_center
         );
+#ifndef __spirv__
+    if (warp) {
+        foveation_weight = 1;
+        if (FoveationFeather > 0 && WarpX.nearTransition + WarpX.farTransition + WarpY.nearTransition + WarpY.farTransition > 0) {
+            const float2 near_width = max(1, FoveationFeather * float2(WarpX.nearTransition,WarpY.nearTransition));
+            const float2 far_width = max(1, FoveationFeather * float2(WarpX.farTransition,WarpY.farTransition));
+            const float2 blend = min(smoothstep(0, near_width, local),
+                smoothstep(0, far_width, float2(RegionSize) - local));
+            foveation_weight = min(blend.x, blend.y);
+        }
+    }
+#endif
     if (!inside_region || foveation_weight <= 0.0) {
         Output0[SourceBase + dispatch_id.xy] = original_sample;
         return;
     }
-    const float2 proxy_position =
+    float2 proxy_position =
         (float2(dispatch_id.xy - RegionBase) + 0.5) * float2(ProxySize) /
         float2(RegionSize) - 0.5;
+#ifndef __spirv__
+    if (warp) proxy_position = float2(forward(local.x, WarpX), forward(local.y, WarpY)) - .5;
+#endif
     const float4 proxy_sample = LoadSource1Bilinear(proxy_position, ProxySize);
     const float4 neural_sample = LoadSource2Bilinear(proxy_position, ProxySize);
     if (HdrMode == 0) {
-        const float4 processed = float4(lerp(original_sample.rgb, neural_sample.rgb,
+        float3 target = neural_sample.rgb;
+#ifndef __spirv__
+        if (LayoutFlags & 2) target = original_sample.rgb + (neural_sample.rgb - proxy_sample.rgb);
+#endif
+        const float4 processed = float4(lerp(original_sample.rgb, target,
             TransferStrength * ColorStrength), original_sample.a);
         Output0[SourceBase + dispatch_id.xy] = lerp(original_sample, processed, foveation_weight);
         return;
     }
-    const float3 original = original_sample.rgb / CodecWhite();
+    const float white = CodecWhite();
+    const float3 original = original_sample.rgb / white;
+    float3 base = original;
+#ifndef __spirv__
+    // The reduced linear image retains its HDR headroom even if the model's
+    // SDR proxy clips. The toggle selects which image receives the edit.
+    if (LayoutFlags & 4) base = LoadHdrWorkingColor(proxy_position) / white;
+#endif
     const float3 proxy = SrgbDecode(proxy_sample.rgb);
     const float3 neural = SrgbDecode(neural_sample.rgb);
-    const float3 upgraded = UpgradeToneMap(original, proxy, neural);
-    const float3 decoded = lerp(original, upgraded, ColorStrength) * CodecWhite();
+    const float3 upgraded = UpgradeToneMap(base, proxy, neural);
+    const float3 decoded = lerp(original, upgraded, ColorStrength) * white;
     const float4 processed = float4(decoded, original_sample.a);
     Output0[SourceBase + dispatch_id.xy] = lerp(original_sample, processed, foveation_weight);
 }

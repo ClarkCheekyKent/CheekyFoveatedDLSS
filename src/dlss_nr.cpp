@@ -138,6 +138,7 @@ struct GpuResources {
     ID3D12Resource* game_output{};
     ID3D12Resource* original_output{};
     ID3D12Resource* color_proxy{};
+    ID3D12Resource* hdr_working_color{}; // Unclipped color on the model grid, for direct HDR reconstruction.
     ID3D12Resource* neural_output{};
     // Alternate model output, created only once a frame chains model passes.
     ID3D12Resource* pass_output{};
@@ -214,6 +215,7 @@ void release_gpu(GpuResources& gpu) noexcept {
     release(gpu.descriptors);
     release(gpu.pass_output);
     release(gpu.neural_output);
+    release(gpu.hdr_working_color);
     release(gpu.color_proxy);
     release(gpu.original_output);
     release(gpu.game_output);
@@ -585,6 +587,7 @@ std::atomic<bool> retry_requested{};
     const std::uint32_t working_width,
     const std::uint32_t working_height,
     GpuResources& gpu,
+    bool reduced_hdr,
     const GpuResources* shared = nullptr
 ) noexcept {
     ID3D12Device* device{};
@@ -659,6 +662,12 @@ std::atomic<bool> retry_requested{};
             );
             if (FAILED(result)) return fail("CreateCommittedResource", result);
         }
+        if (reduced_hdr) {
+            result = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&gpu.hdr_working_color));
+            if (FAILED(result)) return fail("CreateCommittedResource(HDR working color)", result);
+            gpu.hdr_working_color->SetName(L"Cheeky DLSS-NR HDR working color");
+        }
         gpu.original_output->SetName(L"Cheeky DLSS-NR original HDR output");
         gpu.color_proxy->SetName(L"Cheeky DLSS-NR color proxy");
         gpu.neural_output->SetName(L"Cheeky DLSS-NR neural output");
@@ -666,7 +675,7 @@ std::atomic<bool> retry_requested{};
 
     D3D12_DESCRIPTOR_HEAP_DESC descriptor_heap{};
     descriptor_heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    descriptor_heap.NumDescriptors = 9U;
+    descriptor_heap.NumDescriptors = 11U;
     descriptor_heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     result = device->CreateDescriptorHeap(
         &descriptor_heap,
@@ -724,6 +733,10 @@ std::atomic<bool> retry_requested{};
     exposure_srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     exposure_srv.Texture2D.MipLevels = 1;
     device->CreateShaderResourceView(gpu.exposure.Get(), &exposure_srv, cpu);
+    cpu.ptr += gpu.descriptor_size;
+    device->CreateShaderResourceView(gpu.hdr_working_color, &fp16_srv, cpu);
+    cpu.ptr += gpu.descriptor_size;
+    device->CreateUnorderedAccessView(gpu.hdr_working_color, nullptr, &fp16_uav, cpu);
 
     if (shared && shared->root_signature && shared->border_pipeline &&
         (gpu.border_only || (shared->encode_pipeline && shared->decode_pipeline))) {
@@ -735,17 +748,20 @@ std::atomic<bool> retry_requested{};
         }
         cleanup(); return true;
     }
-    D3D12_DESCRIPTOR_RANGE ranges[3]{};
+    D3D12_DESCRIPTOR_RANGE ranges[4]{};
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[0].NumDescriptors = 3U;
     ranges[0].BaseShaderRegister = 0U;
     ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
     ranges[1].NumDescriptors = 2U;
     ranges[1].BaseShaderRegister = 0U;
-    ranges[2] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1U, 3U, 0U, 0U};
-    D3D12_ROOT_PARAMETER root_parameters[4]{};
+    ranges[2] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2U, 3U, 0U, 0U};
+    ranges[3] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1U, 2U, 0U, 0U};
+    D3D12_ROOT_PARAMETER root_parameters[5]{};
     root_parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     root_parameters[3].DescriptorTable = {1U, &ranges[2]};
+    root_parameters[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    root_parameters[4].DescriptorTable = {1U, &ranges[3]};
     root_parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     root_parameters[0].DescriptorTable.NumDescriptorRanges = 1U;
     root_parameters[0].DescriptorTable.pDescriptorRanges = &ranges[0];
@@ -754,9 +770,9 @@ std::atomic<bool> retry_requested{};
     root_parameters[1].DescriptorTable.pDescriptorRanges = &ranges[1];
     root_parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     root_parameters[2].Constants.ShaderRegister = 0U;
-    root_parameters[2].Constants.Num32BitValues = 40U;
+    root_parameters[2].Constants.Num32BitValues = sizeof(D3DCodecConstants) / sizeof(std::uint32_t);
     D3D12_ROOT_SIGNATURE_DESC root_desc{};
-    root_desc.NumParameters = 4U;
+    root_desc.NumParameters = 5U;
     root_desc.pParameters = root_parameters;
     result = D3D12SerializeRootSignature(
         &root_desc,
@@ -816,8 +832,10 @@ std::atomic<bool> retry_requested{};
     const bool border_only = false
 ) noexcept {
     auto* exposure = debug_exposure_supported(debug_exposure) ? debug_exposure.texture : nullptr;
+    const bool reduced_hdr = !border_only && frame.route != DlssNrRoute::universal &&
+        (frame.create_flags & 1U) && (region.warp || working_width != region.width || working_height != region.height);
     for (auto& gpu : view.gpu_resources) {
-        if (gpu.exposure.Get() != exposure) continue;
+        if (gpu.exposure.Get() != exposure || bool(gpu.hdr_working_color) != reduced_hdr) continue;
         if (gpu.border_only == border_only && gpu.game_output == frame.color &&
             (border_only || (gpu.width == region.width && gpu.height == region.height &&
             gpu.working_width == working_width && gpu.working_height == working_height &&
@@ -831,7 +849,7 @@ std::atomic<bool> retry_requested{};
     // Rebind rotating inputs only after every recording referencing the old
     // descriptors is complete. Keep the intermediate textures and pipelines.
     for (auto& gpu : view.gpu_resources) {
-        if (gpu.border_only != border_only || (!border_only &&
+        if (gpu.border_only != border_only || bool(gpu.hdr_working_color) != reduced_hdr || (!border_only &&
             (gpu.width != region.width || gpu.height != region.height ||
              gpu.working_width != working_width || gpu.working_height != working_height))) continue;
         gpu.uses.collect();
@@ -902,7 +920,7 @@ std::atomic<bool> retry_requested{};
             region,
             working_width,
             working_height,
-            gpu, shared
+            gpu, reduced_hdr, shared
         ) || (!border_only && !gpu.guides.initialize(frame.motion_vectors, frame.depth, working_width, working_height, shared ? &shared->guides : nullptr))) {
         release_gpu(gpu);
         view.gpu_resources.pop_back();
@@ -997,7 +1015,11 @@ void dispatch_codec(
     auto exposure_handle = gpu.descriptors->GetGPUDescriptorHandleForHeapStart();
     exposure_handle.ptr += 8ULL * gpu.descriptor_size;
     frame.command_list->SetComputeRootDescriptorTable(3U, exposure_handle);
-    CodecConstants constants{
+    exposure_handle.ptr += 2ULL * gpu.descriptor_size;
+    frame.command_list->SetComputeRootDescriptorTable(4U, exposure_handle);
+    D3DCodecConstants data;
+    auto& constants = data.codec;
+    constants = {
         {width, height},
         {width, height},
         {region.base_x, region.base_y},
@@ -1021,7 +1043,16 @@ void dispatch_codec(
     if (gpu.exposure) transition(frame.command_list, gpu.exposure.Get(), exposure_state,
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     std::memcpy(constants.mask_bounds, region.mask.bounds, sizeof(constants.mask_bounds));
-    frame.command_list->SetComputeRoot32BitConstants(2U, 40U, &constants, 0U);
+    if (region.warp) {
+        data.x = region.warp_x;
+        data.y = region.warp_y;
+        constants.padding[1] = 1;
+    }
+    if (settings.nr_processing_order != NrProcessingOrder::universal && settings.nr_layout.game_residual)
+        constants.padding[1] |= 2;
+    if (gpu.hdr_working_color && !settings.nr_layout.game_residual)
+        constants.padding[1] |= 4;
+    frame.command_list->SetComputeRoot32BitConstants(2U, sizeof(data) / sizeof(std::uint32_t), &data, 0U);
     const auto dispatch_width = (std::max)(width, gpu.working_width);
     const auto dispatch_height = (std::max)(height, gpu.working_height);
     frame.command_list->Dispatch(
@@ -1075,6 +1106,11 @@ bool evaluate_dlss_nr(
     if (input_frame.route != DlssNrRoute::universal && universal_nr_requested()) return false;
     auto frame = input_frame;
     auto settings = input_settings;
+    if (frame.route != DlssNrRoute::universal && nr_eye_tracking_disabled(settings)) {
+        frame.has_center = false;
+        frame.has_shared_sr_crop = false;
+        settings.center_mode = FoveationCenterMode::fixed;
+    }
     if (!resolve_afw_nr_coverage(frame, settings)) { skip_dlss_nr_history(frame.view_id); return false; }
     AfwPrivateWorkScope private_work;
     std::lock_guard execution_lock(calibration12_execution_mutex());
@@ -1089,6 +1125,12 @@ bool evaluate_dlss_nr(
     if (!settings.nr_enabled) {
         diagnostics.state = DlssNrState::disabled;
         for (auto& view : views) view.was_enabled = false;
+        return false;
+    }
+    if (nr_game_warp(settings) && settings.nr_layout.core == 0 && settings.nr_layout.warp_distance == 0) {
+        diagnostics.state = DlssNrState::waiting;
+        diagnostics.skip_reason = "DLSS-NR warp has no coverage";
+        for (auto& view : views) if (view.view_id == frame.view_id) view.was_enabled = false;
         return false;
     }
     diagnostics.output_width = frame.output_width;
@@ -1176,10 +1218,11 @@ bool evaluate_dlss_nr(
         frame.has_shared_sr_crop ? &frame.shared_sr_crop : nullptr,
         frame.input_width,
         frame.input_height,
-        frame.has_center ? &frame.center : nullptr
+        frame.has_center ? &frame.center : nullptr,
+        frame.route != DlssNrRoute::universal
     );
-    const auto working_width = scaled_extent(region.width, settings.nr_working_scale);
-    const auto working_height = scaled_extent(region.height, settings.nr_working_scale);
+    const auto working_width = region.warp ? region.warp_width : scaled_extent(region.width, settings.nr_working_scale);
+    const auto working_height = region.warp ? region.warp_height : scaled_extent(region.height, settings.nr_working_scale);
     NrRegion codec_region = region;
     const auto resource_base = dlss_nr_resource_base(
         region.base_x,
@@ -1308,7 +1351,25 @@ bool evaluate_dlss_nr(
          motion_scale_y.processing_pixel_scale / region.height},
         {offset.x, offset.y}
     };
-    gpu->guides.dispatch(frame.command_list, guide_constants, frame.motion_state, frame.depth_state);
+    D3DNrGuideConstants guides{guide_constants};
+    if (region.warp) {
+        const auto& previous = reset ? region : view.last_region;
+        guides.x = region.warp_x;
+        guides.y = region.warp_y;
+        guides.previous_x = previous.warp_x;
+        guides.previous_y = previous.warp_y;
+        guides.previous_base[0] = previous.base_x;
+        guides.previous_base[1] = previous.base_y;
+        guides.warp = 1;
+        guides.reset = reset;
+        guides.jitter_pixels[0] = jitter_x * processing_width;
+        guides.jitter_pixels[1] = jitter_y * processing_height;
+        const auto pack_coordinate = [](unsigned x, unsigned y) { return x | (y << 16); };
+        guides.motion_bounds[0] = pack_coordinate(frame.motion_base_x, frame.motion_base_y);
+        guides.motion_bounds[1] = pack_coordinate(frame.motion_base_x + frame.motion_width - 1,
+                                                   frame.motion_base_y + frame.motion_height - 1);
+    }
+    gpu->guides.dispatch(frame.command_list, guides, frame.motion_state, frame.depth_state);
     auto* motion_vectors = gpu->guides.motion.Get();
     const bool moved = view.was_enabled &&
         (view.history.x != history.x || view.history.y != history.y);
@@ -1409,6 +1470,8 @@ bool evaluate_dlss_nr(
     );
     uav_barrier(frame.command_list, gpu->original_output);
     uav_barrier(frame.command_list, gpu->color_proxy);
+    const bool use_reduced_hdr = gpu->hdr_working_color && !settings.nr_layout.game_residual;
+    if (use_reduced_hdr) uav_barrier(frame.command_list, gpu->hdr_working_color);
     transition(
         frame.command_list,
         gpu->original_output,
@@ -1538,6 +1601,8 @@ bool evaluate_dlss_nr(
     }
 
     move_model_output(gpu->neural_output, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (use_reduced_hdr) transition(frame.command_list, gpu->hdr_working_color,
+        D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     transition(
         frame.command_list,
         frame.color,
@@ -1572,6 +1637,8 @@ bool evaluate_dlss_nr(
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
         D3D12_RESOURCE_STATE_UNORDERED_ACCESS
     );
+    if (use_reduced_hdr) transition(frame.command_list, gpu->hdr_working_color,
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     move_model_output(gpu->neural_output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     if (gpu->pass_output) move_model_output(gpu->pass_output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     ++diagnostics.evaluation_calls;
@@ -1624,9 +1691,10 @@ void draw_dlss_nr_border(const DlssNrFrame& input_frame, const Settings& input_s
     collect_retired_views();
     if (!ensure_dlss_nr_recording(frame.command_list)) return;
     // Compute the rounded processing region first, then map it to display pixels.
+    const bool fixed_nr = nr_eye_tracking_disabled(settings);
     auto region = calculate_region(settings, frame.input_width, frame.input_height,
-        frame.has_shared_sr_crop ? &frame.shared_sr_crop : nullptr, frame.input_width, frame.input_height,
-        frame.has_center ? &frame.center : nullptr);
+        frame.has_shared_sr_crop && !fixed_nr ? &frame.shared_sr_crop : nullptr, frame.input_width, frame.input_height,
+        frame.has_center && !fixed_nr ? &frame.center : nullptr, true);
     if (settings.eye_independent_coverage) {
         // Before NR already sampled gaze. Draw the region actually processed,
         // even if inference took long enough for the gaze publication to age.
@@ -1634,6 +1702,8 @@ void draw_dlss_nr_border(const DlssNrFrame& input_frame, const Settings& input_s
         if (found == views.end() || !found->was_enabled || found->last_order != NrProcessingOrder::before_upscaling) return;
         region = found->last_region;
     }
+    region = dlss_nr_focus_outline(region);
+    if (!region.width || !region.height) return;
     const auto x = scale_subrect(region.base_x, region.width, frame.color_base_x,
         frame.output_width, frame.input_width);
     const auto y = scale_subrect(region.base_y, region.height, frame.color_base_y,
@@ -1728,7 +1798,7 @@ DlssNrSnapshot dlss_nr_snapshot() noexcept {
         snapshot.model_vram_bytes += view.model_bytes;
         for (const auto& feature : view.retired_features) snapshot.model_vram_bytes += feature.model_bytes;
         for (const auto& gpu : view.gpu_resources)
-            for (auto* texture : {gpu.original_output, gpu.color_proxy, gpu.neural_output, gpu.pass_output, gpu.guides.motion.Get(), gpu.guides.depth.Get()})
+            for (auto* texture : {gpu.original_output, gpu.color_proxy, gpu.neural_output, gpu.pass_output, gpu.hdr_working_color, gpu.guides.motion.Get(), gpu.guides.depth.Get()})
                 collect.add(textures, texture);
     }
     snapshot.intermediate_vram_bytes = textures.bytes + input_bytes;
@@ -2032,10 +2102,10 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyNR_GetUniversalOptionsV1(Che
     // Eye tracking or simulated gaze: the layer centers NR's own region on the
     // frame's projected gaze, with or without the game's DLSS views.
     if (out->abi >= 3) out->follow_gaze = (s.nr_foveated || s.nr_layout.packing == 2 || s.nr_layout.warp) && s.center_mode != FoveationCenterMode::fixed &&
-        !gaze_fallback_preview_enabled(s) ? 1U : 0U;
+        !nr_eye_tracking_disabled(s) && !gaze_fallback_preview_enabled(s) ? 1U : 0U;
     // FG's guide/color metadata carries SR placement and gaze when it matches SR.
     const bool warp = s.nr_layout.warp && s.nr_layout.packing != 2;
-    out->center_from_fg = !warp && s.fg.enabled && s.fg.foveated && s.fg.match_sr_region && s.nr_foveated && s.nr_use_sr_foveation ? 1U : 0U;
+    out->center_from_fg = !warp && !nr_eye_tracking_disabled(s) && s.fg.enabled && s.fg.foveated && s.fg.match_sr_region && s.nr_foveated && s.nr_use_sr_foveation ? 1U : 0U;
     out->foveated = s.nr_foveated ? 1U : 0U;
     out->width = std::clamp(s.nr_use_sr_foveation ? s.width : s.nr_width, 0.0F, 1.0F);
     out->height = std::clamp(s.nr_use_sr_foveation ? s.height : s.nr_height, 0.0F, 1.0F);

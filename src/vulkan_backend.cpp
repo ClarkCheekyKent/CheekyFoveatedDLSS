@@ -196,9 +196,11 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
         }else view.nr.valid=false;
         NgxParameterOverlay render_parameters(original);
         const bool before=settings.nr_processing_order==NrProcessingOrder::before_upscaling;
+        const bool fixed_nr=nr_eye_tracking_disabled(settings);
+        const auto& nr_settings=fixed_nr?settings:effective;
         if(settings.nr_enabled && before) {
-            auto nr_contract=c;nr_contract.reset|=gaze_reset;
-            if(vulkan_nr(*a,cmd,nr_contract,effective,&crop,&center,*color,*depth,*motion,gpu.nr,slot->nr,view.nr,nr_api,stats.nr_result))++stats.nr_active;
+            auto nr_contract=c;nr_contract.reset|=!fixed_nr&&gaze_reset;
+            if(vulkan_nr(*a,cmd,nr_contract,nr_settings,&crop,&center,*color,*depth,*motion,gpu.nr,slot->nr,view.nr,nr_api,stats.nr_result))++stats.nr_active;
             if(slot->nr.produced) {
                 color=&slot->nr.processed.ngx;c.color_base_x=c.color_base_y=0;
                 render_parameters.Set("Color",static_cast<void*>(color));
@@ -299,8 +301,8 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
         }
         if(handled && ngx_succeeded(result) && settings.nr_enabled && !before) {
             vulkan_barrier(*a,cmd,output->resource.image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL);
-            auto nr_contract=input_contract;nr_contract.reset|=gaze_reset;
-            if(vulkan_nr(*a,cmd,nr_contract,effective,&crop,&center,*output,*depth,*motion,gpu.nr,slot->nr,view.nr,nr_api,stats.nr_result))++stats.nr_active;
+            auto nr_contract=input_contract;nr_contract.reset|=!fixed_nr&&gaze_reset;
+            if(vulkan_nr(*a,cmd,nr_contract,nr_settings,&crop,&center,*output,*depth,*motion,gpu.nr,slot->nr,view.nr,nr_api,stats.nr_result))++stats.nr_active;
         }
         return handled;
     }catch(...){++stats.failed;stats.reason="Vulkan backend exception";return handled;}

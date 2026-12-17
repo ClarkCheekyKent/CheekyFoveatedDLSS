@@ -122,8 +122,34 @@ FoveationParameters dlss_nr_foveation_parameters(
     const FoveationGeometry* const shared_sr_crop,
     const std::uint32_t render_width,
     const std::uint32_t render_height,
-    const FoveationCenter* center
+    const FoveationCenter* center,
+    const bool allow_game_warp
 ) noexcept {
+    if (allow_game_warp && nr_game_warp(settings) && width && height) {
+        const auto& warp = settings.nr_layout;
+        const auto coverage = nr_warp_coverage(warp.core, warp.warp_distance);
+        const auto foveation_center = center ? *center
+            : shared_sr_crop && render_width && render_height
+                ? foveation_center_from_geometry(*shared_sr_crop, render_width, render_height)
+                : FoveationCenter{.5f + .5f * settings.x_offset * (1.f - settings.width),
+                                  .5f + .5f * settings.height_offset * (1.f - settings.height), 1};
+        NrRegion region;
+        region.warp = true;
+        region.shape_width = region.shape_height = warp.core;
+        region.transition = warp.warp_feather;
+        const auto axis = [&](unsigned full, float gaze, unsigned& base, unsigned& extent, unsigned& work) {
+            extent = std::max(1u, unsigned(std::round(coverage * full)));
+            const float focus = std::min(float(extent), std::round(warp.core * full));
+            const float gaze_pixel = (std::isfinite(gaze) ? std::clamp(gaze, 0.f, 1.f) : .5f) * full;
+            base = unsigned(std::clamp(std::round(gaze_pixel - extent * .5f), 0.f, float(full - extent)));
+            work = scaled_extent(unsigned(std::round(nr_warp_working_extent(focus, float(extent), warp.warp_strength))),
+                                 settings.nr_working_scale);
+            return nr_distance_axis(0, float(extent), focus, float(work), gaze_pixel - base, warp.warp_strength, settings.nr_working_scale >= 1.f);
+        };
+        region.warp_x = axis(width, foveation_center.u, region.base_x, region.width, region.warp_width);
+        region.warp_y = axis(height, foveation_center.v, region.base_y, region.height, region.warp_height);
+        return region;
+    }
     if (!settings.nr_foveated) {
         return {0U, 0U, width, height, 1.0F, 1.0F, 0.0F, 0.0F};
     }
@@ -202,25 +228,38 @@ FoveationParameters dlss_nr_foveation_parameters(
     return {source_base + base, (std::max)(1U, end - base)};
 }
 
+NrRegion dlss_nr_focus_outline(NrRegion region) noexcept {
+    if (region.warp) {
+        region.base_x += unsigned(std::round(region.warp_x.start));
+        region.base_y += unsigned(std::round(region.warp_y.start));
+        region.width = unsigned(std::round(region.warp_x.end - region.warp_x.start));
+        region.height = unsigned(std::round(region.warp_y.end - region.warp_y.start));
+        region.warp = false;
+    }
+    return region;
+}
+
 bool calculate_dlss_nr_geometry(
     const Settings& settings,
     const std::uint32_t output_width,
     const std::uint32_t output_height,
     DlssNrGeometry& geometry,
-    const FoveationCenter* center
+    const FoveationCenter* center,
+    bool focus_outline
 ) noexcept {
     if (output_width == 0U || output_height == 0U) return false;
-    const auto region = calculate_region(
-        settings, output_width, output_height, nullptr, 0U, 0U, center
+    auto region = calculate_region(
+        settings, output_width, output_height, nullptr, 0U, 0U, center, true
     );
+    if (focus_outline) region = dlss_nr_focus_outline(region);
     if (region.width == 0U || region.height == 0U) return false;
     geometry = {
         region.base_x,
         region.base_y,
         region.width,
         region.height,
-        scaled_extent(region.width, settings.nr_working_scale),
-        scaled_extent(region.height, settings.nr_working_scale),
+        region.warp ? region.warp_width : scaled_extent(region.width, settings.nr_working_scale),
+        region.warp ? region.warp_height : scaled_extent(region.height, settings.nr_working_scale),
     };
     return true;
 }

@@ -1,5 +1,7 @@
 #pragma once
 #include "nr_layout_shader.hpp"
+#include "../shared/nr_warp.hpp"
+#include <string>
 #include <d3dcompiler.h>
 #include <stdexcept>
 #include <cstdio>
@@ -27,10 +29,7 @@ struct Extent {
     unsigned width{}, height{};
     bool operator==(const Extent&) const = default;
 };
-struct Axis {
-    float start{}, end{}, work_start{}, floor_density{};
-    float near_transition{}, far_transition{}, density_scale{1.f}, padding{};
-};
+using Axis = NrWarpAxis;
 struct Constants {
     Extent full, atlas, origin, tile, outer_origin, outer_size;
     float crop[2], extent[2], old_crop[2], scale[2];
@@ -53,14 +52,6 @@ inline Axis axis_map(float full, float work, float gaze, const NrLayoutOptions& 
     const float floor = (work - core - transition_area) / (full - core - transition_area);
     const float work_start = start * floor + 0.5f * (1.0f - floor) * near_transition;
     return {start, start + core, work_start, floor, near_transition, far_transition};
-}
-
-inline Axis distance_axis(float origin, float extent, float focus, float work, float gaze, float strength) {
-    const float start = std::clamp(gaze - origin - .5f * focus, 0.f, extent - focus);
-    const float end = start + focus;
-    const float unscaled = nr_warp_working_extent(focus, extent, strength);
-    return {origin + start, origin + end, start * nr_warp_band_density(strength), nr_warp_edge_density(strength),
-        start, extent - end, work / unscaled};
 }
 
 struct WarpPipeline {
@@ -110,7 +101,8 @@ struct WarpPipeline {
 
     ComPtr<ID3D12PipelineState> compile(const Gpu& gpu, const char* entry) const {
         ComPtr<ID3DBlob> code, error;
-        const auto result = D3DCompile(layout_shader,sizeof(layout_shader)-1,nullptr, nullptr, nullptr, entry, "cs_5_1",
+        const std::string source = std::string(nr_warp_shader) + layout_shader;
+        const auto result = D3DCompile(source.data(),source.size(),nullptr, nullptr, nullptr, entry, "cs_5_1",
             D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &error);
         if (FAILED(result) && error) std::fprintf(stderr, "%s", static_cast<const char*>(error->GetBufferPointer()));
         check(result, entry);
@@ -299,8 +291,8 @@ struct Pair {
                 const float gaze_y = e.center_v * full.height;
                 c.crop[0] = std::clamp(std::round(gaze_x - .5f * w), 0.f, full.width - w);
                 c.crop[1] = std::clamp(std::round(gaze_y - .5f * h), 0.f, full.height - h);
-                c.cx = distance_axis(c.crop[0], w, focus_w, float(tile.width), gaze_x, o.warp_strength);
-                c.cy = distance_axis(c.crop[1], h, focus_h, float(tile.height), gaze_y, o.warp_strength);
+                c.cx = nr_distance_axis(c.crop[0], w, focus_w, float(tile.width), gaze_x, o.warp_strength, o.scale >= 1.f);
+                c.cy = nr_distance_axis(c.crop[1], h, focus_h, float(tile.height), gaze_y, o.warp_strength, o.scale >= 1.f);
             } else if (warp) {
                 c.crop[0] = trim_x;
                 c.crop[1] = trim_y;

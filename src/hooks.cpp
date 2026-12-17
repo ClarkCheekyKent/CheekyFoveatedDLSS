@@ -3002,8 +3002,9 @@ bool streamline_nr_frame(ID3D12GraphicsCommandList* command_list,
     frame.motion_vectors_3d = evaluation.nr_constants.motion_vectors_3d != 0;
     frame.center = evaluation.nr_center;
     frame.has_center = evaluation.has_nr_center;
-    frame.reset = frame.reset || evaluation.nr_gaze_reset;
-    if (!frame.has_center && evaluation.settings.nr_foveated) {
+    const bool fixed_nr = nr_eye_tracking_disabled(evaluation.settings);
+    frame.reset = frame.reset || (!fixed_nr && evaluation.nr_gaze_reset);
+    if (!fixed_nr && !frame.has_center && (evaluation.settings.nr_foveated || nr_game_warp(evaluation.settings))) {
         bool reset{};
         const ScopedGazeProjection projection_scope(view_id, evaluation.nr_projection);
         frame.has_center = calculate_coordinated_center(current_settings(), view_id, frame.color,
@@ -3066,11 +3067,11 @@ struct StreamlineNrInputScope {
             crop_ready = calculate_coordinated_crop(alignment_settings, nr_frame.view_id, nr_frame.color,
                 nr_frame.input_width, nr_frame.input_height, nr_frame.output_width, nr_frame.output_height,
                 nr_frame.color_base_x, nr_frame.color_base_y, crop, gaze_reset, nullptr, &nr_frame.center);
-            nr_frame.has_center = crop_ready;
+            nr_frame.has_center = nr_frame.has_center || crop_ready;
         }
         nr_frame.shared_sr_crop = crop;
         nr_frame.has_shared_sr_crop = crop_ready;
-        nr_frame.reset = nr_frame.reset || gaze_reset;
+        nr_frame.reset = nr_frame.reset || (!nr_eye_tracking_disabled(settings) && gaze_reset);
         const auto& color = original.tags[0U];
         nr_frame.color = static_cast<ID3D12Resource*>(color.resource->native);
         nr_frame.color_state = static_cast<D3D12_RESOURCE_STATES>(color.resource->state);
@@ -4784,7 +4785,7 @@ struct NativeNrInputScope {
     }
     ID3D12Resource* prepare(ID3D12GraphicsCommandList* list, const NgxParameters* params,
         const Settings& settings) noexcept {
-        if (settings.nr_foveated && !settings.eye_independent_coverage) {
+        if (!nr_eye_tracking_disabled(settings) && (settings.nr_foveated || nr_game_warp(settings)) && !settings.eye_independent_coverage) {
             frame.has_center = calculate_coordinated_center(settings, frame.view_id, frame.color,
                 frame.input_width, frame.input_height, frame.output_width, frame.output_height,
                 frame.color_base_x, frame.color_base_y, frame.center, gaze_reset);
@@ -4797,7 +4798,7 @@ struct NativeNrInputScope {
             crop_ready = calculate_coordinated_crop(alignment_settings, frame.view_id, frame.color,
                 frame.input_width, frame.input_height, frame.output_width, frame.output_height,
                 frame.color_base_x, frame.color_base_y, crop, gaze_reset, nullptr, &frame.center);
-            frame.has_center = crop_ready;
+            frame.has_center = frame.has_center || crop_ready;
         }
         frame.color = original_color;
         frame.color_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -4805,7 +4806,7 @@ struct NativeNrInputScope {
         frame.color_base_y = get_ui(params, "DLSS.Input.Color.Subrect.Base.Y");
         frame.shared_sr_crop = crop;
         frame.has_shared_sr_crop = crop_ready;
-        frame.reset = frame.reset || gaze_reset;
+        frame.reset = frame.reset || (!nr_eye_tracking_disabled(settings) && gaze_reset);
         D3D12NrTimingScope timing{list, settings.nr_foveated, true};
         auto* processed = prepare_dlss_nr_input(frame, settings_for_view(settings, frame.view_id));
         timing.finish(processed != nullptr);
@@ -4846,11 +4847,12 @@ void evaluate_nr_after_native_d3d12(
         !is_dlss_feature(d3d12_game_feature(handle))) return;
     auto frame = native_nr_frame(command_list, handle, parameters);
     if (resolved_crop) { frame.shared_sr_crop = *resolved_crop; frame.has_shared_sr_crop = true; }
-    frame.reset = frame.reset || center_reset;
-    if (resolved_center != nullptr) {
+    const bool fixed_nr = nr_eye_tracking_disabled(settings);
+    frame.reset = frame.reset || (!fixed_nr && center_reset);
+    if (!fixed_nr && resolved_center != nullptr) {
         frame.center = *resolved_center;
         frame.has_center = true;
-    } else if (settings.nr_foveated && !settings.eye_independent_coverage) {
+    } else if (!fixed_nr && (settings.nr_foveated || nr_game_warp(settings)) && !settings.eye_independent_coverage) {
         bool reset{};
         frame.has_center = calculate_coordinated_center(settings, frame.view_id, frame.color,
             frame.input_width, frame.input_height, frame.output_width, frame.output_height,

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "settings.hpp"
+#include "../shared/nr_warp.hpp"
 
 #include <cstdint>
 
@@ -16,6 +17,9 @@ struct NrRegion {
     float roundness{};
     float transition{};
     FoveationMask mask{}; // Bounds normalized to this processing rectangle.
+    bool warp{};
+    NrWarpAxis warp_x{}, warp_y{}; // Coordinates relative to this processing rectangle.
+    std::uint32_t warp_width{}, warp_height{};
 };
 
 struct ScaledSubrect {
@@ -37,8 +41,10 @@ struct DlssNrGeometry {
     std::uint32_t output_width,
     std::uint32_t output_height,
     DlssNrGeometry& geometry,
-    const FoveationCenter* center = nullptr
+    const FoveationCenter* center = nullptr,
+    bool focus_outline = false
 ) noexcept;
+[[nodiscard]] NrRegion dlss_nr_focus_outline(NrRegion region) noexcept;
 
 struct DlssNrResolution { std::uint32_t width{}, height{}; };
 [[nodiscard]] inline DlssNrResolution dlss_nr_processing_resolution(NrProcessingOrder order,
@@ -50,7 +56,7 @@ struct DlssNrResolution { std::uint32_t width{}, height{}; };
 [[nodiscard]] NrRegion calculate_region(const Settings& settings, std::uint32_t width,
     std::uint32_t height, const FoveationGeometry* shared_sr_crop,
     std::uint32_t render_width, std::uint32_t render_height,
-    const FoveationCenter* center = nullptr) noexcept;
+    const FoveationCenter* center = nullptr, bool allow_game_warp = false) noexcept;
 [[nodiscard]] std::uint32_t scaled_extent(std::uint32_t extent, float scale) noexcept;
 [[nodiscard]] ScaledSubrect scale_subrect(std::uint32_t region_base, std::uint32_t region_extent,
     std::uint32_t source_base, std::uint32_t source_extent, std::uint32_t output_extent) noexcept;

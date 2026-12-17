@@ -10,10 +10,6 @@ RWTexture2D<float4> Result : register(u0);
 RWTexture2D<float2> Vectors : register(u1);
 RWTexture2D<float> Z : register(u2);
 SamplerState LinearClamp : register(s0);
-struct Axis {
-    float start, end, workStart, floorDensity;
-    float nearTransition, farTransition, densityScale, unused;
-};
 cbuffer Frame : register(b0) {
     uint2 fullSize, atlasSize;
     uint2 origin, tileSize;
@@ -26,52 +22,6 @@ cbuffer Frame : register(b0) {
     float feather, padding;
     Axis cx, cy, px, py;
 };
-// Integral of a density that starts at 1 and falls to floorDensity
-// through a smoothstep, then stays constant through the periphery.
-float compressed(float distance, float transition, float floorDensity) {
-    if (distance >= transition)
-        return floorDensity * distance + (1 - floorDensity) * 0.5 * transition;
-    float t = distance / transition;
-    return floorDensity * distance + (1 - floorDensity) * distance * (1 - t * t * (1 - 0.5 * t));
-}
-
-float expanded(float distance, float transition, float floorDensity) {
-    if (floorDensity == 1) return distance;
-    float threshold = (1 + floorDensity) * 0.5 * transition;
-    if (distance >= threshold)
-        return transition + (distance - threshold) / floorDensity;
-    float low = 0;
-    float high = transition;
-    [loop]
-    for (uint step = 0; step < 13; ++step) {
-        float mid = (low + high) * 0.5;
-        if (compressed(mid, transition, floorDensity) < distance)
-            low = mid;
-        else
-            high = mid;
-    }
-    return (low + high) * 0.5;
-}
-
-float forward(float full, Axis axis) {
-    if (full < axis.start)
-        return (axis.workStart - compressed(axis.start - full, axis.nearTransition, axis.floorDensity)) * axis.densityScale;
-    if (full > axis.end)
-        return (axis.workStart + axis.end - axis.start + compressed(full - axis.end, axis.farTransition, axis.floorDensity)) * axis.densityScale;
-    return (axis.workStart + full - axis.start) * axis.densityScale;
-}
-
-float inverse(float work, Axis axis) {
-    float relative = work / axis.densityScale - axis.workStart;
-    float core = axis.end - axis.start;
-    if (relative < 0)
-        return axis.start - expanded(-relative, axis.nearTransition, axis.floorDensity);
-    if (relative > core)
-        return axis.end + expanded(relative - core, axis.farTransition, axis.floorDensity);
-    return axis.start + relative;
-}
-
-
 int3 guide(float2 uv, float4 cover, uint4 rect) {
     float2 local = saturate((uv - cover.xy) / max(cover.zw, 1e-7));
     return int3(rect.xy + min(uint2(local * rect.zw), rect.zw - 1), 0);
@@ -103,12 +53,21 @@ void packEye(uint3 index : SV_DispatchThreadID) {
     if (flags & 32) p.y = outer ? fullSize.y - .5 : crop.y + extent.y - .5;
     float2 uv = p / fullSize;
     float2 mv = Motion.Load(guide(uv,motionCover,motionRect)) * motionScale;
+    if ((flags & 1) && !resetHistory) {
+        const float2 local = saturate((uv - motionCover.xy) / max(motionCover.zw, 1e-7));
+        mv = warpMotion(Motion, motionRect.xy + local * motionRect.zw,
+            int2(motionRect.xy), int2(motionRect.xy + motionRect.zw) - 1, motionScale * fullSize) * motionScale;
+    }
     float2 prev = p + mv * fullSize;
     float2 target = outer ? prev * size / fullSize : (prev - oldCrop) * size / extent;
     if (flags & 1) target = float2(forward(prev.x,px),forward(prev.y,py));
     uint2 dest = base + index.xy;
-    Vectors[dest] = resetHistory || (flags & 48) || !all(isfinite(mv)) ? 0 :
-        (clamp(target,.5,float2(size)-.5) - q) / atlasSize;
+    float2 displacement = (clamp(target,.5,float2(size)-.5) - q) / atlasSize;
+    if (flags & 1) {
+        const float2 current = float2(forward(p.x,cx),forward(p.y,cy));
+        displacement = (clamp(target,.5,float2(size)-.5) - current) / atlasSize;
+    }
+    Vectors[dest] = resetHistory || (flags & 48) || !all(isfinite(mv)) || any(abs(mv) >= 1e15) ? 0 : displacement;
     Z[dest] = flags & 4 ? Depth.Load(guide(uv,depthCover,depthRect)) : .5;
     const bool filter = (flags & 64) && (outer || !outerSize.x) && !(flags & 49);
     const float2 footprint = (outer ? float2(fullSize) : extent) / size;

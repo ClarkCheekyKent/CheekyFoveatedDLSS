@@ -70,6 +70,7 @@ struct NrUniversalSettings {
 struct NrLayoutSettings {
     unsigned packing{1}, vertical{}, half_periphery{1}, warp{1};
     bool residual{true};
+    bool game_warp{}, game_residual{}, disable_eye_tracking{};
     float core{.10f}, curve{.5f}, warp_crop{}; // Legacy runtimes still read curve and crop.
     float warp_distance{.45f}, warp_feather{.50f}, warp_strength{.65f};
 };
@@ -204,6 +205,15 @@ struct Settings {
 
 [[nodiscard]] inline bool nr_universal_active(const Settings& settings) noexcept {
     return settings.nr_enabled && settings.nr_processing_order == NrProcessingOrder::universal;
+}
+
+[[nodiscard]] inline bool nr_eye_tracking_disabled(const Settings& settings) noexcept {
+    return settings.nr_layout.disable_eye_tracking && settings.center_mode == FoveationCenterMode::openxr_gaze;
+}
+
+[[nodiscard]] inline bool nr_game_warp(const Settings& settings) noexcept {
+    return settings.nr_layout.game_warp && settings.nr_processing_order != NrProcessingOrder::universal &&
+        !settings.eye_independent_coverage;
 }
 
 // What runs when the game's DLSS inputs cannot be used: FG methods that read

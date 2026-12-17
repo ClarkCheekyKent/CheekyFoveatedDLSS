@@ -62,7 +62,10 @@ def main() -> None:
         for name, file, symbol, entry, profile, optimization in SHADERS:
             hlsl = temp / f"{name}.hlsl"
             compiled = temp / f"{name}.cso"
-            hlsl.write_text(source_for(ROOT / file, symbol), encoding="utf-8")
+            source = source_for(ROOT / file, symbol)
+            if symbol in {"nr_guide_shader", "nr_codec_shader"}:
+                source = source_for(ROOT / "shared/nr_warp.hpp", "nr_warp_shader") + source
+            hlsl.write_text(source, encoding="utf-8")
             subprocess.run(
                 [str(args.fxc), "/nologo", f"/O{optimization}", "/T", profile,
                  "/E", entry, "/Fo", str(compiled), str(hlsl)],

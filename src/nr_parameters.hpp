@@ -54,16 +54,25 @@ inline NgxResult neural_scaling_ratio_callback(NgxParameters* const parameters) 
             region.shape_width,
             region.shape_height,
             region.roundness,
-            region.transition,
+            region.warp ? 0.f : region.transition,
         }) {
         std::uint32_t bits{};
         std::memcpy(&bits, &value, sizeof(bits));
         append(bits);
     }
     append(settings.nr_foveated ? 1U : 0U);
+    append(settings.nr_layout.disable_eye_tracking ? 1U : 0U);
     append(settings.nr_automatic_mask ? 1U : 0U);
     append(settings.nr_ui_correction ? 1U : 0U);
     append(settings.nr_depth_convention);
+    if (region.warp) {
+        append(1U);
+        for (const float value : {settings.nr_layout.warp_distance, settings.nr_layout.warp_strength}) {
+            std::uint32_t bits{};
+            std::memcpy(&bits, &value, sizeof(bits));
+            append(bits);
+        }
+    }
     append(region.width);
     append(region.height);
     return signature;

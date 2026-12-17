@@ -229,14 +229,16 @@ struct View {
     Focus focus_area(Page page) {
         const auto v = [this](const char* key) { return static_cast<float>(value_of(this->shown, key)); };
         if (is_on(this->shown, page == Page::frame_gen ? fact::quad_fg : fact::quad)) return {}; // Each view is treated as a whole.
+        const bool follows = v("CenterMode") != 0 && !(page == Page::dlss5 &&
+            v("CenterMode") == 1 && is_on(this->shown, "NrDisableEyeTracking"));
         if (page == Page::dlss5 && shown::warped(this->shown)) {
             const float side = float(shown::warp_center(this->shown));
-            return {side, side, .5F, .5F, 0, 0, v("CenterMode") != 0};
+            return {side, side, .5F, .5F, 0, 0, follows};
         }
         if ((page == Page::frame_gen && !is_on(this->shown, "FgFoveated")) ||
             (page == Page::dlss5 && !shown::nr_foveated(this->shown))) return {};
         const bool own_fg = page == Page::frame_gen && !is_on(this->shown, "FgMatchSrRegion"), own_nr = page == Page::dlss5 && !is_on(this->shown, "NrUseSrFoveation");
-        Focus f{v("Width"), v("Height"), .5F, .5F, v("Roundness"), v("TransitionWidth"), value_of(this->shown, "CenterMode") != 0};
+        Focus f{v("Width"), v("Height"), .5F, .5F, v("Roundness"), v("TransitionWidth"), follows};
         if (own_fg) { f.w = v("FgWidth"); f.h = v("FgHeight"); f.round = 0; f.soft = v("FgFeather"); }
         if (own_nr) { f.w = v("NrWidth"); f.h = v("NrHeight"); f.round = v("NrRoundness"); f.soft = v("NrTransitionWidth"); }
         if (page == Page::dlss5 && shown::packed(this->shown)) {

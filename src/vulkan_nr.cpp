@@ -44,7 +44,9 @@ bool vulkan_nr(const VulkanDeviceApi& a,VkCommandBuffer cmd,const DlssFrameContr
     slot.produced=false;
     const bool before=settings.nr_processing_order==NrProcessingOrder::before_upscaling;
     const auto size=dlss_nr_processing_resolution(settings.nr_processing_order,c.render_width,c.render_height,c.output_width,c.output_height);
-    const auto region=calculate_region(settings,size.width,size.height,crop,c.render_width,c.render_height,center);
+    const bool fixed_nr = nr_eye_tracking_disabled(settings);
+    const auto region=calculate_region(settings,size.width,size.height,fixed_nr ? nullptr : crop,c.render_width,c.render_height,
+        fixed_nr ? nullptr : center);
     const unsigned w=scaled_extent(region.width,settings.nr_working_scale),h=scaled_extent(region.height,settings.nr_working_scale);
     const unsigned color_x=before?c.color_base_x:c.output_base_x,color_y=before?c.color_base_y:c.output_base_y;
     const auto format=color.resource.image.format;
