@@ -1113,12 +1113,16 @@ float draw_uevr_setup(float x, float y, float width) {
 }
 
 // ---- Window ----
+const wchar_t* layer_switch_note() {
+    if (app.layer_busy) return L"Asking Windows...";
+    if (app.windows_layer == LayerState::missing) return L"See Diagnostics";
+    if (app.layer_off == (app.windows_layer == LayerState::off)) return nullptr;
+    return app.layer_off ? L"Windows: still on" : L"Off in Windows";
+}
 // The whole layer, for all games.
-void draw_layer_switch(const Rect& r) {
+void draw_layer_switch(const Rect& r, const wchar_t* note) {
     auto& canvas = app.canvas;
     const bool on = app.layer_on(), missing = app.windows_layer == LayerState::missing;
-    const wchar_t* const note = app.layer_busy ? L"Asking Windows..." : missing ? L"See Diagnostics" : on || app.layer_off == (app.windows_layer == LayerState::off) ? L"For new game starts"
-        : app.layer_off ? L"Windows: still on" : L"Off in Windows";
     canvas.fill(r, app.over(r) ? t::surface : t::rail);
     if (!on) canvas.fill(r, t::warning_surface);
     canvas.wear(r, .16F, t::cream);
@@ -1126,10 +1130,36 @@ void draw_layer_switch(const Rect& r) {
     canvas.fill({r.x, r.y + 3, r.w, 1}, {t::cream, .25F});
     canvas.text(L"OpenXR layer", t::strong, {r.x + 13, r.y + 11, r.w - 20, 20}, t::text);
     canvas.text(missing ? L"Missing" : on ? L"On" : L"Off", t::strong, {r.x + 13, r.y + 35, 62, 20}, !on ? t::warning : t::live);
-    canvas.text(note, t::rail_name, {r.x + 13, r.y + 60, r.w - 16, 14}, t::muted);
+    if (note) canvas.text(note, t::rail_name, {r.x + 13, r.y + 60, r.w - 16, 14}, t::muted);
     const auto tint = std::exchange(app.tint, t::accent);
     app.switch_control("layer", r.right() - 13, r.y + 45, on, r, [on] { set_layer(!on); }, false);
     app.tint = tint;
+}
+void open_web_link(const wchar_t* url) {
+    if (reinterpret_cast<INT_PTR>(ShellExecuteW(app.window, L"open", url, nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+        MessageBoxW(app.window, L"Could not open the link in your browser.", L"Cheeky Companion", MB_ICONWARNING);
+}
+void open_discord() {
+    SHELLEXECUTEINFOW launch{sizeof(launch)};
+    launch.fMask = SEE_MASK_FLAG_NO_UI;
+    launch.hwnd = app.window;
+    launch.lpVerb = L"open";
+    launch.lpFile = L"discord://-/channels/747967102895390741/1553219389258465350";
+    launch.nShow = SW_SHOWNORMAL;
+    if (!ShellExecuteExW(&launch))
+        open_web_link(L"https://discord.com/channels/747967102895390741/1553219389258465350");
+}
+void draw_rail_links(const Rect& donate, const Rect& discord) {
+    auto& canvas = app.canvas;
+    canvas.fill(donate, app.over(donate) ? t::donate_hover : t::donate, t::control_radius);
+    canvas.wear(donate, .24F, t::navy);
+    canvas.stroke(donate, {t::cream, .26F}, 1, t::control_radius);
+    canvas.text(L"Donate", t::strong, donate, t::text, Align::center);
+    app.add_hit({donate, "donate", [] { open_web_link(L"https://linktr.ee/clarkcheekykent"); }});
+
+    app.window_canvas.resource_image(IDR_DISCORD_LOGO, discord, app.over(discord) ? 1.F : .8F);
+    canvas.wear(discord, .24F, t::navy);
+    app.add_hit({discord, "discord", open_discord}, 6);
 }
 void draw_rail(float height) {
     auto& canvas = app.canvas;
@@ -1140,9 +1170,13 @@ void draw_rail(float height) {
     canvas.logo({(t::rail_width - 1 - logo) / 2, 12, logo, logo});
     canvas.text(L"Cheeky", t::brand, {0, 106, t::rail_width - 1, 28}, t::cream, Align::center);
     canvas.text(L"Companion " + wide(CHEEKY_VERSION), t::rail_name, {0, 134, t::rail_width - 1, 14}, t::muted, Align::center);
-    constexpr float layer_h = 82;
+    constexpr float link_margin = 10, link_gap = 6, footer_gap = 6;
+    constexpr float donate_w = t::rail_width - 1 - 2 * link_margin - link_gap - t::control_height;
+    const auto* note = layer_switch_note();
+    const float links_y = height - t::control_height - link_margin, layer_h = note ? 82.F : 62.F;
+    const Rect layer{0, links_y - footer_gap - layer_h, t::rail_width - 1, layer_h};
     const bool uevr = offers_uevr();
-    const Rect list{0, t::rail_head, t::rail_width, height - t::rail_head - layer_h - 58 - (uevr ? t::control_height + 12 : 0)};
+    const Rect list{0, t::rail_head, t::rail_width, layer.y - t::rail_head - 58 - (uevr ? t::control_height + 12 : 0)};
     constexpr float row = 84;
     app.rail_scroll_max = std::max(0.F, row * app.games.size() - list.h);
     app.rail_scroll = std::clamp(app.rail_scroll, 0.F, app.rail_scroll_max);
@@ -1187,9 +1221,11 @@ void draw_rail(float height) {
         if (removable && cross.y >= list.y && cross.bottom() <= list.bottom()) app.add_hit({cross, "", [name = game.executable] { ask_to_remove(name); }}, 0);
     }
     canvas.pop_clip();
-    if (uevr) app.button("uevr", {6, height - layer_h - 56 - t::control_height, t::rail_width - 12, t::control_height + 4}, uevr_label(), false, [] { look_at_uevr(true); });
-    app.button("add", {12, height - layer_h - 48, t::rail_width - 24, t::control_height + 4}, L"+  Add game", false, add_game);
-    draw_layer_switch({0, height - layer_h, t::rail_width - 1, layer_h});
+    if (uevr) app.button("uevr", {6, layer.y - 56 - t::control_height, t::rail_width - 12, t::control_height + 4}, uevr_label(), false, [] { look_at_uevr(true); });
+    app.button("add", {12, layer.y - 48, t::rail_width - 24, t::control_height + 4}, L"+  Add game", false, add_game);
+    draw_layer_switch(layer, note);
+    draw_rail_links({link_margin, links_y, donate_w, t::control_height},
+        {link_margin + donate_w + link_gap, links_y, t::control_height, t::control_height});
 }
 // The game under the pointer, or the one the keyboard is on.
 std::wstring listed_game(const Hit* hit) {

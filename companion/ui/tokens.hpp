@@ -18,6 +18,7 @@ inline constexpr std::uint32_t
     live = 0x9CBF8A, live_surface = 0x2A402E, warning = 0xF7CB90, warning_surface = 0x4A2B20, danger = 0xF09A80,
     alert = 0xF0503C, alert_surface = 0x9E1F1A, // Only for what stops Cheeky from working.
     switch_off = 0x5C5F61, knob = 0xF6DDB4,
+    donate = 0x793B36, donate_hover = 0x8A453E,
     // Each section as light ink (marks, sliders, switches) and as a printed block with cream on it.
     upscaling = 0xE0825C, frame_gen = 0x9CBF8A, dlss5 = 0xE09F54, headset = 0x93B4BE, diagnostics = 0xF7CB90,
     upscaling_block = 0x7F221F, frame_gen_block = 0x34503C, dlss5_block = 0x7F4730, headset_block = 0x2C4C5C, diagnostics_block = 0x3A3D40;

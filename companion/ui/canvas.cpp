@@ -92,7 +92,7 @@ void Canvas::create_target() {
         D2D1::HwndRenderTargetProperties(window_, D2D1::SizeU(client.right, client.bottom)), target_.ReleaseAndGetAddressOf());
     brush_.Reset();
     wear_.Reset();
-    logos_.clear();
+    resource_images_.clear();
     pictures_.clear();
     if (!target_) return;
     target_->CreateSolidColorBrush(D2D1::ColorF(0), &brush_);
@@ -124,9 +124,9 @@ static ComPtr<IWICImagingFactory> imaging() {
     CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
     return factory;
 }
-ComPtr<IWICBitmapSource> Canvas::decode_logo() {
+static ComPtr<IWICBitmapSource> decode_resource_image(int id) {
     const auto module = GetModuleHandleW(nullptr);
-    const auto resource = FindResourceW(module, MAKEINTRESOURCEW(IDR_LOGO), MAKEINTRESOURCEW(10)); // RT_RCDATA
+    const auto resource = FindResourceW(module, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10)); // RT_RCDATA
     const auto memory = resource ? LoadResource(module, resource) : nullptr;
     const auto factory = imaging();
     ComPtr<IWICStream> stream;
@@ -150,11 +150,14 @@ ComPtr<ID2D1Bitmap> Canvas::fit(IWICBitmapSource* source, UINT pixels) {
     return bitmap;
 }
 void Canvas::logo(const Rect& r) {
+    resource_image(IDR_LOGO, r);
+}
+void Canvas::resource_image(int id, const Rect& r, float opacity) {
     const auto pixels = static_cast<UINT>(std::lround(r.w * scale()));
     if (!pixels) return;
-    const auto [found, fresh] = logos_.try_emplace(pixels);
-    if (fresh) found->second = fit(decode_logo().Get(), pixels);
-    if (found->second) target_->DrawBitmap(found->second.Get(), r.d2d());
+    const auto [found, fresh] = resource_images_.try_emplace({id, pixels});
+    if (fresh) found->second = fit(decode_resource_image(id).Get(), pixels);
+    if (found->second) target_->DrawBitmap(found->second.Get(), r.d2d(), opacity);
 }
 void Canvas::picture(const std::shared_ptr<const Picture>& image, const Rect& r, float alpha, float radius) {
     const auto pixels = static_cast<UINT>(std::lround(r.w * scale()));

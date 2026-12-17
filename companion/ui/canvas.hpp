@@ -38,6 +38,7 @@ public:
     // Worn print: grain, specks and fine cracks over everything drawn so far in the rectangle.
     void wear(const Rect&, float strength, Color ink) override;
     void logo(const Rect&) override; // Square.
+    void resource_image(int id, const Rect&, float opacity = 1.F); // Square PNG.
     void picture(const std::shared_ptr<const Picture>&, const Rect&, float alpha, float radius) override; // Square.
     void push_clip(const Rect&) override;
     void pop_clip() override;
@@ -59,7 +60,6 @@ private:
     ComPtr<IDWriteTextLayout> layout(const std::wstring&, const tokens::TypeStyle&, Align, bool wrap, float w, float h);
     ID2D1SolidColorBrush* brush(Color);
     void create_wear();
-    ComPtr<IWICBitmapSource> decode_logo();
     ComPtr<ID2D1Bitmap> fit(IWICBitmapSource*, UINT pixels);
 
     HWND window_{};
@@ -70,7 +70,7 @@ private:
     ComPtr<ID2D1SolidColorBrush> brush_;
     ComPtr<ID2D1StrokeStyle> round_;
     ComPtr<ID2D1BitmapBrush> wear_; // Coverage only, repeated.
-    std::map<UINT, ComPtr<ID2D1Bitmap>> logos_; // By size in pixels.
+    std::map<std::pair<int, UINT>, ComPtr<ID2D1Bitmap>> resource_images_;
     std::map<std::pair<std::shared_ptr<const Picture>, UINT>, ComPtr<ID2D1Bitmap>> pictures_;
     std::map<std::wstring, ComPtr<IDWriteTextFormat>> formats_;
     Font fonts_[std::size(tokens::families)];

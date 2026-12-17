@@ -5,6 +5,7 @@
 // Both are cut from the artwork by tools/make_companion_logo.py.
 IDI_COMPANION ICON "res/companion.ico"
 IDR_LOGO RCDATA "res/logo.png"
+IDR_DISCORD_LOGO RCDATA "res/discord.png"
 
 VS_VERSION_INFO VERSIONINFO
 FILETYPE 1
