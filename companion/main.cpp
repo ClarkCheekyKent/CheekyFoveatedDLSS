@@ -81,6 +81,7 @@ struct App : View {
     bool looking{}, looked{}, test_versions{};
     std::wstring look_error, update_error;
     FileVersion opencomposite{}; // The newest one.
+    std::wstring swapper; // What opens DLSS Swapper, if it is installed.
     bool composing{};            // Being put in a game, or taken out.
     std::shared_ptr<Download> update; // While it is on its way.
 
@@ -157,10 +158,19 @@ void receive_finding(std::unique_ptr<Finding> finding) {
     if (finding->dlss) {
         if (finding->dlss->state != details.dlss.state) app.popup = {}; // Its choices may have changed.
         details.dlss = std::move(*finding->dlss);
+        app.swapper = std::move(finding->swapper);
         details.searching = false;
         check_setup();
     } else details.icon = std::move(finding->icon);
     app.redraw();
+}
+void open_swapper() {
+    const auto open = [](const std::wstring& target, const std::wstring& folder) {
+        return reinterpret_cast<INT_PTR>(ShellExecuteW(app.window, L"open", target.c_str(), nullptr, folder.empty() ? nullptr : folder.c_str(), SW_SHOWNORMAL)) > 32;
+    };
+    const bool program = !app.swapper.empty() && !app.swapper.starts_with(L"shell:");
+    if (app.swapper.empty() || (!open(app.swapper, program ? std::filesystem::path(app.swapper).parent_path().wstring() : std::wstring{}) && GetLastError() != ERROR_CANCELLED))
+        open(swapper_page, {});
 }
 void set_show_all(const std::wstring& executable, bool on) {
     set_dlss_flag(executable, L"ShowAll", on);
@@ -682,8 +692,8 @@ float draw_game(const Game& game, float x, float y, float width) {
         : (offer_error.empty() ? L"" : offer_error + L" ") + L"The default preset of Cheeky's Frame Gen needs " + version_name(wanted.version) + L". Download it once for all games. By downloading it you accept NVIDIA's license.";
     const std::wstring get = L"Download (" + frame_gen_size + L")";
     const bool old = std::any_of(versions.begin(), versions.end(), [](const DlssLine& line) { return line.old; });
-    const std::wstring dlss = versions.empty() ? dlss_summary(game, details) : std::wstring{}, rescan = L"Rescan", swapper = L"Get DLSS Swapper";
-    const std::wstring advice = L"The newest is " + version_name(newest_dlss) + L". DLSS Swapper, a free tool, can update the files marked old. Close the game first.";
+    const std::wstring dlss = versions.empty() ? dlss_summary(game, details) : std::wstring{}, rescan = L"Rescan", swapper = app.swapper.empty() ? L"Get DLSS Swapper" : L"Open DLSS Swapper";
+    const std::wstring advice = L"The newest is " + version_name(newest_dlss) + (app.swapper.empty() ? L". DLSS Swapper, a free tool, can update the files marked old. Close the game first." : L". DLSS Swapper can update the files marked old. Close the game first.");
     const float rescan_w = game.path.empty() ? 0 : app.button_width(rescan), dlss_room = room - (rescan_w > 0 ? rescan_w + 12 : 0);
     const float help_h = canvas.measure_height(help, t::detail, room - 60), switch_h = 52 + help_h,
         advice_h = old ? canvas.measure_height(advice, t::detail, room) : 0, offer_h = offer ? canvas.measure_height(offer_text, t::detail, room) : 0;
@@ -730,7 +740,7 @@ float draw_game(const Game& game, float x, float y, float width) {
     if (old) {
         canvas.text(advice, t::detail, {x + pad, line_y + 4, room, advice_h + 2}, t::muted, Align::leading, true);
         app.button("swapper", {x + pad, line_y + advice_h + 12, app.button_width(swapper), t::control_height}, swapper, false,
-            [] { ShellExecuteW(app.window, L"open", dlss_swapper, nullptr, nullptr, SW_SHOWNORMAL); }, true);
+            [] { open_swapper(); }, true);
     }
     if (rescan_w > 0) app.button("rescan", {x + width - pad - rescan_w, at + 12, rescan_w, t::control_height}, rescan, false, [] { search_dlss(true); }, true);
     at += dlss_h + 8;

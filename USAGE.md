@@ -103,8 +103,8 @@ with Cheeky's UEVR plugin. They can be changed while the game runs or before it 
   not while the game draws four views.
 - The overview shows which versions of DLSS Super Resolution and Ray Reconstruction a
   running game has loaded, or what is in its folder before it starts. For an older one,
-  **Get DLSS Swapper** opens the page of that separate free tool. Cheeky itself never
-  changes a game's DLSS files. The **Frame Gen** line shows the file that Cheeky's own
+  **Open DLSS Swapper** starts that separate free tool, or **Get DLSS Swapper** opens
+  its page if it is not installed. Cheeky itself never changes a game's DLSS files. The **Frame Gen** line shows the file that Cheeky's own
   frame generation uses, and offers a download if the game has none or an older one.
 - **Reset this page** puts one page back to its defaults. It asks for a second press.
 - **Diagnostics** shows the performance overlay's numbers on the desktop while the

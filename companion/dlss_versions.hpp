@@ -6,7 +6,6 @@
 
 namespace cheeky::companion {
 inline constexpr FileVersion newest_dlss{310, 9, 16, 0}; // That Cheeky knows of.
-inline constexpr wchar_t dlss_swapper[] = L"https://github.com/beeradmoore/dlss-swapper";
 struct DlssLine {
     const wchar_t* name;
     std::wstring text;

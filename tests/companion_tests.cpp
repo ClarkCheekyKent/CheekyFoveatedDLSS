@@ -339,6 +339,17 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         require(dlss_lines(running(",\"files\":[" + loaded("fg", "310.9.20.0", plugin / "nvngx_dlssg.dll") + "," + loaded("fg", "310.9.16.0", shared_directory() / fg_file) + "]"), {}, true, own)[0].text ==
             L"310.9.16, Cheeky's copy", "Cheeky's copy is shown when it is loaded");
         require(dlss_lines(running(",\"files\":[]"), {}, true, own)[0].text == L"310.9.16, Cheeky's copy, not loaded", "Or that it is not");
+        {
+            const auto folder = root / "swapper";
+            const struct Key { std::wstring name = L"Software\\CheekyFoveatedDLSS\\Companion\\TestSwapper"; ~Key() { RegDeleteTreeW(HKEY_CURRENT_USER, name.c_str()); } } test_key;
+            const auto found = [&] { return installed_swapper(HKEY_CURRENT_USER, test_key.name.c_str()); };
+            require(found().empty(), "DLSS Swapper is not installed");
+            RegSetKeyValueW(HKEY_CURRENT_USER, test_key.name.c_str(), L"InstallLocation", REG_SZ, folder.c_str(), static_cast<DWORD>((folder.wstring().size() + 1) * sizeof(wchar_t)));
+            require(found().empty(), "Its folder is gone");
+            fs::create_directories(folder);
+            std::ofstream(folder / "DLSS Swapper.exe") << "x";
+            require(found() == (folder / "DLSS Swapper.exe").wstring(), "It is installed");
+        }
         const auto frame_gen = [&](const DlssFiles& files, const std::optional<FileVersion>& shared) { return dlss_lines({}, files, true, shared).back().text; };
         DlssFiles has{GameDlss::found, dlss_frame_generation};
         has.files[2] = plugin / "nvngx_dlssg.dll";

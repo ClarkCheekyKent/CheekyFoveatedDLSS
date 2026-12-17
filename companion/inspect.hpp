@@ -3,6 +3,7 @@
 // game brings NVIDIA DLSS. Both are read away from the window's thread.
 #include "games.hpp"
 #include "openvr.hpp"
+#include "swapper.hpp"
 #include "ui/picture.hpp"
 #include <atomic>
 #include <chrono>
@@ -298,6 +299,7 @@ struct Finding {
     std::wstring executable;
     std::shared_ptr<const Picture> icon;
     std::optional<DlssFiles> dlss; // Absent: this is about the icon.
+    std::wstring swapper;          // What opens DLSS Swapper, with `dlss`.
 };
 class Inspector {
 public:
@@ -328,11 +330,13 @@ private:
                 job = std::move(jobs_.front());
                 jobs_.pop_front();
             }
-            auto finding = std::make_unique<Finding>(Finding{lower(job.program.filename().wstring()), {}, {}});
+            auto finding = std::make_unique<Finding>(Finding{lower(job.program.filename().wstring()), {}, {}, {}});
             if (job.dlss) finding->dlss.emplace();
             try {
-                if (job.dlss) finding->dlss = game_dlss(job.program, job.again, stop_);
-                else finding->icon = game_icon(job.program);
+                if (job.dlss) {
+                    finding->swapper = find_swapper();
+                    finding->dlss = game_dlss(job.program, job.again, stop_);
+                } else finding->icon = game_icon(job.program);
             } catch (const std::exception&) {}
             if (!stop_ && PostMessageW(window_, message_, 0, reinterpret_cast<LPARAM>(finding.get()))) finding.release();
         }
