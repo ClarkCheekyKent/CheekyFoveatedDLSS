@@ -183,12 +183,12 @@ struct Backend11 {
         out->identity=++next_identity;pool.push_back(out);return out;
     }
     // Full private copy of a released application/compositor image.
-    Image copy(ID3D11Texture2D* source,DXGI_FORMAT declared) {
+    Image copy(ID3D11Texture2D* source,DXGI_FORMAT declared,bool sample_array=false) {
         if(!source)return {};D3D11_TEXTURE2D_DESC d{};source->GetDesc(&d);
         const auto format=capture_format(d.Format,declared);if(format==DXGI_FORMAT_UNKNOWN||d.SampleDesc.Count!=1)return {};
         // Single images are sampleable, so a whole-image eye needs no crop copy.
         const bool single=d.ArraySize==1&&d.MipLevels==1;
-        d.Format=format;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=single?D3D11_BIND_SHADER_RESOURCE:0;d.CPUAccessFlags=0;d.MiscFlags=0;
+        d.Format=format;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=(single||sample_array)?D3D11_BIND_SHADER_RESOURCE:0;d.CPUAccessFlags=0;d.MiscFlags=0;
         auto out=image(d,single);if(!out)return {};
         return submit([&](ID3D11DeviceContext* c){return capture_timings.measure(device.Get(),c,0,1,[&]{
             c->CopyResource(out->texture11.Get(),source);return true;});},false)?out:Image{};

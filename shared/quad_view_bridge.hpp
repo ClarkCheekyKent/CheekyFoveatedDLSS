@@ -127,7 +127,19 @@ inline std::string quad_view_diagnostics_json() {
     for(unsigned i=0;i<4;++i){if(i)out<<',';const auto& view=quad.views[i];
         out<<"{\"index\":"<<i<<",\"role\":\""<<quad_role_name(i+1)<<"\",\"id\":\""<<view.dlss_view<<"\",\"generation\":\""<<view.registration_generation
             <<"\",\"verified\":"<<bool(view.verified)<<",\"resource\":\""<<view.submitted_resource<<"\",\"slice\":"<<view.array_slice<<'}';}
-    out<<"],\"fg\":{";
+    out<<']';
+    CheekyQuadPublicationV1 publication{1, sizeof(CheekyQuadPublicationV1)};
+    const auto module=quad_view_module();
+    const auto published=module?reinterpret_cast<CheekyQuadGetPublicationV1Fn>(GetProcAddress(module,"CheekyQuad_GetPublicationV1")):nullptr;
+    if(published&&published(&publication)){
+        out<<",\"published\":[";
+        for(unsigned i=0;i<4;++i){
+            if(i)out<<',';
+            out<<"{\"width\":"<<publication.width[i]<<",\"height\":"<<publication.height[i]<<'}';
+        }
+        out<<']';
+    }
+    out<<",\"fg\":{";
     CheekyQuadFgStatsV1 stats;const bool supported=!app&&quad_fg_stats(stats);
     out<<"\"supported\":"<<supported<<",\"enabled\":"<<bool(stats.enabled)<<",\"observations\":"<<stats.observations<<",\"snapshots\":"<<stats.snapshots
         <<",\"frames\":"<<stats.frames<<",\"guide_pairs\":"<<stats.guide_pairs<<",\"capture_stage\":"<<stats.capture_stage<<",\"assembly_stage\":"<<stats.assembly_stage;

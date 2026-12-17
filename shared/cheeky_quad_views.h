@@ -29,6 +29,12 @@ typedef struct CheekyQuadSourceD3D11V1 {
     uint32_t x, y, width, height, array_slice;
 } CheekyQuadSourceD3D11V1;
 typedef uint32_t(__cdecl* CheekyQuadGetViewsV1Fn)(CheekyQuadViewsV1*);
+// Dimensions passed to the runtime, ordered wide L/R then focus L/R.
+typedef struct CheekyQuadPublicationV1 {
+    uint32_t version, size;
+    uint32_t width[4], height[4];
+} CheekyQuadPublicationV1;
+typedef uint32_t(__cdecl* CheekyQuadGetPublicationV1Fn)(CheekyQuadPublicationV1*);
 typedef uint32_t(__cdecl* CheekyQuadObserveD3D11V1Fn)(const CheekyQuadSourceD3D11V1*);
 typedef void(__cdecl* CheekyQuadForgetSourceV1Fn)(uint64_t, uint64_t);
 typedef void(__cdecl* CheekyQuadRecalibrateV1Fn)();

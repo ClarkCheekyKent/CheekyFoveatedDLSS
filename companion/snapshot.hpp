@@ -4,6 +4,7 @@
 #include "pages.hpp"
 #include "stats.hpp"
 #include "../shared/performance_numbers.hpp"
+#include <array>
 #include <initializer_list>
 #include <optional>
 
@@ -21,6 +22,10 @@ inline Values settings_values(const Settings& settings) {
 enum class Seen : DWORD { unknown, no, yes };
 // One of the views of a game that draws a wide and a center view per eye.
 struct QuadView { int number{}, role{}; std::string name, id, generation; };
+struct QuadOutputSize {
+    unsigned width{}, height{};
+    bool operator==(const QuadOutputSize&) const = default;
+};
 struct LoadedDlss { int kind{}; FileVersion version{}; std::filesystem::path path; }; // Kinds as in DlssFiles.
 struct Status {
     bool running{}, reachable{}, ready{}, detached{}; // detached: turned off while the game runs.
@@ -34,6 +39,7 @@ struct Status {
     bool quad{}, quad_fg{}, full_crop{}; // As in pages.hpp, namespace fact.
     std::string quad_session, quad_state, calibration;
     std::vector<QuadView> views;
+    std::optional<std::array<QuadOutputSize, 4>> quad_output;
     std::optional<cheeky::performance_card::Numbers> performance; // While Diagnostics is open.
     bool report_busy{};
     std::string report_zip;
@@ -113,6 +119,20 @@ inline Status read_status(std::string_view snapshot, bool details = false) {
     if (status.quad) for (const auto view : json_objects(json_member(quad, "sources")))
         status.views.push_back({static_cast<int>(parse_number(json_member(view, "number"))), static_cast<int>(parse_number(json_member(view, "manual_role"))),
             json_text(json_member(view, "role")), json_text(json_member(view, "id")), json_text(json_member(view, "generation"))});
+    const auto published = json_objects(json_member(quad, "published"));
+    std::array<QuadOutputSize, 4> sizes{};
+    if (published.size() == sizes.size()) {
+        const auto dimension = [](std::string_view text) {
+            unsigned value{};
+            if (text.empty()) return value;
+            const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+            return result.ec == std::errc{} && result.ptr == text.data() + text.size() ? value : 0u;
+        };
+        for (unsigned i = 0; i < sizes.size(); ++i)
+            sizes[i] = {dimension(json_member(published[i], "width")), dimension(json_member(published[i], "height"))};
+        if (std::all_of(sizes.begin(), sizes.end(), [](const auto& size) { return size.width && size.height; }))
+            status.quad_output = sizes;
+    }
     status.calibration = json_text(json_member(calibration, "status"));
     status.full_crop = json_text(json_member(calibration, "active_method")) == "Full crop search";
     const auto support = json_member(snapshot, "support");

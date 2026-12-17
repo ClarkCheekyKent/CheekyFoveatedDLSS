@@ -1288,10 +1288,14 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
         burst.begin_submission();
         if(latency_diagnostics.load()!=0)collect_native_submission_probes();
         auto views=original_views;auto layers=pair.layers;
-        const bool published=backend->publish(pair,images,views,layers,generated);
+        QuadViews11 quad_views{};
+        const bool published=quad_publish11?publish_quad11(pair,images,views.data(),time,quad_views,layers):
+            backend->publish(pair,images,views,layers,generated);
         if(!published)return false;
         XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};projection.space=pair.space;
-        projection.layerFlags=layers.scene_flags;projection.viewCount=2;projection.views=views.data();
+        projection.layerFlags=layers.scene_flags;
+        projection.viewCount=quad_publish11?unsigned(quad_views.size()):unsigned(views.size());
+        projection.views=quad_publish11?quad_views.data():views.data();
         auto headers=layers.replace_scene(projection);XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};end.displayTime=time;
         end.environmentBlendMode=pair.blend;end.layerCount=unsigned(headers.size());end.layers=headers.data();
         std::uint64_t display_cpu{};

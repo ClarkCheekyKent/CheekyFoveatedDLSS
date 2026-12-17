@@ -99,19 +99,21 @@ struct Compositor11 {
     std::vector<ComPtr<IUnknown>> recorded_views; // Alive until the command list has executed.
     // Invoked while the composite output is still acquired, before release.
     std::function<void(unsigned,XrSwapchain,unsigned,ID3D11Texture2D*,unsigned,unsigned,DXGI_FORMAT)> capture_output;
-    std::array<Eye,2> eyes;
+    std::array<Eye,4> eyes;
     std::array<XrViewConfigurationView,2> recommended{};
-    bool initialize() {
+    bool initialize(bool capture_guides = true) {
         if(vs)return true;
         if(!device||!create||!destroy||!enumerate_images||!acquire||!wait||!release)return false;
-        if(!mapping)mapping=std::make_unique<RoleMapping11>(device.Get());
-        if(!fg_guides)fg_guides=std::make_unique<QuadFg11>(device.Get());
+        if(capture_guides){
+            if(!mapping)mapping=std::make_unique<RoleMapping11>(device.Get());
+            if(!fg_guides)fg_guides=std::make_unique<QuadFg11>(device.Get());
+        }
         device->GetImmediateContext(&immediate);
         if(FAILED(immediate.As(&multithread)))return false;
         multithread->SetMultithreadProtected(TRUE);
         static_assert(fg::bytecode::source_hash(shader_source)==fg::bytecode::quad_capture_source_hash);
         ComPtr<ID3DBlob> vertex,pixel,error;
-        if(FAILED(device->CreateDeferredContext(0,&deferred))||
+        if((capture_guides&&FAILED(device->CreateDeferredContext(0,&deferred)))||
            FAILED(fg::bytecode::blob(fg::bytecode::quad_capture_vs_vs_5_0,&vertex))||
            FAILED(fg::bytecode::blob(fg::bytecode::quad_capture_ps_ps_5_0,&pixel))||
            FAILED(device->CreatePixelShader(pixel->GetBufferPointer(),pixel->GetBufferSize(),nullptr,&ps)))return false;
@@ -127,9 +129,12 @@ struct Compositor11 {
             SUCCEEDED(device->CreateVertexShader(vertex->GetBufferPointer(),vertex->GetBufferSize(),nullptr,&vs));
     }
     ~Compositor11(){for(auto& eye:eyes)if(eye.chain&&destroy)destroy(eye.chain);}
-    bool output(unsigned eye,DXGI_FORMAT format) {
-        auto& e=eyes[eye];if(e.chain)return e.format==format&&!e.images.empty();
-        e.width=recommended[eye].recommendedImageRectWidth;e.height=recommended[eye].recommendedImageRectHeight;e.format=format;
+    bool output(unsigned eye,DXGI_FORMAT format,unsigned width,unsigned height) {
+        auto& e=eyes[eye];
+        return e.chain ? e.format==format&&!e.images.empty() : create_output(e,format,width,height);
+    }
+    bool create_output(Eye& e,DXGI_FORMAT format,unsigned width,unsigned height) {
+        e.width=width;e.height=height;e.format=format;
         XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};info.usageFlags=XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
         info.format=format;info.sampleCount=1;info.width=e.width;info.height=e.height;info.faceCount=info.arraySize=info.mipCount=1;
         XrSwapchain chain{};
@@ -149,6 +154,10 @@ struct Compositor11 {
     }
     bool record(unsigned eye,const Input& context,const Input& focus,const XrFovf& outer,const XrFovf& inner,ID3D11Texture2D* target) {
         const auto inset=inset_rect(outer,inner);
+        return record(deferred.Get(),eye,context,focus,inset,target,nullptr);
+    }
+    bool record(ID3D11DeviceContext* commands,unsigned eye,const Input& context,const Input& focus,const std::array<float,4>& inset,
+                ID3D11Texture2D* target,const std::array<float,4>* crop) {
         for(float f:inset)if(!std::isfinite(f))return false;
         if(!target||inset[0]<-.001f||inset[1]<-.001f||inset[2]<=0||inset[3]<=0||inset[0]+inset[2]>1.001f||inset[1]+inset[3]>1.001f)return false;
         float params[16]{};std::array<ComPtr<ID3D11ShaderResourceView>,2> sources;
@@ -161,31 +170,38 @@ struct Compositor11 {
             srv.Texture2DArray.MipLevels=1;srv.Texture2DArray.FirstArraySlice=input.image.imageArrayIndex;srv.Texture2DArray.ArraySize=1;
             if(FAILED(device->CreateShaderResourceView(input.texture11,&srv,&sources[i])))return false;
         }
+        if(crop){
+            params[0]+=(*crop)[0]*params[2];params[1]+=(*crop)[1]*params[3];
+            params[2]*=(*crop)[2];params[3]*=(*crop)[3];
+        }
         std::copy(inset.begin(),inset.end(),params+8);params[12]=2.f/eyes[eye].width;params[13]=2.f/eyes[eye].height;
+        if(crop){params[8]=2.f;params[9]=2.f;} // Sample the context image only.
         ComPtr<ID3D11RenderTargetView> target_view;D3D11_RENDER_TARGET_VIEW_DESC rtv{};
         rtv.Format=eyes[eye].format;rtv.ViewDimension=D3D11_RTV_DIMENSION_TEXTURE2D;
         if(FAILED(device->CreateRenderTargetView(target,&rtv,&target_view)))return false;
         // The recorded draw references these views until ExecuteCommandList.
         // Never let them die when they are unbound at the end of recording.
         recorded_views.insert(recorded_views.end(),{sources[0],sources[1],target_view});
-        deferred->UpdateSubresource(constants.Get(),0,nullptr,params,0,0);
-        deferred->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        deferred->VSSetShader(vs.Get(),nullptr,0);deferred->PSSetShader(ps.Get(),nullptr,0);
-        auto* buffer=constants.Get();deferred->PSSetConstantBuffers(0,1,&buffer);
-        auto* sample=sampler.Get();deferred->PSSetSamplers(0,1,&sample);
-        ID3D11ShaderResourceView* srvs[]{sources[0].Get(),sources[1].Get()};deferred->PSSetShaderResources(0,2,srvs);
-        auto* target_raw=target_view.Get();deferred->OMSetRenderTargets(1,&target_raw,nullptr);
-        deferred->OMSetDepthStencilState(depth.Get(),0);
-        deferred->RSSetState(raster.Get());D3D11_VIEWPORT viewport{0,0,float(eyes[eye].width),float(eyes[eye].height),0,1};
-        deferred->RSSetViewports(1,&viewport);deferred->Draw(3,0);
-        ID3D11ShaderResourceView* empty[2]{};deferred->PSSetShaderResources(0,2,empty);deferred->OMSetRenderTargets(0,nullptr,nullptr);
+        commands->UpdateSubresource(constants.Get(),0,nullptr,params,0,0);
+        commands->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        commands->VSSetShader(vs.Get(),nullptr,0);commands->PSSetShader(ps.Get(),nullptr,0);
+        auto* buffer=constants.Get();commands->PSSetConstantBuffers(0,1,&buffer);
+        auto* sample=sampler.Get();commands->PSSetSamplers(0,1,&sample);
+        ID3D11ShaderResourceView* srvs[]{sources[0].Get(),sources[1].Get()};commands->PSSetShaderResources(0,2,srvs);
+        auto* target_raw=target_view.Get();commands->OMSetRenderTargets(1,&target_raw,nullptr);
+        commands->OMSetDepthStencilState(depth.Get(),0);
+        commands->RSSetState(raster.Get());D3D11_VIEWPORT viewport{0,0,float(eyes[eye].width),float(eyes[eye].height),0,1};
+        commands->RSSetViewports(1,&viewport);commands->Draw(3,0);
+        ID3D11ShaderResourceView* empty[2]{};commands->PSSetShaderResources(0,2,empty);commands->OMSetRenderTargets(0,nullptr,nullptr);
         return true;
     }
     XrResult compose(const std::array<Input,4>& inputs,const XrCompositionLayerProjection& projection,std::array<XrCompositionLayerProjectionView,2>& views) {
         std::lock_guard dispatch(d3d11_dispatch_mutex);
         if(!initialize())return XR_ERROR_RUNTIME_FAILURE;
         for(const auto& input:inputs)if(!valid(input))return XR_ERROR_VALIDATION_FAILURE;
-        if(!output(0,inputs[0].format)||!output(1,inputs[1].format))return XR_ERROR_RUNTIME_FAILURE;
+        for(unsigned eye=0;eye<2;++eye)
+            if(!output(eye,inputs[eye].format,recommended[eye].recommendedImageRectWidth,recommended[eye].recommendedImageRectHeight))
+                return XR_ERROR_RUNTIME_FAILURE;
         struct ContextLock {ID3D11Multithread* value;ContextLock(ID3D11Multithread* v):value(v){value->Enter();}~ContextLock(){value->Leave();}};
         XrResult result=XR_SUCCESS;
         for(unsigned eye=0;eye<2;++eye){

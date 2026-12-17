@@ -21,6 +21,7 @@ using Microsoft::WRL::ComPtr;
 void run_layer_host_test(const std::filesystem::path& bin, const std::filesystem::path& root, bool dx11);
 void run_layer_off_test(const std::filesystem::path& bin, const std::filesystem::path& root);
 void run_companion_test(const std::filesystem::path& bin, const std::filesystem::path& root);
+void run_companion_publication_test();
 namespace {
 void require(bool b,const char* why) { if (!b) throw std::runtime_error(why); }
 void check(HRESULT hr,const char* why) { require(SUCCEEDED(hr),why); }
@@ -350,6 +351,7 @@ int main(int argc,char** argv) {
     try {
         verify_logging_preserves_errors();
         const std::string mode=argc>1 ? argv[1] : "dx12";
+        if (mode == "companion-publication") { run_companion_publication_test(); return 0; }
         const bool dx11=mode.find("dx11")!=std::string::npos;
         const bool realvr=mode.starts_with("realvr-");
         const bool fg=mode=="fg",fg11=mode=="fg-dx11";

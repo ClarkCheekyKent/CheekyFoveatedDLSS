@@ -6,6 +6,15 @@
     bool setup(XrSession s,const XrFns& f,ID3D12Device* dev,ID3D12CommandQueue* q) noexcept override;
     bool setup11(XrSession s,const XrFns& f,ID3D11Device* dev,std::uint64_t generation,std::recursive_mutex* dispatch) noexcept;
     bool capture11(XrSwapchain sc,unsigned index,ID3D11Texture2D* source,unsigned width,unsigned height,unsigned array,DXGI_FORMAT declared) override;
+    bool capture_native11(XrSwapchain sc,ID3D11Texture2D* source,DXGI_FORMAT declared,Image* publication_copy);
+    using QuadViews11 = std::array<XrCompositionLayerProjectionView,4>;
+    std::function<bool(const std::array<ID3D11Texture2D*,2>&,const XrCompositionLayerProjectionView*,
+        XrSpace,XrTime,QuadViews11&)> quad_publish11;
+    std::array<Image,2> quad_resolved11;
+    std::array<std::uint64_t,2> quad_resolved_ids11{};
+    std::atomic<std::uint64_t> scene_color_bytes11{};
+    bool publish_quad11(const Pair&,const std::array<Image,2>&,const XrCompositionLayerProjectionView*,
+        XrTime,QuadViews11&,FrameLayers&);
     bool capture_composed11(XrSwapchain sc,ID3D11Texture2D* source,DXGI_FORMAT format);
     bool prepare_native11(Native& job,const XrCompositionLayerProjection* projection,bool inference_slot);
     CheekyFgOverhead overhead() const noexcept override;

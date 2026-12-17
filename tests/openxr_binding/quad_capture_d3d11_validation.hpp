@@ -130,4 +130,138 @@ void quad_capture_d3d11_validation() {
     }
     std::cout<<"PASS D3D11 quad selection/session/submission, pre-begin sampleable images, array/crop/SRGB pixels, DCS focus FOV, context state and wait recovery (WARP)\n";
 }
+
+void quad_publication_d3d11_validation() {
+    using namespace cheeky::quad_publication;
+    reset();
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    auto status = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_DEBUG,
+        nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context);
+    if (status == DXGI_ERROR_SDK_COMPONENT_MISSING) status = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP,
+        nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context);
+    check(SUCCEEDED(status), "Quad publication WARP device");
+    quad11_device = device.Get();
+    const auto handle = h<XrSession>(2);
+    auto& d = instances.at(instance).dispatch;
+    d.enumerate_view_configurations = [](XrInstance, XrSystemId, uint32_t capacity, uint32_t* count, XrViewConfigurationType* types) -> XrResult {
+        return cheeky::quad_capture::enumerate(std::vector<XrViewConfigurationType>{XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+            cheeky::quad_capture::configuration}, capacity, count, types);
+    };
+    d.enumerate_view_configuration_views = [](XrInstance, XrSystemId, XrViewConfigurationType type, uint32_t capacity,
+        uint32_t* count, XrViewConfigurationView* views) -> XrResult {
+        check(type == cheeky::quad_capture::configuration && capacity == 4, "Query native quad size");
+        *count = 4;
+        for (unsigned i = 0; i < 4; ++i) {
+            views[i].recommendedImageRectWidth = views[i].recommendedImageRectHeight = i < 2 ? 16 : 24;
+            views[i].maxImageRectWidth = 64;
+            views[i].maxImageRectHeight = i < 2 ? 20 : 64;
+        }
+        return XR_SUCCESS;
+    };
+    d.locate_views = [](XrSession, const XrViewLocateInfo* info, XrViewState* state, uint32_t capacity,
+        uint32_t* count, XrView* views) -> XrResult {
+        check(info->viewConfigurationType == cheeky::quad_capture::configuration && capacity == 4, "Locate native quad views");
+        *count = 4;
+        state->viewStateFlags = XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+        for(unsigned i = 0; i < 4; ++i) {
+            views[i].pose.orientation.w = 1.f;
+            views[i].pose.position.x = i % 2 ? .032f : -.032f;
+            views[i].fov = i < 2 ? XrFovf{-.7f, .7f, .7f, -.7f} : XrFovf{-.2f, .2f, .2f, -.2f};
+        }
+        return XR_SUCCESS;
+    };
+    d.create_swapchain = quad11_create; d.destroy_swapchain = quad11_destroy; d.enumerate_swapchain_images = quad11_images;
+    d.acquire_swapchain_image = quad11_acquire; d.wait_swapchain_image = quad11_wait; d.release_swapchain_image = quad11_release;
+    SessionState session;
+    session.session = handle; session.instance = instance; session.system_id = 1;
+    session.graphics_api = 11; session.graphics_device = device.Get();
+    auto output = prepare_quad_output11(instance, d, session, 100);
+    check(bool(output), "Prepare native quad output");
+    XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
+    locate.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    XrViewState state{XR_TYPE_VIEW_STATE};
+    uint32_t count{};
+    std::array<XrView, 2> wide{{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}}};
+    check(output->locate_stereo(&locate, &state, 2, &count, wide.data()) == XR_SUCCESS && count == 2,
+        "Game still locates two wide views");
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = desc.Height = 48; desc.ArraySize = 2; desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1; desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    ComPtr<ID3D11Texture2D> packed;
+    check(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &packed)), "Stereo app source");
+    for (unsigned eye = 0; eye < 2; ++eye) {
+        std::array<uint32_t, 48 * 48> pixels{};
+        for (unsigned y = 4; y < 36; ++y) for (unsigned x = 8; x < 40; ++x) {
+            const bool center = x >= 17 && x < 31 && y >= 13 && y < 27;
+            pixels[y * 48 + x] = center ? (eye ? 0xff00ffff : 0xffff0000) : (eye ? 0xff00ff00 : 0xff0000ff);
+        }
+        context->UpdateSubresource(packed.Get(), eye, nullptr, pixels.data(), 48 * 4, 0);
+    }
+    auto snapshot = copy_for_quad_output11(packed.Get(), desc.Format, {});
+    check(bool(snapshot), "Snapshot array before release");
+    EyeInputs inputs{};
+    std::array<XrCompositionLayerProjectionView, 2> stereo{};
+    for (unsigned eye = 0; eye < 2; ++eye) {
+        stereo[eye] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+        stereo[eye].pose = wide[eye].pose; stereo[eye].fov = wide[eye].fov;
+        inputs[eye].texture11 = snapshot->texture11.Get(); inputs[eye].format = desc.Format;
+        inputs[eye].image = {XR_NULL_HANDLE, {{8, 4}, {32, 32}}, eye};
+    }
+    Views views{};
+    quad11_wait_result = XR_TIMEOUT_EXPIRED;
+    check(!output->write(inputs, stereo.data(), XR_NULL_HANDLE, 100, views), "Quad image wait must not publish");
+    quad11_wait_result = XR_SUCCESS;
+    check(output->write(inputs, stereo.data(), XR_NULL_HANDLE, 200, views), "Publish four D3D11 views after retry");
+    check(output->estimated_bytes == 2ull * (32 * 20 + 8 * 8) * 4, "Quad bytes use source pixels capped by the runtime");
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto& chain = quad11_chains.at(views[i].subImage.swapchain);
+        const auto& extent = views[i].subImage.imageRect.extent;
+        check(extent.width == (i < 2 ? 32 : 8) && extent.height == (i < 2 ? 20 : 8),
+            "Wide view keeps source detail to the runtime limit and inset keeps its crop detail");
+        check(!chain.acquired && views[i].pose.position.x == stereo[i % 2].pose.position.x &&
+            views[i].fov.angleLeft == (i < 2 ? -.7f : -.2f), "Quad view released with the expected pose and FOV");
+        chain.texture->GetDesc(&desc);
+        desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> readback;
+        check(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &readback)), "Quad publication staging");
+        context->CopyResource(readback.Get(), chain.texture.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(SUCCEEDED(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "Quad publication pixel readback");
+        constexpr uint32_t expected[]{0xff0000ff, 0xff00ff00, 0xffff0000, 0xff00ffff};
+        check(*static_cast<const uint32_t*>(mapped.pData) == expected[i], "Wide and focus samples use correct source rect and array slice");
+        context->Unmap(readback.Get(), 0);
+    }
+    for (auto& input : inputs) input.image.imageRect.extent = {24, 24};
+    check(output->write(inputs, stereo.data(), XR_NULL_HANDLE, 300, views) && quad11_chains.size() == 4,
+        "Changing source resolution replaces the four output chains without retaining old chains");
+    check(output->estimated_bytes == 2ull * (24 * 20 + 6 * 6) * 4, "Quad bytes follow the new source size");
+    output.reset();
+    check(quad11_chains.empty(), "Quad output swapchains retired");
+    output = prepare_quad_output11(instance, d, session, 50);
+    check(output && output->write(inputs, stereo.data(), XR_NULL_HANDLE, 400, views), "Publish half-resolution wide views");
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto extent = views[i].subImage.imageRect.extent;
+        const int expected_size = i < 2 ? 12 : 6;
+        check(extent.width == expected_size && extent.height == expected_size, "Periphery scale affects only the wide views");
+    }
+    check(output->estimated_bytes == 2ull * (12 * 12 + 6 * 6) * 4, "Scaled quad bytes include the full focus crop");
+    session.running = true;
+    session.quad_output = output;
+    sessions.insert_or_assign(handle, std::move(session));
+    CheekyQuadPublicationV1 published{1, sizeof(CheekyQuadPublicationV1)};
+    check(!CheekyQuad_GetPublicationV1(&published), "Allocated views are hidden until the runtime accepts a submission");
+    XrCompositionLayerProjection submitted{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    submitted.viewCount = unsigned(views.size());
+    submitted.views = views.data();
+    report_publication(handle, submitted);
+    check(CheekyQuad_GetPublicationV1(&published) && published.width[0] == 12 && published.height[1] == 12 &&
+        published.width[2] == 6 && published.height[3] == 6, "Quad telemetry reports the submitted wide and focus extents");
+    sessions.at(handle).running = false;
+    check(!CheekyQuad_GetPublicationV1(&published), "Stopped sessions clear quad telemetry");
+    sessions.erase(handle);
+    output.reset();
+    quad11_device = nullptr;
+    std::cout << "PASS native D3D11 quad publication, view order, pixels, array slices, bytes and wait recovery (WARP)\n";
+}
 }

@@ -26,6 +26,7 @@ std::atomic<bool> enabled{true};
 std::atomic<bool> d3d12_lower_hook{true};
 std::atomic<bool> d3d11_use_d3d12_transport{false};
 std::atomic<bool> d3d12_quad_compose_wait{true};
+std::atomic<bool> quad_publication{};
 std::atomic<bool> peripheral_dlaa_enabled{true};
 std::atomic<std::uint32_t> peripheral_dlaa_scale_bits{0x3F400000U};
 std::atomic<std::uint32_t> center_preset{};
@@ -209,6 +210,7 @@ Settings configured_settings() noexcept {
     settings.d3d11_use_d3d12_transport =
         d3d11_use_d3d12_transport.load(std::memory_order_acquire);
     settings.d3d12_quad_compose_wait = d3d12_quad_compose_wait.load(std::memory_order_acquire);
+    settings.quad_publication = quad_publication.load(std::memory_order_acquire);
     settings.peripheral_dlaa_enabled =
         peripheral_dlaa_enabled.load(std::memory_order_acquire);
     settings.peripheral_dlaa_scale = load_float(peripheral_dlaa_scale_bits);
@@ -376,6 +378,7 @@ void update_settings(const Settings& settings) noexcept {
         std::memory_order_release
     );
     d3d12_quad_compose_wait.store(settings.d3d12_quad_compose_wait, std::memory_order_release);
+    quad_publication.store(settings.quad_publication, std::memory_order_release);
     peripheral_dlaa_enabled.store(
         settings.peripheral_dlaa_enabled,
         std::memory_order_release

@@ -78,8 +78,19 @@ void write(const std::filesystem::path& path, const std::string& text) { std::of
 std::string read(const std::filesystem::path& path) { std::ifstream file(path, std::ios::binary); return {std::istreambuf_iterator<char>(file), {}}; }
 }
 
+void run_companion_publication_test() {
+    const auto published = read_status(R"({"protocol":1,"quad_views":{"active":false,"published":[{"width":1713,"height":1375},{"width":1713,"height":1375},{"width":1170,"height":1061},{"width":1172,"height":1061}]}})");
+    require(!published.quad && published.quad_output && (*published.quad_output)[0] == QuadOutputSize{1713, 1375} &&
+        (*published.quad_output)[3] == QuadOutputSize{1172, 1061}, "Published wide and focus dimensions are independent of game view assignment");
+    require(!read_status(R"({"protocol":1})").quad_output &&
+        !read_status(R"({"protocol":1,"quad_views":{"published":[{"width":1713,"height":1375}]}})").quad_output,
+        "The preview only shows a complete submitted quad layout");
+    std::puts("PASS Companion quad output resolution snapshot");
+}
+
 void run_companion_test(const std::filesystem::path& bin, const std::filesystem::path& root) {
     namespace fs = std::filesystem;
+    run_companion_publication_test();
     std::set<std::string> keys;
     for (const auto* rows : {&rows::upscaling(), &rows::frame_gen(), &rows::dlss5(), &rows::headset(), &rows::diagnostics()}) check_rows(*rows, keys);
 

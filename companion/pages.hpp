@@ -445,6 +445,8 @@ inline const std::vector<Row>& headset() {
             read_afw, write_afw),
         slider("AfwWarpMargin", L"Extra margin per edge", 0, .25F, .01F, Unit::percent, L"Share of the whole image. More costs more GPU work.", shown::afw_margin),
         heading(L"Quad views"),
+        toggle("QuadPublication", L"Allow quad-view publication if supported",
+            L"Experimental for Zero Caliber 2 on Pimax OpenXR (DX11). Wide views use the Frame Gen periphery scale at game launch."),
         when(shown::quad, note(L"This game draws four views: a wide one and a sharp center one for each eye. Cheeky has to know which is which.")),
         info("@quad_status", L"Assignment", {}, shown::quad),
         toggle("ShowQuadViewNumbers", L"Show view numbers", L"Prints each view's number in the headset.", shown::quad),

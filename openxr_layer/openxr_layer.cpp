@@ -23,6 +23,7 @@
 #include "fg_async.hpp"
 #include "fg_restart_policy.hpp"
 #include "quad_capture.hpp"
+#include "quad_publication.hpp"
 #include "../shared/openxr_menu_bridge.hpp"
 #include "../standalone/menu_backend.hpp"
 #include "menu_geometry.hpp"
@@ -684,6 +685,10 @@ struct SessionState {
     unsigned simulation_pattern{};
     bool unsupported_view_configuration{};
     std::shared_ptr<cheeky::quad_capture::Compositor> quad_capture;
+    std::shared_ptr<cheeky::quad_publication::Output11> quad_output;
+    CheekyQuadPublicationV1 quad_published{};
+    Microsoft::WRL::ComPtr<IDXGIAdapter3> vram_adapter;
+    unsigned vram_mode{}, vram_frames{};
     std::uint64_t quad_capture_locates{}, quad_capture_frames{};
     bool quad_capture_correct_focus_fov{};
     std::map<XrTime,std::array<XrFovf,4>> quad_capture_fovs;
@@ -723,6 +728,7 @@ struct SwapchainState {
     std::uint32_t released_index{};
     bool has_acquired{};
     bool has_released{};
+    cheeky::fg::Image publication_copy;
 };
 
 // Hold state_mutex. Whether the app's releases wait for the presenter's next
@@ -760,6 +766,7 @@ void note_runtime_queue_counters_locked(SessionState& session) noexcept {
 struct InstanceState {
     bool quad_capture_enabled{};
     bool quad_capture_prefer_quad{};
+    bool quad_output_requested{}, quad_output_extension{};
     bool msfs_version_bridge{};
     XrInstance instance{XR_NULL_HANDLE};
     Dispatch dispatch{};
@@ -1147,6 +1154,7 @@ void unpublish_menu(const XrSession session) {
 }
 
 XrResult presenter_end_frame_with_menu_locked(XrSession session, const XrFrameEndInfo* info);
+XrResult end_frame_with_publication(XrSession session, const XrFrameEndInfo* info, PFN_xrEndFrame next);
 XRAPI_ATTR XrResult XRAPI_CALL presenter_end_frame_with_menu(
     const XrSession session, const XrFrameEndInfo* const info) {
     // The presenter's upload and SteamVR's copy for this frame are queued on
@@ -1173,7 +1181,7 @@ XrResult presenter_end_frame_with_menu_locked(const XrSession session, const XrF
     const auto count = menu.cylinder ? 1U : static_cast<std::uint32_t>(menu.strips.size());
     const bool card = info && menu.card_visible && info->layerCount + 1 <= menu.card_max_layers;
     const bool panel = info && menu.swapchain != XR_NULL_HANDLE && count && info->layerCount + card + count <= menu.max_layers;
-    if ((!card && !panel) || (info->layerCount && !info->layers)) return menu.next(session, info);
+    if ((!card && !panel) || (info->layerCount && !info->layers)) return end_frame_with_publication(session, info, menu.next);
     std::vector<const XrCompositionLayerBaseHeader*> layers;
     if (info->layerCount) layers.assign(info->layers, info->layers + info->layerCount);
     if (card) layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&menu.card_layer));
@@ -1185,7 +1193,7 @@ XrResult presenter_end_frame_with_menu_locked(const XrSession session, const XrF
     auto forwarded = *info;
     forwarded.layerCount = static_cast<std::uint32_t>(layers.size());
     forwarded.layers = layers.data();
-    return menu.next(session, &forwarded);
+    return end_frame_with_publication(session, &forwarded, menu.next);
 }
 
 void destroy_menu(SessionState::Menu& menu, const Dispatch& dispatch) noexcept {
@@ -1242,8 +1250,10 @@ bool anchor_menu(SessionState& session, const Dispatch& dispatch,
     XrViewState view_state{XR_TYPE_VIEW_STATE};
     std::array<XrView, 2> views{{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}}};
     std::uint32_t view_count{};
-    if (XR_FAILED(dispatch.locate_views(session.session, &locate, &view_state,
-        static_cast<std::uint32_t>(views.size()), &view_count, views.data())) ||
+    const auto located = session.quad_output ? session.quad_output->locate_stereo(&locate, &view_state,
+        unsigned(views.size()), &view_count, views.data()) : dispatch.locate_views(session.session, &locate, &view_state,
+        static_cast<std::uint32_t>(views.size()), &view_count, views.data());
+    if (XR_FAILED(located) ||
         view_count < 2 || !(view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) ||
         !(view_state.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT)) {
         report_menu_status(cheeky_xr_menu_tracking_unavailable);
@@ -2643,6 +2653,7 @@ XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
 namespace {
 
 #include "quad_capture.inl"
+#include "quad_publication.inl"
 
 [[nodiscard]] bool is_intercepted_name(
     const char* const name,
@@ -2760,6 +2771,9 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
     start_layer_host();
 
     const auto next_gipa = layer_info->nextInfo->nextGetInstanceProcAddr;
+    const bool quad_output_requested = quad_publication_requested();
+    bool quad_output_extension = quad_output_requested &&
+        extension_availability(next_gipa, XR_VARJO_QUAD_VIEWS_EXTENSION_NAME) != ExtensionAvailability::absent;
     const bool msfs_capture_host=msfs_quad_version_bridge_host();
     const bool prefer_quad_host=msfs_capture_host||dcs_quad_capture_host();
     bool quad_requested = info->applicationInfo.apiVersion >= XR_MAKE_VERSION(1,1,0);
@@ -2848,6 +2862,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
         if(inject_time)extensions.push_back(XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME);
         if(inject_refresh)extensions.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
         extensions.insert(extensions.end(),promoted_extensions.begin(),promoted_extensions.end());
+        if (quad_output_extension) extensions.push_back(XR_VARJO_QUAD_VIEWS_EXTENSION_NAME);
         XrInstanceCreateInfo forwarded_info = *info;
         forwarded_info.applicationInfo.apiVersion = downstream_api;
         forwarded_info.enabledExtensionCount = static_cast<std::uint32_t>(extensions.size());
@@ -2860,6 +2875,14 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
             attempt == 1 ? "initial" : "extension_not_present");
         result = next_create(&forwarded_info, &next_layer_info, instance);
         log_startup("instance_create attempt=%u result=%d\n", attempt, result);
+        if (quad_output_extension && result == XR_ERROR_EXTENSION_NOT_PRESENT) {
+            quad_output_extension = false;
+            extensions.pop_back();
+            forwarded_info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+            forwarded_info.enabledExtensionNames = extensions.empty() ? nullptr : extensions.data();
+            result = next_create(&forwarded_info, &next_layer_info, instance);
+            log_startup("QUAD-OUTPUT runtime extension retry result=%d\n", result);
+        }
         if(result==XR_ERROR_API_VERSION_UNSUPPORTED&&allow_msfs_version_bridge&&!msfs_version_bridge){
             msfs_version_bridge=true;
             downstream_api=XR_MAKE_VERSION(1,0,XR_VERSION_PATCH(info->applicationInfo.apiVersion));
@@ -2891,6 +2914,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
     state.instance = *instance;
     state.quad_capture_enabled = quad_requested;
     state.quad_capture_prefer_quad = quad_requested&&prefer_quad_host;
+    state.quad_output_requested = quad_output_requested;
+    state.quad_output_extension = quad_output_extension || downstream_api >= XR_MAKE_VERSION(1,1,0);
     state.msfs_version_bridge = msfs_version_bridge;
     state.il2_input_compatibility = il2_host();
     if (state.il2_input_compatibility) {
@@ -3259,6 +3284,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     cheeky::layer_host::graphics(0, nullptr, nullptr);
     std::lock_guard menu_lock(menu_mutex);
     std::shared_ptr<cheeky::fg::Presenter> retired_fg;
+    std::shared_ptr<cheeky::quad_publication::Output11> retired_output;
     Dispatch dispatch{};
     XrSpace gaze_space{XR_NULL_HANDLE};
     XrSpace calibration_local_space{XR_NULL_HANDLE}, view_space{XR_NULL_HANDLE};
@@ -3286,6 +3312,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
         for (unsigned hand = 0; hand < 2; ++hand) host_menu_spaces[hand] = session_it->second.host_menu_hands[hand].space;
         session_it->second.calibration.destroy(cheeky::openxr_calibration::bridge());
         retired_fg=std::move(session_it->second.fg);
+        retired_output=std::move(session_it->second.quad_output);
         std::erase_if(frame_spaces,[&](const auto& entry){return entry.second->session==session;});
         sessions.erase(session_it);
         for (auto iterator = swapchains.begin(); iterator != swapchains.end();) {
@@ -3300,6 +3327,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     }
     if(retired_fg)retired_fg->invalidate_temporal();
     retired_fg.reset();
+    if (retired_output) retired_output->close();
     age_retired_chains(session,true);
     gate_swapchain_calls.store(false,std::memory_order_release); // No presenter is left.
     if (gaze_space != XR_NULL_HANDLE && dispatch.destroy_space != nullptr) {
@@ -3397,7 +3425,10 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginSession(
     PFN_xrBeginSession next{};
     std::shared_ptr<cheeky::fg::Presenter> retired_fg;
     std::shared_ptr<cheeky::quad_capture::Compositor> quad;
+    std::shared_ptr<cheeky::quad_publication::Output11> quad_output;
+    Microsoft::WRL::ComPtr<IDXGIAdapter3> vram_adapter;
     XrSessionBeginInfo forwarded{};
+    const auto wide_percent = zero_caliber_publication_host() ? quad_publication_wide_percent() : 100u;
     log_startup("QUAD-CAPTURE begin_request session=%p app_configuration=%d\n",session,info?int(info->primaryViewConfigurationType):-1);
     const auto rejected=[&](XrResult result){log_startup("QUAD-CAPTURE begin_rejected session=%p app_configuration=%d result=%d stage=provider_preflight\n",
         session,info?int(info->primaryViewConfigurationType):-1,int(result));return result;};
@@ -3406,8 +3437,21 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginSession(
         auto* instance = find_instance_for_session_locked(session);
         if (instance == nullptr) return XR_ERROR_HANDLE_INVALID;
         next = instance->dispatch.begin_session;
+        auto& owner=sessions.at(session);
+        if (zero_caliber_publication_host() && owner.graphics_api == 11) {
+            vram_adapter = cheeky::quad_publication::adapter_for(static_cast<ID3D11Device*>(owner.graphics_device));
+            if (info && info->primaryViewConfigurationType == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO &&
+                instance->quad_output_requested && instance->quad_output_extension && runtime_needs_context11(instance->runtime_name)) {
+                quad_output = prepare_quad_output11(instance->instance, instance->dispatch, owner, wide_percent);
+                if (quad_output) {
+                    forwarded = *info;
+                    forwarded.primaryViewConfigurationType = cheeky::quad_capture::configuration;
+                }
+            }
+            log_startup("QUAD-OUTPUT requested=%u preflight=%u runtime=%s\n",
+                unsigned(instance->quad_output_requested), unsigned(bool(quad_output)), instance->runtime_name.c_str());
+        }
         if(info && cheeky::quad_capture::is_quad(info->primaryViewConfigurationType)) {
-            auto& owner=sessions.at(session);
             if(!instance->quad_capture_enabled)return rejected(XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED);
             if(owner.graphics_api!=12&&owner.graphics_api!=11)return rejected(XR_ERROR_GRAPHICS_DEVICE_INVALID);
             quad=std::make_shared<cheeky::quad_capture::Compositor>();
@@ -3428,11 +3472,16 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginSession(
         }
     }
     if(quad&&!quad->initialize())return rejected(XR_ERROR_RUNTIME_FAILURE);
-    const auto result = next == nullptr
+    auto result = next == nullptr
         ? XR_ERROR_FUNCTION_UNSUPPORTED
-        : next(session, quad ? &forwarded : info);
+        : next(session, quad || quad_output ? &forwarded : info);
+    if (quad_output && result == XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED) {
+        quad_output.reset();
+        result = next(session, info);
+        log_startup("QUAD-OUTPUT retrying stereo session result=%d\n", result);
+    }
     log_startup("QUAD-CAPTURE begin session=%p app_configuration=%d runtime_configuration=%d result=%d\n",session,
-        info?int(info->primaryViewConfigurationType):-1,quad?int(forwarded.primaryViewConfigurationType):info?int(info->primaryViewConfigurationType):-1,int(result));
+        info?int(info->primaryViewConfigurationType):-1,quad||quad_output?int(forwarded.primaryViewConfigurationType):info?int(info->primaryViewConfigurationType):-1,int(result));
     if (XR_SUCCEEDED(result) && info != nullptr) {
         std::lock_guard lock(state_mutex);
         const auto iterator = sessions.find(session);
@@ -3447,6 +3496,11 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginSession(
             iterator->second.view_configuration =
                 info->primaryViewConfigurationType;
             iterator->second.quad_capture = std::move(quad);
+            iterator->second.quad_output = std::move(quad_output);
+            iterator->second.quad_published = {};
+            iterator->second.vram_adapter = std::move(vram_adapter);
+            iterator->second.vram_mode = iterator->second.vram_frames = 0;
+            if (iterator->second.quad_output) gate_swapchain_calls.store(true, std::memory_order_release);
             iterator->second.quad_capture_locates = iterator->second.quad_capture_frames = 0;
             iterator->second.quad_capture_correct_focus_fov = bool(iterator->second.quad_capture)&&dcs_quad_capture_host();
             iterator->second.quad_capture_fovs.clear();
@@ -3469,6 +3523,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndSession(
 ) {
     PFN_xrEndSession next{};
     std::shared_ptr<cheeky::fg::Presenter> presenter;
+    std::shared_ptr<cheeky::quad_publication::Output11> retired_output;
     {
         std::lock_guard lock(state_mutex);
         auto* instance = find_instance_for_session_locked(session);
@@ -3477,6 +3532,9 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndSession(
         auto& session_state = sessions.at(session);
         session_state.calibration.destroy(cheeky::openxr_calibration::bridge());
         presenter=std::move(session_state.fg);
+        retired_output=std::move(session_state.quad_output);
+        session_state.vram_adapter.Reset();
+        for (auto& [handle, chain] : swapchains) if (chain.session == session) chain.publication_copy.reset();
         session_state.fg_requested=false;
         session_state.fg_state=CheekyFgState::off;
         session_state.native_waits_pending=0;
@@ -3488,6 +3546,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndSession(
         publish_snapshot_locked(&session_state);
     }
     if(presenter)presenter->invalidate_temporal();
+    presenter.reset();
+    if (retired_output) retired_output->close();
     return next == nullptr
         ? XR_ERROR_FUNCTION_UNSUPPORTED
         : next(session);
@@ -3837,6 +3897,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrLocateViews(
     PFN_xrGetActionStatePose get_pose{};
     PFN_xrLocateSpace locate_space{};
     bool emulating_quad{};
+    std::shared_ptr<cheeky::quad_publication::Output11> quad_output;
     XrAction gaze_action{XR_NULL_HANDLE};
     XrSpace gaze_space{XR_NULL_HANDLE};
     XrSpace calibration_local_space{XR_NULL_HANDLE};
@@ -3852,6 +3913,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrLocateViews(
         auto& session_state = sessions.at(session);
         emulating_quad = session_state.quad_capture && locate_info && cheeky::quad_capture::is_quad(locate_info->viewConfigurationType);
         if (locate_info && locate_info->viewConfigurationType == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO)
+            quad_output = session_state.quad_output;
+        if (locate_info && locate_info->viewConfigurationType == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO)
             poll_independent_gaze_locked(*instance, session_state, locate_info->displayTime);
         gaze_space = session_state.gaze_space;
         calibration_local_space = session_state.calibration_local_space;
@@ -3861,7 +3924,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrLocateViews(
     }
     if (next == nullptr) return XR_ERROR_FUNCTION_UNSUPPORTED;
     if (emulating_quad)return quad_capture_locate(session,locate_info,view_state,capacity,count,views,next);
-    const auto result = next(
+    const auto result = quad_output ? quad_output->locate_stereo(locate_info, view_state, capacity, count, views) : next(
         session, locate_info, view_state, capacity, count, views
     );
     if (XR_FAILED(result) || locate_info == nullptr || count == nullptr ||
@@ -3881,8 +3944,9 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrLocateViews(
         motion_info.viewConfigurationType = locate_info->viewConfigurationType;
         motion_info.displayTime = locate_info->displayTime;
         motion_info.space = calibration_local_space;
-        motion_valid = XR_SUCCEEDED(next(session, &motion_info, &motion_state,
-            2, &motion_count, motion_views.data())) && motion_count == 2 &&
+        const auto located = quad_output ? quad_output->locate_stereo(&motion_info, &motion_state,
+            2, &motion_count, motion_views.data()) : next(session, &motion_info, &motion_state, 2, &motion_count, motion_views.data());
+        motion_valid = XR_SUCCEEDED(located) && motion_count == 2 &&
             (motion_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT);
     }
 
@@ -4385,6 +4449,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
     std::uint32_t acquired_index{};
     bool has_acquired{};
     bool hold{};
+    bool quad_output_copy{};
+    cheeky::fg::Image publication_copy;
     {
         std::lock_guard lock(state_mutex);
         const auto swapchain_it = swapchains.find(swapchain);
@@ -4421,12 +4487,15 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
         const auto chain = swapchains.find(swapchain);
         const auto owner = sessions.find(session);
         bool quad_capture_ready=true;
+        if (chain != swapchains.end() && owner != sessions.end() && owner->second.quad_output &&
+            !chain->second.acquired_images.empty() && chain->second.acquired_images.front().second)
+            quad_output_copy = true;
         if(owner!=sessions.end()&&owner->second.quad_capture&&owner->second.fg){
             std::lock_guard presenter_lock(owner->second.fg->mx);
             const auto buffered=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(owner->second.fg);
             quad_capture_ready=buffered&&buffered->started;
         }
-        if (chain != swapchains.end() && owner != sessions.end() && owner->second.fg &&
+        if (chain != swapchains.end() && owner != sessions.end() && (owner->second.fg || quad_output_copy) &&
             quad_capture_ready &&
             (!owner->second.quad_capture||!owner->second.native_frame_begun) &&
             // D3D12 quad captures the composed eyes at xrEndFrame instead.
@@ -4437,6 +4506,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
             if(owner->second.graphics_api==11) {
                 fg_source11=static_cast<ID3D11Texture2D*>(chain->second.calibration_images[acquired_index]);
                 if(fg_source11)fg_source11->AddRef();
+                if(quad_output_copy)publication_copy=std::move(chain->second.publication_copy);
             } else fg_source=static_cast<ID3D12Resource*>(chain->second.calibration_images[acquired_index]);
             if (fg_source) fg_source->AddRef();
             fg_width=chain->second.create_info.width;
@@ -4449,8 +4519,13 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
         fg_presenter->capture(swapchain,acquired_index,fg_source,fg_width,fg_height,fg_array,fg_format);
         fg_source->Release();
     }
-    if (fg_presenter && fg_source11) {
-        fg_presenter->capture11(swapchain,acquired_index,fg_source11,fg_width,fg_height,fg_array,fg_format);
+    if (fg_source11) {
+        if (quad_output_copy) {
+            const auto buffered=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(fg_presenter);
+            if (!buffered || !buffered->capture_native11(swapchain,fg_source11,fg_format,&publication_copy))
+                publication_copy=copy_for_quad_output11(fg_source11,fg_format,std::move(publication_copy));
+        } else if (fg_presenter)
+            fg_presenter->capture11(swapchain,acquired_index,fg_source11,fg_width,fg_height,fg_array,fg_format);
         fg_source11->Release();
     }
 
@@ -4480,6 +4555,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
             swapchain_it->second.released_index = acquired_index;
             swapchain_it->second.has_released = true;
             auto& chain = swapchain_it->second;
+            if (quad_output_copy) chain.publication_copy = std::move(publication_copy);
             if (!chain.acquired_images.empty()) chain.acquired_images.pop_front();
             chain.has_acquired = !chain.acquired_images.empty();
             if (chain.has_acquired) chain.acquired_index = chain.acquired_images.front().first;
@@ -4497,7 +4573,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
 std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
     SessionState& owner, const Dispatch& d, bool requested,bool native_shader11=false,bool native_nr_only=false) {
     const bool supported=owner.running && (!native_nr_only||!owner.quad_capture) && (owner.graphics_api==12 || owner.graphics_api==11) &&
-        (owner.view_configuration==XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO || (!native_nr_only&&owner.quad_capture));
+        (owner.view_configuration==XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO || (!native_nr_only&&owner.quad_capture)) &&
+        (!owner.quad_output || (native_shader11 && !native_nr_only));
     if(owner.quad_capture&&owner.quad_capture->d3d11&&owner.quad_capture->d3d11->fg_guides)
         owner.quad_capture->d3d11->fg_guides->enable(requested&&supported&&bool(owner.fg));
     if (!requested || !supported) {
@@ -4525,6 +4602,18 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
             // Same buffered pacing as DLSS-G; native D3D11 GPU stages, no bridge.
             auto candidate=std::make_shared<cheeky::fg::BufferedPresenter>();
             candidate->quad_input=bool(owner.quad_capture);
+            if (owner.quad_output) candidate->quad_publish11 = [output=owner.quad_output](const auto& textures,
+                const auto* stereo,XrSpace space,XrTime time,auto& views) {
+                cheeky::quad_publication::EyeInputs inputs{};
+                for(unsigned eye=0;eye<2;++eye){
+                    if(!textures[eye])return false;
+                    D3D11_TEXTURE2D_DESC desc{};textures[eye]->GetDesc(&desc);
+                    inputs[eye].texture11=textures[eye];
+                    inputs[eye].format=desc.Format;
+                    inputs[eye].image.imageRect={{0,0},{int(desc.Width),int(desc.Height)}};
+                }
+                return output->write(inputs,stereo,space,time,views);
+            };
             if(owner.quad_capture&&owner.quad_capture->d3d11)owner.quad_capture->d3d11->fg_bridge.reset();
             candidate->trace=[](const char* message) noexcept {log_startup("%s\n",message);};
             candidate->retire_chain=[session=owner.session,destroy=d.destroy_swapchain](XrSwapchain chain) noexcept {
@@ -4639,7 +4728,7 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
         if(found!=sessions.end()&&found->second.fg){
             const auto& active=found->second.fg;std::lock_guard fg_lock(active->mx);
             const auto buffered=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(active);
-            if((found->second.quad_capture||(buffered&&buffered->native_nr_only))&&
+            if((found->second.quad_capture||found->second.quad_output||(buffered&&buffered->native_nr_only))&&
                 (!fg_requested_now||(buffered&&buffered->native_nr_only!=use_native_nr)||
                     cheeky::fg::replace_presenter_for_configuration(fg_requested_now,active->configuration,control.configuration)))
                 finishing_quad=buffered;
@@ -4719,7 +4808,10 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
                 }
             }
             if (state) {
-                auto disabled=update_fg_at_frame_boundary(owner,instance->dispatch,fg_requested_now,native_shader11&&!use_native_nr,use_native_nr);
+                const bool allow_method = !owner.quad_output || cheeky_fg_image_only(shader_options.center_method,
+                    shader_options.peripheral_method,shader_options.foveated!=0);
+                auto disabled=update_fg_at_frame_boundary(owner,instance->dispatch,fg_requested_now,
+                    native_shader11&&!use_native_nr&&allow_method,use_native_nr);
                 if(disabled && !retired)retired=std::move(disabled);
                 if((paused_for_uevr_mode || (mode_epoch_valid && !mode_allows_fg)) && !fg_requested_now)
                     owner.fg_state=CheekyFgState::paused_rendering_mode;
@@ -5119,7 +5211,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
         if(presenter)return presenter->end_frame(info,release_indices,fg_projection);
         // The app's own frame references its images: they go to the runtime first.
         forward_held_app_releases(AppReleaseForward::passthrough);
-        return next(session,info);};
+        return end_frame_with_publication(session,info,next);};
     performance_overlay::Frame with_card;
     const auto* shown_info = menu_session ? with_card.apply(frame_end_info, *menu_session, menu_dispatch, bool(presenter)) : frame_end_info;
     const auto result = menu_session ? submit_menu_frame(shown_info,menu_dispatch,*menu_session,bool(presenter),downstream)

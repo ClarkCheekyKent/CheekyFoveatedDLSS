@@ -329,10 +329,26 @@ struct View {
             : is_on(this->shown, page == Page::frame_gen ? fact::quad_fg : fact::quad) ? L"This game draws its focus area as a view of its own, and Cheeky works on all of it." : whole ? L"The whole image is treated the same." : f.follows ? L"Moves with your eyes. Shown looking straight ahead." : L"Stays in this place in both eyes.";
         constexpr float line = 21, smallest = 130;
         const auto& stats = page_stats(page);
+        struct OutputRow { const wchar_t* label; QuadOutputSize size; };
+        std::vector<OutputRow> outputs;
+        if (page == Page::headset && this->status.reachable && this->status.quad_output) {
+            const auto& sizes = *this->status.quad_output;
+            if (sizes[0] == sizes[1]) outputs.push_back({L"Wide view", sizes[0]});
+            else {
+                outputs.push_back({L"Wide view (left)", sizes[0]});
+                outputs.push_back({L"Wide view (right)", sizes[1]});
+            }
+            if (sizes[2] == sizes[3]) outputs.push_back({L"Focus view", sizes[2]});
+            else {
+                outputs.push_back({L"Focus view (left)", sizes[2]});
+                outputs.push_back({L"Focus view (right)", sizes[3]});
+            }
+        }
         const float eye = width - 40, note_h = canvas.measure_height(note, t::detail, eye);
         const float help_w = eye - t::switch_width - 16;
         const float metrics_h = warp ? 3 * line + 7 : 50;
-        const float around = 94 + metrics_h + note_h;
+        const float outputs_h = outputs.empty() ? 0.F : 34.F + line * outputs.size();
+        const float around = 94 + metrics_h + note_h + outputs_h;
         float toggle_h = toggle ? canvas.measure_height(toggle->help, t::detail, help_w) + 46 : 0, stats_h = stats.empty() ? 0 : 46 + line * stats.size();
         if (around + smallest + stats_h + toggle_h > room) { toggle = nullptr; toggle_h = 0; }
         if (around + smallest + stats_h > room) stats_h = 0;
@@ -362,8 +378,21 @@ struct View {
                 {x + 30 + number, at + 4, eye - number - 10, 36}, t::muted, Align::leading, true);
         }
         canvas.text(note, t::detail, {x + 20, at + metrics_h, eye, note_h + 4}, t::muted, Align::leading, true);
+        if (!outputs.empty()) {
+            const float top = at + metrics_h + 12 + note_h;
+            canvas.line(x + 20, top, x + width - 20, top, t::line, 1);
+            canvas.text(L"Quad output per eye", t::strong, {x + 20, top + 8, eye, 22}, t::text);
+            float row = top + 32;
+            for (const auto& output : outputs) {
+                canvas.text(output.label, t::detail, {x + 20, row, eye, line}, t::muted);
+                const auto size = std::to_wstring(output.size.width) + L" × " + std::to_wstring(output.size.height);
+                canvas.text(size, t::value,
+                    {x + 20, row, eye, line}, color, Align::trailing);
+                row += line;
+            }
+        }
         if (stats_h > 0) {
-            float top = at + metrics_h + 12 + note_h;
+            float top = at + metrics_h + 12 + note_h + outputs_h;
             canvas.line(x + 20, top, x + width - 20, top, t::line, 1);
             canvas.text(L"Live measurements", t::strong, {x + 20, top + 10, eye, 22}, t::text);
             top += 34;

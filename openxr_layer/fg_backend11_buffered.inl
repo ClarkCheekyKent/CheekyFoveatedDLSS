@@ -20,6 +20,10 @@ inline bool BufferedPresenter::setup11(XrSession s,const XrFns& f,ID3D11Device* 
 
 inline bool BufferedPresenter::capture11(XrSwapchain sc,unsigned index,ID3D11Texture2D* source,unsigned width,unsigned height,unsigned array,DXGI_FORMAT declared) {
     if(!native11)return Presenter::capture11(sc,index,source,width,height,array,declared);
+    return capture_native11(sc,source,declared,nullptr);
+}
+
+inline bool BufferedPresenter::capture_native11(XrSwapchain sc,ID3D11Texture2D* source,DXGI_FORMAT declared,Image* publication_copy) {
     if(bypass||!source)return false;
     std::lock_guard capture_lock(capture_mutex);
     // Quad views: the release hook also sees the four raw planes; only the
@@ -28,10 +32,45 @@ inline bool BufferedPresenter::capture11(XrSwapchain sc,unsigned index,ID3D11Tex
     {std::lock_guard lock(mx);if(stopping||degraded)return false;}
     const auto captured_at=TimingClock::now();
     AddElapsed elapsed{capture_cpu_accumulator};
-    auto copy=native11->copy(source,declared);
+    auto copy=native11->copy(source,declared,publication_copy!=nullptr);
     if(!copy){capture_overflow=true;return false;}
+    if(publication_copy)*publication_copy=copy;
     direct_captures.erase(sc);captured[sc]=std::move(copy);capture_crop_tokens[sc]=0;
     capture_tokens[sc]=0;capture_frames[sc]=0;capture_times[sc]=captured_at;capture_ready[sc]={};return true;
+}
+
+inline bool BufferedPresenter::publish_quad11(const Pair& pair,const std::array<Image,2>& images,
+    const XrCompositionLayerProjectionView* stereo,XrTime time,QuadViews11& views,FrameLayers& layers) {
+    std::vector<std::pair<ID3D11Texture2D*,Image>> resolve;
+    std::array<ID3D11Texture2D*,2> textures{};
+    for(unsigned eye=0;eye<2;++eye){
+        const auto& image=images[eye];
+        if(!image)return false;
+        if(const auto* draw=Backend11::deferred(image)){
+            if(quad_resolved_ids11[eye]!=image->identity||!quad_resolved11[eye]){
+                quad_resolved_ids11[eye]=0;
+                quad_resolved11[eye].reset();
+                auto desc=draw->desc;
+                desc.BindFlags|=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+                quad_resolved11[eye]=native11->image(desc,true);
+                if(!quad_resolved11[eye])return false;
+                resolve.emplace_back(quad_resolved11[eye]->texture11.Get(),image);
+            }
+            textures[eye]=quad_resolved11[eye]->texture11.Get();
+        }else textures[eye]=image->texture11.Get();
+    }
+    if(!native11->publish_images(resolve,false))return false;
+    for(unsigned eye=0;eye<2;++eye)if(Backend11::deferred(images[eye]))quad_resolved_ids11[eye]=images[eye]->identity;
+    std::vector<std::pair<Chain*,Image>> auxiliary;
+    for(const auto& a:pair.auxiliary)auxiliary.emplace_back(&auxiliary_chains[a.source],a.image);
+    if(!upload_batch11(auxiliary))return false;
+    if(!subimages(layers,[&](XrSwapchainSubImage& sub){
+        const auto entry=auxiliary_chains.find(sub.swapchain);
+        if(entry==auxiliary_chains.end())return false;
+        sub.swapchain=entry->second.handle;
+        return true;
+    }))return false;
+    return quad_publish11(textures,stereo,pair.space,time,views);
 }
 
 inline bool BufferedPresenter::capture_composed11(XrSwapchain sc,ID3D11Texture2D* source,DXGI_FORMAT format) {
@@ -166,6 +205,7 @@ struct BufferedBackend11 final : FrameBackend {
     // Every stage is queued on the same immediate context. Preserve the native
     // D3D11 ordering contract: queued work is ready for ordered publication.
     bool ready(std::uint64_t) const override {return true;}
+    unsigned maximum_multiplier(const BufferedNative&) const override {return owner.quad_publish11?2u:4u;}
     void begin_application_frame(bool measure) override {
         if(!measure&&!application_timer.queries.next_sequence)return;
         owner.native11->submit([&](ID3D11DeviceContext* context){application_timer.begin(owner.native11->device.Get(),context,measure);return true;},false);
@@ -200,7 +240,7 @@ struct BufferedBackend11 final : FrameBackend {
             attempted=true;
             if(!history_was_reset){
                 pair.submitted_at=TimingClock::now();
-                pair.generated_count=std::clamp(job->multiplier,2u,4u)-1;
+                pair.generated_count=std::clamp(job->multiplier,2u,maximum_multiplier(*job))-1;
                 success=true;
                 // Private optical flow reconstructs at publication, straight into the OpenXR image:
                 // a reconstruction queued now would order the game's next frame after the engine.
@@ -243,6 +283,12 @@ struct BufferedBackend11 final : FrameBackend {
             views[eye].type=XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;views[eye].next=nullptr;
             views[eye].subImage={chain.handle,{{0,0},{int(chain.desc.Width),int(chain.desc.Height)}},0};
         }
+        std::uint64_t bytes{};
+        for(const auto& chain:owner.scene_chains){
+            const auto stride=chain.desc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT?8u:4u;
+            bytes+=std::uint64_t(chain.desc.Width)*chain.desc.Height*stride*chain.images11.size();
+        }
+        owner.scene_color_bytes11=bytes;
         if(!owner.subimages(layers,[&](XrSwapchainSubImage& sub){const auto i=owner.auxiliary_chains.find(sub.swapchain);
             if(i==owner.auxiliary_chains.end())return false;sub.swapchain=i->second.handle;return true;}))return false;
         return true;

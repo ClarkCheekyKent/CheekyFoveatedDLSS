@@ -44,7 +44,7 @@ XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrLocateSpaces(XrSession session,const XrS
 
 XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEnumerateViewConfigurations(XrInstance instance,XrSystemId system,
     uint32_t capacity,uint32_t* count,XrViewConfigurationType* output) {
-    Dispatch dispatch;bool enabled{},prefer_quad{};
+    Dispatch dispatch;bool enabled{},prefer_quad{},stereo_application{};
     const auto finish=[&](XrResult result){
         const bool count_valid=count&&(XR_SUCCEEDED(result)||result==XR_ERROR_SIZE_INSUFFICIENT);
         log_startup("QUAD-CAPTURE enumerate_configurations instance=%p system=%llu capacity=%u result=%d count_valid=%u count=%u provider=%u prefer_quad=%u\n",
@@ -54,13 +54,16 @@ XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEnumerateViewConfigurations(XrInstance i
         return result;
     };
     {std::lock_guard lock(state_mutex);auto it=instances.find(instance);if(it==instances.end())return finish(XR_ERROR_HANDLE_INVALID);
-        dispatch=it->second.dispatch;enabled=it->second.quad_capture_enabled;prefer_quad=it->second.quad_capture_prefer_quad;}
+        dispatch=it->second.dispatch;enabled=it->second.quad_capture_enabled;prefer_quad=it->second.quad_capture_prefer_quad;
+        stereo_application=it->second.quad_output_requested;}
     if(!dispatch.enumerate_view_configurations)return finish(XR_ERROR_FUNCTION_UNSUPPORTED);
-    if(!enabled)return finish(dispatch.enumerate_view_configurations(instance,system,capacity,count,output));
+    if(!enabled&&!stereo_application)return finish(dispatch.enumerate_view_configurations(instance,system,capacity,count,output));
     uint32_t n{};auto result=dispatch.enumerate_view_configurations(instance,system,0,&n,nullptr);if(XR_FAILED(result))return finish(result);
     std::vector<XrViewConfigurationType> values(n);
     if(n){result=dispatch.enumerate_view_configurations(instance,system,n,&n,values.data());if(XR_FAILED(result))return finish(result);
         if(n>values.size())return finish(XR_ERROR_RUNTIME_FAILURE);values.resize(n);}
+    if(stereo_application){std::erase(values,cheeky::quad_capture::configuration);
+        return finish(cheeky::quad_capture::enumerate(values,capacity,count,output));}
     if(std::find(values.begin(),values.end(),XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO)!=values.end()&&
        std::find(values.begin(),values.end(),cheeky::quad_capture::configuration)==values.end())values.push_back(cheeky::quad_capture::configuration);
     if(prefer_quad){const auto quad=std::find(values.begin(),values.end(),cheeky::quad_capture::configuration);
@@ -135,9 +138,10 @@ XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEnumerateEnvironmentBlendModes(XrInstanc
 }
 XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrGetVisibilityMaskKHR(XrSession session,XrViewConfigurationType type,
     uint32_t view,XrVisibilityMaskTypeKHR mask_type,XrVisibilityMaskKHR* mask) {
-    Dispatch dispatch;bool quad{};
+    Dispatch dispatch;bool quad{},quad_output{};
     {std::lock_guard lock(state_mutex);auto* instance=find_instance_for_session_locked(session);if(!instance)return XR_ERROR_HANDLE_INVALID;
-        dispatch=instance->dispatch;quad=instance->quad_capture_enabled&&cheeky::quad_capture::is_quad(type);}
+        dispatch=instance->dispatch;quad=instance->quad_capture_enabled&&cheeky::quad_capture::is_quad(type);
+        quad_output=bool(sessions.at(session).quad_output);}
     if(quad){
         if(!mask||mask->type!=XR_TYPE_VISIBILITY_MASK_KHR)return XR_ERROR_VALIDATION_FAILURE;
         if(view>=4)return XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
@@ -145,6 +149,7 @@ XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrGetVisibilityMaskKHR(XrSession session,X
         // never be reused in an inset projection with a different FOV.
         mask->vertexCountOutput=mask->indexCountOutput=0;return XR_SUCCESS;
     }
+    if(quad_output&&type==XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO&&view<2)type=cheeky::quad_capture::configuration;
     return dispatch.get_visibility_mask?dispatch.get_visibility_mask(session,type,view,mask_type,mask):XR_ERROR_FUNCTION_UNSUPPORTED;
 }
 
