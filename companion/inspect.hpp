@@ -260,13 +260,13 @@ inline std::shared_ptr<const Picture> game_icon(const std::filesystem::path& exe
     const int size = missing ? 0 : icon_size(executable);
     HICON icon{};
     if (!size) // Xbox app games cannot be read, but have their logo beside them.
-        for (const auto* name : {"Square150x150Logo", "Square44x44Logo"}) {
+        for (const auto* name : {L"Square150x150Logo", L"Square44x44Logo"}) {
             ComPtr<IWICBitmapDecoder> decoder;
             ComPtr<IWICBitmapFrameDecode> frame;
-            const auto logo = xbox_config(executable.parent_path(), "ShellVisuals", name);
+            const auto logo = xbox_config(executable.parent_path(), L"ShellVisuals", name);
             if (!logo.empty() && SUCCEEDED(factory->CreateDecoderFromFilename((executable.parent_path() / logo).c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) && SUCCEEDED(decoder->GetFrame(0, &frame)))
                 if (const auto picture = picture_from(factory.Get(), frame.Get())) {
-                    const auto color = xbox_config(executable.parent_path(), "ShellVisuals", "BackgroundColor");
+                    const auto color = xbox_config(executable.parent_path(), L"ShellVisuals", L"BackgroundColor");
                     return on_tile(*picture, color.size() == 7 && color[0] == L'#' ? std::wcstoul(color.c_str() + 1, nullptr, 16) : 0);
                 }
         }

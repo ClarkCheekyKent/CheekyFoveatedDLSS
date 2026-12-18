@@ -142,7 +142,8 @@ ReShade still start Cheeky, but without eye tracking and Frame Gen from the laye
 
 Some games are started by a small launcher, such as the Xbox app's `gamelaunchhelper.exe`
 or the program in the main folder of an Unreal Engine game. If one is added, the app lists
-the game itself instead, with the same settings. **Launch** still uses the launcher.
+the game itself instead, with the same settings. **Launch** uses the game's registered
+Start menu entry for Xbox app installs and starts other launchers from their own folders.
 
 ### Games with UEVR
 

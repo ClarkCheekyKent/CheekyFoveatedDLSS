@@ -2,6 +2,7 @@
 // Starting a game, and the checks to make first. Steam games go through Steam,
 // so its overlay, DRM and launch options behave as usual.
 #include "inspect.hpp"
+#include <appmodel.h>
 #include <shellapi.h>
 #include <fstream>
 #include <iterator>
@@ -46,14 +47,15 @@ inline std::optional<std::uint32_t> steam_app(const std::filesystem::path& execu
     return {};
 }
 // ---- Launchers ----
+inline constexpr wchar_t xbox_helper[] = L"gamelaunchhelper.exe";
 // The program that becomes the game, when the listed one only starts it: the
 // small program Unreal Engine puts in the game's folder, or the Xbox app's helper.
 inline std::filesystem::path real_program(const std::filesystem::path& executable) {
     std::error_code error;
     const auto folder = executable.parent_path();
     const auto name = lower(executable.filename().wstring());
-    if (name == L"gamelaunchhelper.exe") {
-        const auto program = folder / xbox_config(folder, "Executable", "Name");
+    if (name == xbox_helper) {
+        const auto program = folder / xbox_config(folder, L"Executable", L"Name");
         return lower(program.filename().wstring()) != name && std::filesystem::is_regular_file(program, error) ? program : std::filesystem::path{};
     }
     if (name.ends_with(L"-shipping.exe")) return {};
@@ -73,7 +75,7 @@ inline std::filesystem::path real_program(const std::filesystem::path& executabl
 inline constexpr wchar_t launchers_key[] = L"Software\\CheekyFoveatedDLSS\\Companion\\Launchers";
 // What starts this program: the launcher it replaced, or the Xbox app's helper beside it. Empty when it starts by itself.
 inline std::filesystem::path launcher_of(const std::filesystem::path& program) {
-    for (const auto& launcher : {std::filesystem::path(registry_text(HKEY_CURRENT_USER, launchers_key, lower(program.filename().wstring()).c_str())), program.parent_path() / L"gamelaunchhelper.exe"}) {
+    for (const auto& launcher : {std::filesystem::path(registry_text(HKEY_CURRENT_USER, launchers_key, lower(program.filename().wstring()).c_str())), program.parent_path() / xbox_helper}) {
         std::error_code error;
         if (!launcher.empty() && std::filesystem::is_regular_file(launcher, error) && lower(real_program(launcher).wstring()) == lower(program.wstring())) return launcher;
     }
@@ -114,12 +116,40 @@ inline std::filesystem::path replacement(const Game& game) {
     return real_program(game.path);
 }
 
+// The Start menu entry supplies the package context when Windows runs the Xbox launcher.
+inline std::wstring xbox_app_id(const std::filesystem::path& executable) {
+    for (auto folder = executable.parent_path(); folder.has_relative_path(); folder = folder.parent_path()) {
+        const auto relative = executable.lexically_relative(folder).lexically_normal();
+        const auto id = xbox_config(folder, L"Executable", L"Id", lower(relative.wstring()) == xbox_helper ? std::filesystem::path{} : relative);
+        if (id.empty()) continue;
+
+        auto name = xbox_config(folder, L"Identity", L"Name");
+        auto publisher = xbox_config(folder, L"Identity", L"Publisher");
+        if (name.empty() || publisher.empty()) return {};
+        PACKAGE_ID package{};
+        package.name = name.data();
+        package.publisher = publisher.data();
+        wchar_t family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1]{}, app[APPLICATION_USER_MODEL_ID_MAX_LENGTH + 1]{};
+        UINT32 family_size = ARRAYSIZE(family), app_size = ARRAYSIZE(app);
+        if (PackageFamilyNameFromId(&package, &family_size, family) == ERROR_SUCCESS &&
+            FormatApplicationUserModelId(family, id.c_str(), &app_size, app) == ERROR_SUCCESS) return app;
+        return {};
+    }
+    return {};
+}
+
 struct LaunchCommand { std::wstring target, directory, problem; };
 inline LaunchCommand launch_command(const std::filesystem::path& executable) {
     std::error_code error;
     if (executable.empty()) return {{}, {}, L"Choose this game's program file first"};
     if (!std::filesystem::is_regular_file(executable, error)) return {{}, {}, L"The game was moved or uninstalled: " + executable.wstring()};
     if (const auto app = steam_app(executable)) return {L"steam://rungameid/" + std::to_wstring(*app), {}, {}};
+    if (const auto app = xbox_app_id(executable); !app.empty()) {
+        const auto family = app.substr(0, app.find(L'!'));
+        UINT32 packages{}, length{};
+        if (GetPackagesByPackageFamily(family.c_str(), &packages, nullptr, &length, nullptr) == ERROR_INSUFFICIENT_BUFFER && packages)
+            return {L"shell:AppsFolder\\" + app, {}, {}};
+    }
     if (lower(executable.wstring()).find(L"\\windowsapps\\") != std::wstring::npos) return {{}, {}, L"Start this Microsoft Store game from the Start menu"};
     const auto launcher = launcher_of(executable);
     const auto& start = launcher.empty() ? executable : launcher;

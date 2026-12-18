@@ -123,10 +123,10 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
     for (const auto* rows : {&rows::upscaling(), &rows::frame_gen(), &rows::dlss5(), &rows::headset(), &rows::diagnostics()}) check_rows(*rows, keys);
 
     for (const auto& [key, value] : settings_values(Settings{}))
-        // The pacing ones no longer do anything.
+        // The old warp curve and crop are kept for legacy runtimes.
         require(keys.contains(key) || key == "FgPacingClock" || key == "FgCarryMissedTicks" ||
             key == "FgPacingHeadroom" || key.starts_with("EyeCalibrationLearned") || key == "EyeIdentityGpu" || key == "QuadSavedSourceCount" || (key.starts_with("QuadView") && key.ends_with("Role")) ||
-            key == "SchemaVersion", "Every setting has a place: " + key);
+            key == "NrWarpCurve" || key == "NrWarpCrop" || key == "SchemaVersion", "Every setting has a place: " + key);
     for (unsigned method = 0; method <= cheeky_fg_previous; ++method)
         require(parts::fg_method(parts::fg_type(method), parts::fg_interpolation(method)) == method, "Type and interpolation give back the method");
     for (const auto& option : choices::fg_periphery_type)
@@ -138,6 +138,20 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
             throw std::runtime_error("No row " + std::string(key));
         };
         const auto on = [&](const std::vector<Row>& rows, const char* key) { return is_shown(find(rows, key), values, true); };
+        const auto& outline = find(rows::dlss5(), "NrAlignmentBorder");
+        Values area{{"NrProcessingOrder", 2}};
+        require(!is_shown(outline, area, true), "Hide the focus outline when processing the whole eye");
+        area["NrFoveated"] = 1;
+        require(is_shown(outline, area, true), "Show the outline for a simple focus area");
+        area["NrWarp"] = 1;
+        require(!is_shown(outline, area, true), "Hide the outline at zero warp focus size");
+        area["NrWarpCore"] = .25;
+        require(is_shown(outline, area, true), "Show the outline for a nonzero warp focus area");
+        area["NrPacking"] = 2;
+        area["NrFoveated"] = 0;
+        require(is_shown(outline, area, true), "Show the outline for packed quad views");
+        area[fact::quad] = 1;
+        require(!is_shown(outline, area, true), "Hide the outline for native quad views");
         require(on(rows::frame_gen(), "FgReleasePoint") == cheeky::foveated_dlss::debug_controls, "Debug-only settings need a debug build");
         values[fact::sr] = 1;
         require(on(rows::upscaling(), "CenterPreset") && !on(rows::upscaling(), "RrCenterPreset"), "Only the presets in use are offered");
@@ -540,8 +554,16 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         require(real_program(folder / "Content" / "gamelaunchhelper.exe") == folder / "Content" / "Real.exe" && real_program(folder / "Content" / "Real.exe").empty(), "So does the Xbox app's");
         fs::create_directories(folder / "Named");
         write(folder / "Named" / "MicrosoftGame.Config", "<Game>\n<ShellVisuals StoreLogo=\"a.png\" DefaultDisplayName=\"A Game 2024\"/></Game>");
-        require(xbox_config(folder / "Named", "ShellVisuals", "DefaultDisplayName") == L"A Game 2024" && xbox_config(folder / "Named", "ShellVisuals", "Logo").empty() &&
-            xbox_config(folder / "Named", "Executable", "Name").empty() && xbox_config(folder, "ShellVisuals", "StoreLogo").empty(), "What an Xbox game says about itself");
+        require(xbox_config(folder / "Named", L"ShellVisuals", L"DefaultDisplayName") == L"A Game 2024" && xbox_config(folder / "Named", L"ShellVisuals", L"Logo").empty() &&
+            xbox_config(folder / "Named", L"Executable", L"Name").empty() && xbox_config(folder, L"ShellVisuals", L"StoreLogo").empty(), "What an Xbox game says about itself");
+
+        const auto package = folder / "WindowsApps" / "Cheeky.TestGame_1.0.0.0_x64__8wekyb3d8bbwe";
+        fs::create_directories(package);
+        write(package / "MicrosoftGame.Config", "<Game><Identity Name=\"Cheeky.TestGame\" Publisher=\"CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US\"/>"
+            "<ExecutableList><Executable Name=\"Other.exe\" Id=\"Other\"/>\n<Executable\n Name=\"Bin/Real.exe\" Id=\"Game\"/></ExecutableList></Game>");
+        require(xbox_app_id(package / "Bin" / "Real.exe") == L"Cheeky.TestGame_8wekyb3d8bbwe!Game" &&
+            xbox_app_id(package / "Other.exe") == L"Cheeky.TestGame_8wekyb3d8bbwe!Other" && xbox_app_id(package / "Unlisted.exe").empty(),
+            "Use the registered application ID belonging to the selected executable");
 
         // Done by the app itself: the game takes the launcher's settings and its place in the list.
         const auto before = environment(L"LOCALAPPDATA");
@@ -598,7 +620,9 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         require(names().contains(to) && read(settings_file(to)).find("Width=0.7") != std::string::npos, "Added again, with its settings");
         fs::remove(starter);
         require(launcher_of(real).empty() && launch_command(real).target == real.wstring(), "Without its launcher, the program starts directly");
-        require(launch_command(folder / "Content" / "Real.exe").target == (folder / "Content" / "gamelaunchhelper.exe").wstring(), "An Xbox game always starts through its helper");
+        const auto xbox = launch_command(folder / "Content" / "Real.exe");
+        require(xbox.target == (folder / "Content" / "gamelaunchhelper.exe").wstring() && xbox.directory == (folder / "Content").wstring(),
+            "Use the helper in its own folder when there is no registered package entry");
     }
     {
         const auto before = environment(L"LOCALAPPDATA"), profile = environment(L"USERPROFILE");

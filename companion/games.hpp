@@ -3,8 +3,13 @@
 #include "client.hpp"
 #include "../src/runtime_search.hpp"
 #include <set>
+#include <shlwapi.h>
 #include <tlhelp32.h>
+#include <wrl/client.h>
+#include <xmllite.h>
+#pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "version.lib")
+#pragma comment(lib, "xmllite.lib")
 
 namespace cheeky::companion {
 struct Game {
@@ -103,24 +108,35 @@ inline std::filesystem::path steam_folder(const std::filesystem::path& executabl
     while (folder.has_relative_path() && lower(folder.parent_path().filename().wstring()) != L"common") folder = folder.parent_path();
     return lower(folder.parent_path().parent_path().filename().wstring()) == L"steamapps" ? folder : std::filesystem::path{};
 }
-// An attribute in the MicrosoftGame.Config that comes with each Xbox app game. Empty when there is none.
-inline std::wstring xbox_config(const std::filesystem::path& folder, std::string_view element, std::string_view attribute) {
-    std::ifstream file(folder / L"MicrosoftGame.Config", std::ios::binary);
-    const std::string text{std::istreambuf_iterator<char>(file), {}};
-    const auto start = text.find("<" + std::string(element) + " ");
-    if (start == text.npos) return {};
-    const auto tag = text.substr(start, text.find('>', start) - start), name = " " + std::string(attribute) + "=\"";
-    const auto at = tag.find(name);
-    const auto end = at == tag.npos ? at : tag.find('"', at + name.size());
-    if (end == tag.npos) return {};
-    const auto value = tag.substr(at + name.size(), end - at - name.size());
-    return std::filesystem::path(std::u8string(value.begin(), value.end())).wstring();
+inline std::wstring xbox_attribute(IXmlReader& reader, const wchar_t* name) {
+    if (reader.MoveToAttributeByName(name, nullptr) != S_OK) return {};
+    const wchar_t* text{};
+    UINT length{};
+    const auto value = SUCCEEDED(reader.GetValue(&text, &length)) ? std::wstring(text, length) : std::wstring{};
+    reader.MoveToElement();
+    return value;
+}
+// Read an attribute from MicrosoftGame.Config. A program selects its own Executable entry by relative path.
+inline std::wstring xbox_config(const std::filesystem::path& folder, const wchar_t* element, const wchar_t* attribute,
+                                const std::filesystem::path& program = {}) {
+    Microsoft::WRL::ComPtr<IStream> file;
+    Microsoft::WRL::ComPtr<IXmlReader> reader;
+    if (FAILED(SHCreateStreamOnFileEx((folder / L"MicrosoftGame.Config").c_str(), STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, nullptr, &file)) ||
+        FAILED(CreateXmlReader(IID_PPV_ARGS(&reader), nullptr)) || FAILED(reader->SetInput(file.Get()))) return {};
+    XmlNodeType node;
+    for (; reader->Read(&node) == S_OK;) {
+        const wchar_t* name{};
+        if (node != XmlNodeType_Element || FAILED(reader->GetLocalName(&name, nullptr)) || wcscmp(name, element) != 0) continue;
+        if (!program.empty() && lower(std::filesystem::path(xbox_attribute(*reader.Get(), L"Name")).lexically_normal().wstring()) != lower(program.wstring())) continue;
+        return xbox_attribute(*reader.Get(), attribute);
+    }
+    return {};
 }
 inline std::wstring display_name(const std::wstring& executable) {
     const auto path = known_path(executable);
     // Windows does not let other programs read these, so their own name is not available.
     if (!path.empty())
-        if (const auto name = xbox_config(path.parent_path(), "ShellVisuals", "DefaultDisplayName"); !name.empty() && !lower(name).starts_with(L"ms-resource:") && name.find(L'&') == name.npos) return name;
+        if (const auto name = xbox_config(path.parent_path(), L"ShellVisuals", L"DefaultDisplayName"); !name.empty() && !lower(name).starts_with(L"ms-resource:") && name.find(L'&') == name.npos) return name;
     if (!path.empty())
         for (const auto* field : {L"ProductName", L"FileDescription"})
             // Engines often leave a placeholder here.
