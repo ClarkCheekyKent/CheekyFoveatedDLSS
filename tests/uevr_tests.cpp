@@ -942,7 +942,7 @@ int main(int argc, char** argv) {
             field(calibration, "graphics_api") == 0 && calibration.find("\"enabled\":false") != calibration.npos,
             "Shared eye calibration diagnostics attach with markers off: Consensus is the default");
         command("1\n80\ncalibration_enable");
-        require(received.find("Eye identity checks: deciding") != received.npos, "Consensus does not start markers");
+        require(received.find("Guess: render order") != received.npos, "Consensus does not start markers");
         command("1\n88\nset\nEyeMarkerCalibration=true");
         command("1\n89\ncalibration_enable");
         require(received.find("Waiting for OpenVR, OpenXR or LibOVR") != received.npos, "Marker (Legacy) enables marker calibration");
@@ -959,7 +959,7 @@ int main(int argc, char** argv) {
         command("1\n86\ncalibration_recalibrate");
         require(received.find("Waiting for OpenVR, OpenXR or LibOVR") != received.npos, "Unavailable backend must not claim active calibration");
         command("1\n91\nset\nEyeMarkerCalibration=false");
-        require(received.find("Eye identity checks: deciding") != received.npos, "Back to Consensus stops the markers");
+        require(received.find("Guess: render order") != received.npos, "Back to Consensus stops the markers");
         if (late) {
             const auto active_hook = higher_hook ? "\"d3d12_lower_hook_active\":false" : "\"d3d12_lower_hook_active\":true";
             require(snapshot(get).find(active_hook) != std::string::npos, "Saved hook path was not applied at startup");

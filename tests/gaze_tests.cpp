@@ -360,6 +360,30 @@ void test_eye_identity_vote_gate() {
     add(few, Signal::thumbnail_match, 2, 1, 1000);
     expect(!few.scores(1100).inconsistent, "Fewer than four verdicts are not a split");
 
+    // Hogwarts: each eye has its own texture, so only image match answers at first.
+    EyeIdentityVote alone;
+    add(alone, Signal::thumbnail_match, 0, EyeIdentityVote::keep_alone - 1U, 1000);
+    expect(alone.decision(1100) == -1, "One group needs four unanimous verdicts to keep the eyes");
+    add(alone, Signal::thumbnail_match, 0, 1, 1010);
+    expect(alone.decision(1100) == 0, "Four unanimous image verdicts keep the eyes");
+    add(alone, Signal::depth_disparity, 2, 0, 1020);
+    expect(alone.decision(1100) != 0, "A group against it stops a one-group keep");
+    EyeIdentityVote depth_alone;
+    add(depth_alone, Signal::depth_disparity, 0, 4, 1000);
+    expect(depth_alone.decision(1100) == 0, "Any reliable group may keep alone");
+    add(depth_alone, Signal::depth_disparity, 1, 0, 1004);
+    expect(depth_alone.decision(1100) == -1, "Not when it is split");
+    EyeIdentityVote swap_alone;
+    add(swap_alone, Signal::thumbnail_match, EyeIdentityVote::swap_alone - 1U, 0, 1000);
+    expect(swap_alone.decision(1100) == -1, "Image match alone needs six verdicts to swap");
+    add(swap_alone, Signal::thumbnail_match, 1, 0, 1010);
+    expect(swap_alone.decision(1100) == 1, "Six unanimous image verdicts swap the eyes");
+    add(swap_alone, Signal::depth_disparity, 0, 2, 1020);
+    expect(swap_alone.decision(1100) != 1, "Not when another group keeps them");
+    EyeIdentityVote atlas_alone;
+    add(atlas_alone, Signal::atlas_subrect, 16, 0, 1000);
+    expect(atlas_alone.decision(1100) == -1, "Other groups still need a second one to swap");
+
     EyeIdentityVote image_veto;
     add(image_veto, Signal::thumbnail_match, 0, 16, 1000);
     add(image_veto, Signal::atlas_subrect, 16, 0, 1000);
@@ -428,12 +452,12 @@ void test_eye_order_roles() {
     const auto status = [] { return std::string_view(eye_calibration_status(EyeCalibrationStats{})); };
     (void)settings_for_view(s, a); (void)settings_for_view(s, b);
     expect(eye(a) == 0U && eye(b) == 1U, "Consensus starts from evaluation order");
-    expect(stereo_eye_vote_state() == -1 && status() == "Eye identity checks: deciding", "Nothing is decided yet");
+    expect(stereo_eye_vote_state() == -1 && status() == "Guess: render order", "Nothing is decided yet");
     expect(!note_stereo_view_output(a, 2080, 3114).swapped, "One output alone does not tell");
     const auto place = note_stereo_view_output(b, 0, 3114);
     expect(place.swapped && place.left_role == 0, "The left output takes the left eye at once");
     expect(eye(b) == 0U && eye(a) == 1U && stereo_eye_assignment(b).voted, "The swapped roles count as decided eyes");
-    expect(stereo_eye_vote_state() == 1 && status() == "Eye identity checks: eyes swapped", "The status says the eyes were swapped");
+    expect(stereo_eye_vote_state() == 1 && status() == "Swapped", "The status says the eyes were swapped");
     expect(settings_for_view(s, b).x_offset == s.x_offset && settings_for_view(s, a).x_offset == -s.x_offset,
         "The stereo offset follows the physical eye");
     expect(!swap_stereo_eye_roles(place.role_revision), "The vote cannot overrule the output order");
@@ -449,6 +473,7 @@ void test_eye_order_roles() {
     expect(eye(a) == 1U && eye(b) == 0U && !stereo_eye_assignment(a).voted,
         "Manual right-first gives the eyes the outputs gave, without the vote");
     expect(stereo_eye_vote_state() == -1, "Switching to Manual drops the vote's swap");
+    expect(!provisional_swap_stereo_eye_roles(stereo_eye_assignment(a).role_revision, 0U), "Manual takes no provisional swap");
     expect(settings_for_view(s, a).x_offset == -s.x_offset && settings_for_view(s, b).x_offset == s.x_offset,
         "Right-first moves the stereo offset too");
     for (const auto& detail : stereo_view_details())
@@ -469,7 +494,18 @@ void test_eye_order_roles() {
     s.eye_marker_calibration = false;
     update_settings(s);
     expect(eye(a) == 0U, "Consensus ignores right-first");
-    expect(note_stereo_view_output(b, 0, 3114).swapped && eye(b) == 0U, "Consensus finds the eyes from the outputs again");
+    // Separate eye textures: no output order, so one check may swap provisionally.
+    (void)note_stereo_view_output(a, 0, 3114); (void)note_stereo_view_output(b, 0, 3114);
+    const auto before = stereo_eye_assignment(a).role_revision;
+    const auto provisional = provisional_swap_stereo_eye_roles(before, static_cast<unsigned>(EyeIdentitySignal::thumbnail_match));
+    expect(provisional && eye(a) == 1U && !stereo_eye_assignment(a).voted && eye_identity_deciding(),
+        "A provisional swap moves the eyes but leaves them undecided");
+    expect(stereo_eye_vote_state() == 2 && status() == "Provisional (image match)", "The status names the check");
+    expect(!provisional_swap_stereo_eye_roles(provisional, 0U), "Once per role change");
+    expect(confirm_stereo_eye_roles(provisional) && stereo_eye_vote_state() == 1 && status() == "Swapped" && !eye_identity_deciding(),
+        "The vote confirms the provisional swap");
+    expect(swap_stereo_eye_roles(provisional) && eye(a) == 0U && status() == "Confirmed", "Or puts render order back");
+    expect(note_stereo_view_output(a, 2080, 3114).swapped && eye(b) == 0U, "Consensus finds the eyes from the outputs again");
     unregister_stereo_view(a); unregister_stereo_view(b);
     clear_stereo_calibration(); reset_gaze_foveation();
     update_settings(saved);
@@ -542,6 +578,23 @@ void test_eye_identity_gpu_decoders() {
     schedule.cancel();
     expect(schedule.on_evaluation(1U, 100U, 80U, 2150U) == S::none, "cancelled cycle waits for the next period");
     expect(schedule.on_evaluation(1U, 100U, 80U, 2160U, true, true) == S::first_a, "a burst does not wait for the period");
+
+    // A complete cycle ends once its results are in, not at the one-second timeout.
+    EyeIdentityGpuSchedule quick;
+    expect(quick.on_evaluation(1U, 100U, 80U, 1000U) == S::first_a && quick.on_evaluation(2U, 100U, 80U, 1001U) == S::first_b &&
+        quick.on_evaluation(1U, 100U, 80U, 1010U) == S::second_a && quick.on_evaluation(2U, 100U, 80U, 1011U) == S::second_b,
+        "a full cycle");
+    expect(quick.on_evaluation(1U, 100U, 80U, 1020U, false, true) == S::none, "results still pending");
+    expect(quick.on_evaluation(1U, 100U, 80U, 1030U, true, true) == S::first_a && quick.cycle() == 2U,
+        "a burst starts the next cycle as soon as the last one is in");
+    for (std::uint64_t t : {1031ULL, 1040ULL, 1041ULL}) (void)quick.on_evaluation(t == 1040U ? 1U : 2U, 100U, 80U, t);
+    expect(quick.on_evaluation(1U, 100U, 80U, 1200U, true, false, true) == S::none,
+        "while deciding, cycles wait the short period");
+    expect(quick.on_evaluation(1U, 100U, 80U, 1030U + EyeIdentityGpuSchedule::quick_period_ms, true, false, true) == S::first_a,
+        "while deciding, cycles come every 250 ms");
+    for (std::uint64_t t : {1281ULL, 1290ULL, 1291ULL}) (void)quick.on_evaluation(t == 1290U ? 1U : 2U, 100U, 80U, t);
+    expect(quick.on_evaluation(1U, 100U, 80U, 1600U) == S::none && quick.on_evaluation(1U, 100U, 80U, 2030U) == S::first_a,
+        "decided eyes go back to the normal period");
 }
 
 void test_eye_identity_signals() {
