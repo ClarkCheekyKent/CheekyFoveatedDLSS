@@ -355,6 +355,14 @@ same-sized view B within 50 ms (frame 1), then the next A and B (frame 2).
 GPU signals are sampled only for direct NGX D3D12 and D3D11 evaluations that
 Cheeky reconstructs; Streamline and Vulkan evaluations are not sampled.
 
+Their cost is reported after the signal counts, one `gpu_cost` line per API
+that has run: cycles started, cycles with results, cycles that timed out, GPU
+time per cycle (all of its passes, from timestamp queries; average and
+maximum), CPU time per recording call on the game's thread and per result
+decode (average and maximum), and the private memory the passes keep. The
+first recording also creates the pipelines, so the recording maximum includes
+that one-time setup.
+
 ## Markers and asynchronous readback
 
 After a successful outer DLSS evaluation and final composition, candidates A/B

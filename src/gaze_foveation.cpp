@@ -1344,8 +1344,13 @@ void forget_gaze_view(const DlssViewId view_id) noexcept {
 }
 
 std::string eye_identity_shadow_summary() {
-    std::lock_guard lock(eye_identity_mutex);
-    return eye_identity_ledger.summary();
+    std::string summary;
+    {
+        std::lock_guard lock(eye_identity_mutex);
+        summary = eye_identity_ledger.summary();
+    }
+    const auto cost = eye_identity_gpu_cost_summary();
+    return cost.empty() ? summary : summary + "\n" + cost;
 }
 
 void eye_identity_note_release(const std::uint32_t eye_mask, const std::uint64_t qpc) noexcept {

@@ -120,6 +120,10 @@ void d3d11_depth_disparity() {
     }
     check(counter("depth_disparity", "shared_camera") == before_shared + 1U, "D3D11 identical depth is a shared camera");
     check(device->GetDeviceRemovedReason() == S_OK, "D3D11 device survives the eye identity passes");
+    const auto& cost = eye_identity_gpu_costs[1];
+    check(cost.cycles.load() >= 2U && cost.results.load() >= 2U && cost.record_calls.load() >= 4U &&
+        cost.decode_calls.load() >= 2U && cost.private_bytes.load() > 0U, "D3D11 cost counters follow each cycle");
+    check(cost.gpu_samples.load() >= 1U && cost.gpu_ns.load() > 0U, "D3D11 GPU time is measured");
 }
 
 struct D3D12Rig {
@@ -272,12 +276,20 @@ void d3d12_signals() {
         "D3D12 thumbnails match the submitted eye images");
     check(counter("motion_vector_vote", "abstain") == votes + 2U, "D3D12 equal motion vectors abstain for both views");
     check(rig.device->GetDeviceRemovedReason() == S_OK, "D3D12 device survives the eye identity passes");
+    const auto& cost = eye_identity_gpu_costs[0];
+    check(cost.cycles.load() == 1U && cost.results.load() == 1U && cost.record_calls.load() == 6U &&
+        cost.decode_calls.load() == 1U && cost.private_bytes.load() > 0U, "D3D12 cost counters follow the cycle");
+    check(cost.gpu_samples.load() == 1U && cost.gpu_ns.load() > 0U, "D3D12 GPU time covers every recorded pass");
+    const auto summary = eye_identity_shadow_summary();
+    check(summary.find("gpu_cost d3d12 cycles=1") != std::string::npos &&
+        summary.find("gpu_cost d3d11 cycles=") != std::string::npos, "GPU costs appear in the shadow summary");
 }
 } // namespace
 
 int run_eye_identity_gpu_tests() {
     d3d11_depth_disparity();
     d3d12_signals();
+    std::cout << eye_identity_gpu_cost_summary() << '\n'; // WARP costs, for reference only
     if (!failures) std::cout << "Shadow eye identity GPU tests passed\n";
     return failures ? 1 : 0;
 }

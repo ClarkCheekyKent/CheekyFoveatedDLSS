@@ -43,7 +43,10 @@ constexpr UINT64 align256(UINT64 v) noexcept { return (v + 255U) & ~UINT64{255U}
 constexpr std::array<UINT64, region_count> region_offset{0U, align256(disparity_bytes),
     align256(disparity_bytes) + grad_bytes, align256(disparity_bytes) + 2U * grad_bytes,
     align256(disparity_bytes) + 3U * grad_bytes, align256(disparity_bytes) + 4U * grad_bytes};
-constexpr UINT64 readback_bytes = align256(disparity_bytes) + 4U * grad_bytes + votes_bytes;
+// Timestamp pairs for the recorded passes of one cycle follow the results.
+constexpr unsigned max_spans = 8U;
+constexpr UINT64 timestamp_offset = align256(align256(disparity_bytes) + 4U * grad_bytes + votes_bytes);
+constexpr UINT64 readback_bytes = timestamp_offset + max_spans * 16U;
 
 struct Capture {
     ComPtr<ID3D12CommandAllocator> allocator;
@@ -63,6 +66,8 @@ struct Device12 {
     std::array<ComPtr<ID3D12Resource>, 4> grad;
     ComPtr<ID3D12Resource> disparity, votes, stamps, readback;
     std::array<Capture, 2> captures;
+    ComPtr<ID3D12QueryHeap> timestamps; // optional: GPU cost only
+    UINT64 base_bytes{};
     bool ok{};
 };
 
@@ -74,6 +79,7 @@ struct Job {
     UINT64 value{};
     Device12* device{};
     Region region{};
+    std::vector<unsigned> spans; // timestamp pairs recorded in this list
     bool readback{true}; // false: only keeps private resources busy until done
     std::uint64_t cycle{}, created_ms{}, submitted_ms{};
 };
@@ -84,6 +90,8 @@ struct Cycle {
     DlssViewId view_a{}, view_b{};
     int assigned_a{-1}, assigned_b{-1};
     bool calibrated{}, finalized{true};
+    unsigned spans{}, spans_read{};
+    std::uint64_t gpu_ns{};
     unsigned depth_height{}, tiles{};
     std::array<unsigned, 4> grad_height{};
     std::array<unsigned, 2> out_width{}, out_height{};
@@ -99,6 +107,14 @@ std::vector<Job> jobs;
 EyeIdentityGpuSchedule schedule;
 Cycle cycle;
 std::uint64_t next_token{};
+EyeIdentityGpuCost& cost = eye_identity_gpu_costs[0];
+
+std::uint64_t now_ns() noexcept {
+    static const auto frequency = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return f.QuadPart; }();
+    LARGE_INTEGER t{};
+    QueryPerformanceCounter(&t);
+    return frequency > 0 ? static_cast<std::uint64_t>(static_cast<double>(t.QuadPart) * 1e9 / static_cast<double>(frequency)) : 0U;
+}
 
 std::uint64_t list_token(ID3D12CommandList* list, bool create) noexcept {
     std::uint64_t token{};
@@ -145,6 +161,8 @@ bool make_luma(Device12& d, unsigned index, unsigned width, unsigned height) noe
     if (FAILED(d.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
             nullptr, IID_PPV_ARGS(&d.luma[index])))) return false;
     d.luma_width[index] = width; d.luma_height[index] = height;
+    cost.private_bytes.store(d.base_bytes + 4ULL * (UINT64{d.luma_width[0]} * d.luma_height[0] +
+        UINT64{d.luma_width[1]} * d.luma_height[1]), std::memory_order_relaxed);
     return true;
 }
 
@@ -198,6 +216,13 @@ Device12* device_for(ID3D12Device* device) noexcept {
     for (auto& g : d.grad) ok = ok && make_buffer(device, grad_bytes, D3D12_HEAP_TYPE_DEFAULT, g);
     if (!ok) return nullptr;
     d.ok = true;
+    D3D12_QUERY_HEAP_DESC qd{};
+    qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+    qd.Count = max_spans * 2U;
+    if (FAILED(device->CreateQueryHeap(&qd, IID_PPV_ARGS(&d.timestamps)))) d.timestamps.Reset();
+    d.base_bytes = 2U * depth_bytes + 2U * samples_bytes + disparity_bytes + votes_bytes + 64U + readback_bytes +
+        4U * grad_bytes;
+    cost.private_bytes.store(d.base_bytes, std::memory_order_relaxed);
     trace_event("EYEID GPU D3D12 ready device=%p", device);
     return &d;
 }
@@ -329,6 +354,47 @@ void add_job(ID3D12GraphicsCommandList* list, Device12& d, Region region, std::u
     job.created_ms = now;
     jobs.push_back(std::move(job));
     cycle.recorded[region] = true;
+}
+
+// GPU cost: a timestamp before and after the passes recorded by one call,
+// resolved into the readback buffer and read when the list completes.
+unsigned begin_span(ID3D12GraphicsCommandList* list, Device12& d) noexcept {
+    if (!d.timestamps || cycle.spans >= max_spans) return UINT32_MAX;
+    const auto span = cycle.spans++;
+    list->EndQuery(d.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, span * 2U);
+    return span;
+}
+void end_span(ID3D12GraphicsCommandList* list, Device12& d, unsigned span) noexcept {
+    if (span == UINT32_MAX) return;
+    list->EndQuery(d.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, span * 2U + 1U);
+    list->ResolveQueryData(d.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, span * 2U, 2U, d.readback.Get(),
+        timestamp_offset + span * 16ULL);
+}
+void read_spans_locked(Job& job) noexcept {
+    if (job.spans.empty() || job.cycle != cycle.id || !job.queue) return;
+    UINT64 frequency{};
+    if (FAILED(job.queue->GetTimestampFrequency(&frequency)) || !frequency) return;
+    const D3D12_RANGE range{static_cast<SIZE_T>(timestamp_offset), static_cast<SIZE_T>(timestamp_offset + max_spans * 16U)};
+    void* mapped{};
+    if (FAILED(job.device->readback->Map(0U, &range, &mapped)) || !mapped) return;
+    for (const auto span : job.spans) {
+        std::uint64_t t[2]{};
+        std::memcpy(t, static_cast<const std::byte*>(mapped) + timestamp_offset + span * 16ULL, sizeof(t));
+        if (t[1] <= t[0]) continue;
+        cycle.gpu_ns += static_cast<std::uint64_t>(static_cast<double>(t[1] - t[0]) * 1e9 / static_cast<double>(frequency));
+        ++cycle.spans_read;
+    }
+    const D3D12_RANGE none{0U, 0U};
+    job.device->readback->Unmap(0U, &none);
+}
+void attach_span(ID3D12GraphicsCommandList* list, unsigned span) noexcept {
+    if (span == UINT32_MAX) return;
+    const auto token = list_token(list, false);
+    for (auto& job : jobs)
+        if (!job.queue && job.list && (job.list.Get() == list || (token && job.token == token))) {
+            job.spans.push_back(span);
+            return;
+        }
 }
 
 // Every recording is tracked until its list completes, so no later cycle
@@ -473,8 +539,20 @@ std::uint32_t float_bits(float value) noexcept {
     return bits;
 }
 
-void finalize_locked() noexcept {
+void finalize_body_locked() noexcept;
+void finalize_locked(bool timed_out = false) noexcept {
     if (cycle.finalized) return;
+    const auto start = now_ns();
+    finalize_body_locked();
+    eye_identity_cost_add(cost.decode_calls, cost.decode_ns, cost.decode_max_ns, now_ns() - start);
+    bool results{};
+    for (const bool done : cycle.done) results |= done;
+    if (results) cost.results.fetch_add(1U, std::memory_order_relaxed);
+    if (timed_out) cost.timed_out.fetch_add(1U, std::memory_order_relaxed);
+    if (cycle.spans && cycle.spans_read == cycle.spans)
+        eye_identity_cost_add(cost.gpu_samples, cost.gpu_ns, cost.gpu_max_ns, cycle.gpu_ns);
+}
+void finalize_body_locked() noexcept {
     cycle.finalized = true;
     const bool calibrated = cycle.calibrated;
     if (cycle.recorded[region_disparity]) {
@@ -577,6 +655,7 @@ void collect_locked(std::uint64_t now, bool present) noexcept {
         }
         if (job.fence && job.fence->GetCompletedValue() >= job.value) {
             if (job.readback) read_job_locked(job);
+            read_spans_locked(job);
             it = jobs.erase(it);
             continue;
         }
@@ -589,13 +668,17 @@ void collect_locked(std::uint64_t now, bool present) noexcept {
         bool pending{};
         for (const auto& job : jobs) pending |= job.cycle == cycle.id;
         // Submitted eyes are wanted only for a short while after frame 1.
-        if ((!pending && now - cycle.started_ms > 400U) || now - cycle.started_ms > 3000U) finalize_locked();
+        if (!pending && now - cycle.started_ms > 400U) finalize_locked();
+        else if (now - cycle.started_ms > 3000U) finalize_locked(pending);
     }
 }
 } // namespace
 
 void eye_identity_gpu12_evaluation(const EyeIdentityGpuEvaluation12& e) noexcept {
     if (!e.list || !e.view) return;
+    // Compute passes and timestamps need a direct or compute list.
+    const auto type = e.list->GetType();
+    if (type != D3D12_COMMAND_LIST_TYPE_DIRECT && type != D3D12_COMMAND_LIST_TYPE_COMPUTE) return;
     ComPtr<ID3D12Device> device;
     if (FAILED(e.list->GetDevice(IID_PPV_ARGS(&device)))) return;
     std::lock_guard lock(mutex);
@@ -604,9 +687,11 @@ void eye_identity_gpu12_evaluation(const EyeIdentityGpuEvaluation12& e) noexcept
     const bool idle = cycle.finalized && jobs.empty();
     const auto step = schedule.on_evaluation(e.view, e.output_width, e.output_height, now, idle);
     if (step == EyeIdentityGpuStep::none) return;
+    const auto record_start = now_ns();
     auto* d = device_for(device.Get());
     if (!d) { schedule.cancel(); return; }
     bool calibrated{};
+    unsigned span = UINT32_MAX;
     switch (step) {
     case EyeIdentityGpuStep::first_a: {
         // View A again without B: this cycle ends quietly, nothing recorded
@@ -620,6 +705,8 @@ void eye_identity_gpu12_evaluation(const EyeIdentityGpuEvaluation12& e) noexcept
         cycle.view_a = e.view;
         cycle.assigned_a = eye_identity_assigned_eye_for(e.view, &calibrated);
         cycle.calibrated = calibrated;
+        cost.cycles.fetch_add(1U, std::memory_order_relaxed);
+        span = begin_span(e.list, *d);
         record_depth(e.list, *d, e, 0U, now);
         record_output(e.list, *d, e, 0U, now);
         break;
@@ -629,17 +716,22 @@ void eye_identity_gpu12_evaluation(const EyeIdentityGpuEvaluation12& e) noexcept
         cycle.view_b = e.view;
         cycle.assigned_b = eye_identity_assigned_eye_for(e.view, &calibrated);
         cycle.calibrated = cycle.calibrated && calibrated;
+        span = begin_span(e.list, *d);
         record_depth(e.list, *d, e, 1U, now);
         record_output(e.list, *d, e, 1U, now);
         break;
     case EyeIdentityGpuStep::second_a:
     case EyeIdentityGpuStep::second_b:
         if (cycle.device != d || cycle.id != schedule.cycle()) { schedule.cancel(); return; }
+        span = begin_span(e.list, *d);
         record_motion(e.list, *d, e, step == EyeIdentityGpuStep::second_a ? 0U : 1U, now);
         break;
     default: break;
     }
+    end_span(e.list, *d, span);
     track(e.list, *d, now);
+    attach_span(e.list, span);
+    eye_identity_cost_add(cost.record_calls, cost.record_ns, cost.record_max_ns, now_ns() - record_start);
 }
 
 void eye_identity_gpu12_submission(ID3D12Resource* image, ID3D12CommandQueue* queue, D3D12_RESOURCE_STATES state,
@@ -653,6 +745,7 @@ void eye_identity_gpu12_submission(ID3D12Resource* image, ID3D12CommandQueue* qu
     if (FAILED(image->GetDevice(IID_PPV_ARGS(&device))) || device.Get() != cycle.device->device.Get()) return;
     for (const float v : {u0, v0, u1, v1}) if (!std::isfinite(v) || v < 0.F || v > 1.F) return;
     if (u1 <= u0 || v1 <= v0 || !schedule.want_submission(eye, now)) return;
+    const auto record_start = now_ns();
     auto& d = *cycle.device;
     const auto desc = image->GetDesc();
     const auto format = color_srv_format(desc.Format);
@@ -681,6 +774,7 @@ void eye_identity_gpu12_submission(ID3D12Resource* image, ID3D12CommandQueue* qu
     auto* list = capture->list.Get();
     const auto block = eye ? block_sub_1 : block_sub_0;
     const auto region = eye ? region_sub_1 : region_sub_0;
+    const auto span = begin_span(list, d);
     transition(list, image, state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     clear_block(d, block);
     write_srv(d, block, 0U, image, format, slice);
@@ -692,6 +786,7 @@ void eye_identity_gpu12_submission(ID3D12Resource* image, ID3D12CommandQueue* qu
     list->Dispatch(eye_identity_gradient_width / 8U, (height + 7U) / 8U, 1U);
     transition(list, image, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, state);
     copy_out(list, d, d.grad[2U + eye].Get(), region, grad_bytes);
+    end_span(list, d, span);
     if (FAILED(list->Close())) return;
     ID3D12CommandList* lists[]{list};
     queue->ExecuteCommandLists(1U, lists);
@@ -704,9 +799,11 @@ void eye_identity_gpu12_submission(ID3D12Resource* image, ID3D12CommandQueue* qu
     job.region = region;
     job.cycle = cycle.id;
     job.created_ms = job.submitted_ms = now;
+    if (span != UINT32_MAX) job.spans.push_back(span);
     jobs.push_back(std::move(job));
     cycle.recorded[region] = true;
     cycle.grad_height[2U + eye] = height;
+    eye_identity_cost_add(cost.record_calls, cost.record_ns, cost.record_max_ns, now_ns() - record_start);
 }
 
 void eye_identity_gpu12_submitted(ID3D12CommandQueue* queue, ID3D12CommandList* list) noexcept {

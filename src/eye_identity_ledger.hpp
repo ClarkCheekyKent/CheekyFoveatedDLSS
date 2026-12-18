@@ -355,6 +355,58 @@ private:
     unsigned stage_{}, eyes_{};
 };
 
+// Cost of the GPU eye identity signals, per API (0 D3D12, 1 D3D11). GPU time
+// is measured with timestamp queries around the recorded passes; CPU time
+// covers recording on the game's thread and decoding results. Diagnostic only.
+struct EyeIdentityGpuCost {
+    std::atomic<std::uint64_t> cycles{}, results{}, timed_out{};
+    std::atomic<std::uint64_t> gpu_samples{}, gpu_ns{}, gpu_max_ns{};
+    std::atomic<std::uint64_t> record_calls{}, record_ns{}, record_max_ns{};
+    std::atomic<std::uint64_t> decode_calls{}, decode_ns{}, decode_max_ns{};
+    std::atomic<std::uint64_t> private_bytes{};
+};
+inline std::array<EyeIdentityGpuCost, 2> eye_identity_gpu_costs{};
+inline void eye_identity_cost_add(std::atomic<std::uint64_t>& calls, std::atomic<std::uint64_t>& total,
+    std::atomic<std::uint64_t>& maximum, std::uint64_t ns) noexcept {
+    calls.fetch_add(1U, std::memory_order_relaxed);
+    total.fetch_add(ns, std::memory_order_relaxed);
+    auto seen = maximum.load(std::memory_order_relaxed);
+    while (ns > seen && !maximum.compare_exchange_weak(seen, ns, std::memory_order_relaxed)) {}
+}
+// One line per API that has run: per-cycle GPU time (all passes of one
+// sample), per-call CPU recording time and per-cycle CPU decode time.
+inline std::string eye_identity_gpu_cost_summary(const char* separator = "\n") {
+    std::string out;
+    const char* names[2]{"d3d12", "d3d11"};
+    const auto average = [](std::uint64_t total, std::uint64_t count) {
+        return count ? static_cast<double>(total) / static_cast<double>(count) / 1000.0 : 0.0;
+    };
+    for (unsigned api = 0; api < 2U; ++api) {
+        const auto& c = eye_identity_gpu_costs[api];
+        const auto cycles = c.cycles.load(std::memory_order_relaxed);
+        const auto bytes = c.private_bytes.load(std::memory_order_relaxed);
+        if (!cycles && !bytes) continue;
+        char line[400]{};
+        std::snprintf(line, sizeof(line),
+            "gpu_cost %s cycles=%llu results=%llu timed_out=%llu gpu_us_avg=%.1f gpu_us_max=%.1f gpu_samples=%llu "
+            "record_us_avg=%.1f record_us_max=%.1f decode_us_avg=%.1f decode_us_max=%.1f private_kb=%llu",
+            names[api], static_cast<unsigned long long>(cycles),
+            static_cast<unsigned long long>(c.results.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(c.timed_out.load(std::memory_order_relaxed)),
+            average(c.gpu_ns.load(std::memory_order_relaxed), c.gpu_samples.load(std::memory_order_relaxed)),
+            static_cast<double>(c.gpu_max_ns.load(std::memory_order_relaxed)) / 1000.0,
+            static_cast<unsigned long long>(c.gpu_samples.load(std::memory_order_relaxed)),
+            average(c.record_ns.load(std::memory_order_relaxed), c.record_calls.load(std::memory_order_relaxed)),
+            static_cast<double>(c.record_max_ns.load(std::memory_order_relaxed)) / 1000.0,
+            average(c.decode_ns.load(std::memory_order_relaxed), c.decode_calls.load(std::memory_order_relaxed)),
+            static_cast<double>(c.decode_max_ns.load(std::memory_order_relaxed)) / 1000.0,
+            static_cast<unsigned long long>((bytes + 1023U) / 1024U));
+        if (!out.empty()) out += separator;
+        out += line;
+    }
+    return out;
+}
+
 struct EyeIdentitySignalCounts {
     std::uint64_t agree{}, disagree{}, abstain{}, unassigned{};
     std::uint64_t calibrated_agree{}, calibrated_disagree{};
