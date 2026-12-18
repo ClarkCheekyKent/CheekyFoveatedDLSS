@@ -217,6 +217,144 @@ inline int motion_vector_vote(std::uint32_t own_better, std::uint32_t other_bett
     return -1;
 }
 
+// Thumbnail geometry shared by the GPU passes and their CPU decoders.
+inline constexpr unsigned eye_identity_depth_width = 256U;
+inline constexpr unsigned eye_identity_gradient_width = 96U;
+inline constexpr unsigned eye_identity_disparity_shifts = 65U; // -32..+32
+inline constexpr unsigned eye_identity_disparity_stride = eye_identity_disparity_shifts + 2U;
+inline constexpr unsigned eye_identity_vote_points = 64U * 36U;
+// Thumbnail height for a rectangle, keeping its aspect, or 0 if unusable.
+inline unsigned eye_identity_thumb_height(unsigned width, unsigned height, unsigned thumb_width,
+    unsigned multiple = 1U) noexcept {
+    if (!width || !height || !thumb_width || !multiple) return 0U;
+    auto h = static_cast<unsigned>((static_cast<std::uint64_t>(height) * thumb_width + width / 2U) / width);
+    h = (std::min)(h, thumb_width);
+    h -= h % multiple;
+    return h >= 16U ? h : 0U;
+}
+
+// Disparity tiles from the GPU: per tile 65 costs (shift -32..+32), the mean
+// nearness and its variance. Tiles with texture and a clear best shift are
+// split into the nearest and farthest quarter by mean nearness.
+inline EyeIdentityDisparity eye_identity_aggregate_disparity(const float* tiles, unsigned tile_count) noexcept {
+    EyeIdentityDisparity result{};
+    if (!tiles || !tile_count) return result;
+    struct Tile { float mean, shift, margin; };
+    std::array<Tile, 1024> good{};
+    unsigned count{};
+    for (unsigned t = 0; t < tile_count && count < good.size(); ++t) {
+        const float* c = tiles + static_cast<std::size_t>(t) * eye_identity_disparity_stride;
+        const float mean = c[eye_identity_disparity_shifts], variance = c[eye_identity_disparity_shifts + 1U];
+        if (!std::isfinite(mean) || !std::isfinite(variance) || variance < 1e-6F) continue;
+        unsigned best{};
+        for (unsigned s = 1; s < eye_identity_disparity_shifts; ++s) if (c[s] < c[best]) best = s;
+        if (!std::isfinite(c[best]) || c[best] >= 1e8F || best == 0U || best + 1U == eye_identity_disparity_shifts)
+            continue;
+        float second = 1e30F;
+        for (unsigned s = 0; s < eye_identity_disparity_shifts; ++s)
+            if ((s + 1U < best || s > best + 1U) && c[s] < second) second = c[s];
+        if (!std::isfinite(second) || second >= 1e8F || second <= 0.F) continue;
+        good[count++] = {mean, static_cast<float>(static_cast<int>(best) - 32), (second - c[best]) / second};
+    }
+    if (count < 8U) return result;
+    std::sort(good.begin(), good.begin() + count, [](const Tile& a, const Tile& b) { return a.mean < b.mean; });
+    const unsigned quarter = (std::max)(count / 4U, 2U);
+    const auto median = [](std::array<float, 1024>& v, unsigned n) {
+        std::nth_element(v.begin(), v.begin() + n / 2U, v.begin() + n);
+        return v[n / 2U];
+    };
+    std::array<float, 1024> values{};
+    for (unsigned i = 0; i < quarter; ++i) values[i] = good[count - 1U - i].shift;
+    result.near_shift = median(values, quarter);
+    for (unsigned i = 0; i < quarter; ++i) values[i] = good[count - 1U - i].margin;
+    result.near_margin = median(values, quarter);
+    for (unsigned i = 0; i < quarter; ++i) values[i] = good[i].shift;
+    result.far_shift = median(values, quarter);
+    for (unsigned i = 0; i < quarter; ++i) values[i] = good[i].margin;
+    result.far_margin = median(values, quarter);
+    result.near_tiles = result.far_tiles = quarter;
+    // Near and far quarters must really differ in depth to split anything.
+    result.valid = good[count - 1U].mean - good[0].mean > 1e-4F;
+    return result;
+}
+
+// Sums GPU vote codes (bits 0-1 view A, bits 4-5 view B; 1 own, 2 other).
+struct EyeIdentityVoteCounts { std::uint32_t own[2]{}, other[2]{}; };
+inline EyeIdentityVoteCounts eye_identity_sum_votes(const std::uint32_t* votes, unsigned count) noexcept {
+    EyeIdentityVoteCounts result{};
+    if (!votes) return result;
+    for (unsigned i = 0; i < count; ++i)
+        for (unsigned view = 0; view < 2; ++view) {
+            const auto code = (votes[i] >> (view * 4U)) & 3U;
+            if (code == 1U) ++result.own[view];
+            else if (code == 2U) ++result.other[view];
+        }
+    return result;
+}
+
+// Low-rate GPU sampling. A cycle starts at most once per period: frame 1 is
+// the first evaluation of view A and the next of a same-sized view B within
+// 50 ms; frame 2 is A's and B's next evaluations. Submitted eye images are
+// wanted once each shortly after frame 1. A cycle that stalls ends quietly.
+enum class EyeIdentityGpuStep : unsigned { none, first_a, first_b, second_a, second_b };
+class EyeIdentityGpuSchedule {
+public:
+    explicit EyeIdentityGpuSchedule(std::uint64_t period_ms = 750U) noexcept : period_ms_(period_ms) {}
+    EyeIdentityGpuStep on_evaluation(std::uint64_t view, std::uint32_t width, std::uint32_t height,
+        std::uint64_t now_ms, bool ready = true) noexcept {
+        if (!view || !width || !height) return EyeIdentityGpuStep::none;
+        if (stage_ != 0U && now_ms - started_ms_ > 1000U) stage_ = 0U;
+        switch (stage_) {
+        case 0U:
+            if (!ready || (started_ms_ && now_ms - started_ms_ < period_ms_)) return EyeIdentityGpuStep::none;
+            ++cycle_;
+            started_ms_ = now_ms;
+            [[fallthrough]];
+        case 1U:
+            view_a_ = view; width_ = width; height_ = height; a_ms_ = now_ms; eyes_ = 0U;
+            stage_ = 2U;
+            return EyeIdentityGpuStep::first_a;
+        case 2U:
+            if (view == view_a_) {
+                if (now_ms - a_ms_ > 50U) { a_ms_ = now_ms; return EyeIdentityGpuStep::first_a; }
+                return EyeIdentityGpuStep::none;
+            }
+            if (width != width_ || height != height_ || now_ms - a_ms_ > 50U) return EyeIdentityGpuStep::none;
+            view_b_ = view; b_ms_ = now_ms; stage_ = 3U;
+            return EyeIdentityGpuStep::first_b;
+        case 3U:
+            if (now_ms - b_ms_ > 200U) { stage_ = 0U; return EyeIdentityGpuStep::none; }
+            if (view != view_a_) return EyeIdentityGpuStep::none;
+            stage_ = 4U;
+            return EyeIdentityGpuStep::second_a;
+        case 4U:
+            if (now_ms - b_ms_ > 250U) { stage_ = 0U; return EyeIdentityGpuStep::none; }
+            if (view != view_b_) return EyeIdentityGpuStep::none;
+            stage_ = 5U;
+            return EyeIdentityGpuStep::second_b;
+        default:
+            return EyeIdentityGpuStep::none;
+        }
+    }
+    // True once per eye per cycle, within 100 ms after frame 1 completed.
+    bool want_submission(unsigned eye, std::uint64_t now_ms) noexcept {
+        if (eye > 1U || stage_ < 3U || now_ms - b_ms_ > 100U || (eyes_ & (1U << eye))) return false;
+        eyes_ |= 1U << eye;
+        return true;
+    }
+    std::uint64_t cycle() const noexcept { return cycle_; }
+    std::uint64_t view_a() const noexcept { return view_a_; }
+    std::uint64_t view_b() const noexcept { return view_b_; }
+    void cancel() noexcept { stage_ = 0U; }
+
+private:
+    std::uint64_t period_ms_{};
+    std::uint64_t cycle_{}, started_ms_{}, a_ms_{}, b_ms_{};
+    std::uint64_t view_a_{}, view_b_{};
+    std::uint32_t width_{}, height_{};
+    unsigned stage_{}, eyes_{};
+};
+
 struct EyeIdentitySignalCounts {
     std::uint64_t agree{}, disagree{}, abstain{}, unassigned{};
     std::uint64_t calibrated_agree{}, calibrated_disagree{};

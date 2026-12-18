@@ -32,6 +32,12 @@ SHADERS = [
     ("nr_border", "src/nr_codec_shader.hpp", "nr_codec_shader", "BorderMain", "cs_5_0", 1),
     ("debug_marker12", "src/debug_marker12.hpp", "source", "main", "cs_5_0", 3),
     ("debug_number12", "src/debug_number12.hpp", "debug_number12_source", "main", "cs_5_1", 3),
+    ("eyeid_depth", "src/eye_identity_shaders.hpp", "eyeid_depth_shader", "main", "cs_5_0", 3),
+    ("eyeid_disparity", "src/eye_identity_shaders.hpp", "eyeid_disparity_shader", "main", "cs_5_0", 3),
+    ("eyeid_gradient", "src/eye_identity_shaders.hpp", "eyeid_gradient_shader", "main", "cs_5_0", 3),
+    ("eyeid_luma", "src/eye_identity_shaders.hpp", "eyeid_luma_shader", "main", "cs_5_0", 3),
+    ("eyeid_mv_sample", "src/eye_identity_shaders.hpp", "eyeid_mv_sample_shader", "main", "cs_5_0", 3),
+    ("eyeid_mv_vote", "src/eye_identity_shaders.hpp", "eyeid_mv_vote_shader", "main", "cs_5_0", 3),
 ]
 
 

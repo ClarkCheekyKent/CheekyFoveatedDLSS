@@ -839,6 +839,8 @@ void load_settings_from_reshade() noexcept {
         nullptr, config_section, "AutoStereoAlignment", settings.auto_stereo_alignment));
     static_cast<void>(reshade::get_config_value(
         nullptr, config_section, "EyeCalibrationContinuous", settings.eye_calibration_continuous));
+    static_cast<void>(reshade::get_config_value(
+        nullptr, config_section, "EyeIdentityGpu", settings.eye_identity_gpu));
     unsigned calibration_method = 0;
     reshade::get_config_value(nullptr, config_section, "EyeCalibrationMethod", calibration_method);
     settings.eye_calibration_method = static_cast<EyeCalibrationMethod>(calibration_method <= 3 ? calibration_method : 0);
@@ -1040,6 +1042,7 @@ void save_settings_to_reshade(const Settings& settings) noexcept {
     );
     reshade::set_config_value(nullptr, config_section, "AutoStereoAlignment", settings.auto_stereo_alignment);
     reshade::set_config_value(nullptr, config_section, "EyeCalibrationContinuous", settings.eye_calibration_continuous);
+    reshade::set_config_value(nullptr, config_section, "EyeIdentityGpu", settings.eye_identity_gpu);
     reshade::set_config_value(nullptr, config_section, "EyeCalibrationMethod", unsigned(settings.eye_calibration_method));
     const auto learned = configured_settings();
     reshade::set_config_value(nullptr, config_section, "EyeCalibrationLearnedMethod", learned.eye_calibration_learned_method);

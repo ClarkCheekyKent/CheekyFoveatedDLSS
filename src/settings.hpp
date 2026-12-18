@@ -135,6 +135,10 @@ struct Settings {
     bool invert_stereo_x_offset{false};
     bool auto_stereo_alignment{true};
     bool eye_calibration_continuous{false};
+    // Shadow eye identity GPU signals (depth disparity, thumbnails, motion
+    // vectors). Diagnostic only; off by default because they record work
+    // into the game's command lists.
+    bool eye_identity_gpu{false};
     EyeCalibrationMethod eye_calibration_method{EyeCalibrationMethod::automatic};
     // Learning is loaded explicitly and updated separately from editable UI drafts.
     unsigned eye_calibration_learned_method{}, eye_calibration_learned_sessions{};
@@ -253,6 +257,8 @@ inline bool uses_coordinated_center(const Settings& settings) noexcept {
     return settings.auto_stereo_alignment || settings.center_mode != FoveationCenterMode::fixed;
 }
 [[nodiscard]] bool universal_nr_requested() noexcept;
+// Shadow eye identity GPU signals; lock-free, read per evaluation.
+[[nodiscard]] bool eye_identity_gpu_requested() noexcept;
 // Universal DLSS 5 reads the game's DLSS motion vectors or depth. FG then
 // captures full-resolution guides for it, whatever FG's own methods read.
 [[nodiscard]] bool universal_nr_wants_game_guides() noexcept;

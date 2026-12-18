@@ -101,7 +101,7 @@ std::string_view setting_group(std::string_view key) {
     if (key.starts_with("Nr")) return "nr";
     if (key.starts_with("PerformanceOverlay")) return "overlay";
     for (const auto gaze : {"XOffset", "HeightOffset", "InvertStereoXOffset", "CenterMode",
-            "AutoStereoAlignment", "EyeCalibrationContinuous", "EyeCalibrationMethod", "EyeCalibrationLearnedMethod", "EyeCalibrationLearnedSignature", "EyeCalibrationLearnedSessions", "AlignedHeightOffset", "ShowNextJumpTarget", "SimulationPattern",
+            "AutoStereoAlignment", "EyeCalibrationContinuous", "EyeIdentityGpu", "EyeCalibrationMethod", "EyeCalibrationLearnedMethod", "EyeCalibrationLearnedSignature", "EyeCalibrationLearnedSessions", "AlignedHeightOffset", "ShowNextJumpTarget", "SimulationPattern",
             "ManualStereoMapping", "ManualStereoRightFirst", "ManualQuadViewAssignment", "ShowQuadViewNumbers", "IndependentOpenXRGaze",
             "GazeFallbackFixedOffset", "PreviewGazeFallback", "GazeSmoothingMs", "GazeHoldMs", "GazeQuantizationPixels",
             "AfwManualCoverage", "AfwAutomaticCoverage", "AfwWarpMargin"})
@@ -111,7 +111,7 @@ std::string_view setting_group(std::string_view key) {
 bool debug_only_setting(std::string_view key) {
     for (const auto hidden : {"FgReleasePoint", "FgQueuePriority", "FgLimitGpuAhead", "FgDirectXrOutput", "FgNative11SkipIdentityCrop",
             "FgLatencyDiagnostics", "D3D12QuadComposeWait", "PreviewGazeFallback", "SimulationPattern", "ShowNextJumpTarget",
-            "GazeQuantizationPixels", "InvertStereoXOffset", "NrDepthConvention", "NrMotionScaleXMultiplier", "NrMotionScaleYMultiplier"})
+            "GazeQuantizationPixels", "InvertStereoXOffset", "EyeIdentityGpu", "NrDepthConvention", "NrMotionScaleXMultiplier", "NrMotionScaleYMultiplier"})
         if (key == hidden) return true;
     return false;
 }

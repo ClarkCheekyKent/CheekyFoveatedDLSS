@@ -44,6 +44,7 @@ std::atomic<std::uint32_t> height_offset_bits{0xBEE66666U};
 std::atomic<bool> invert_stereo_x_offset{false};
 std::atomic<bool> auto_stereo_alignment{true};
 std::atomic<bool> eye_calibration_continuous{false};
+std::atomic<bool> eye_identity_gpu{false};
 std::atomic<unsigned> calibration_method{};
 unsigned learned_method{}, learned_sessions{};
 std::uint64_t learned_signature{};
@@ -237,6 +238,7 @@ Settings configured_settings() noexcept {
         alignment_border_enabled.load(std::memory_order_acquire);
     settings.auto_stereo_alignment = auto_stereo_alignment.load(std::memory_order_acquire);
     settings.eye_calibration_continuous = eye_calibration_continuous.load(std::memory_order_acquire);
+    settings.eye_identity_gpu = eye_identity_gpu.load(std::memory_order_acquire);
     settings.eye_calibration_method = static_cast<EyeCalibrationMethod>(calibration_method.load());
     settings.eye_calibration_learned_method = learned_method;
     settings.eye_calibration_learned_signature = learned_signature;
@@ -302,6 +304,10 @@ Settings universal_nr_settings() noexcept {
         settings.fg.enabled = false;
     }
     return settings;
+}
+
+bool eye_identity_gpu_requested() noexcept {
+    return processing_allowed.load(std::memory_order_acquire) && eye_identity_gpu.load(std::memory_order_acquire);
 }
 
 bool universal_nr_requested() noexcept {
@@ -434,6 +440,7 @@ void update_settings(const Settings& settings) noexcept {
     );
     auto_stereo_alignment.store(settings.auto_stereo_alignment, std::memory_order_release);
     eye_calibration_continuous.store(settings.eye_calibration_continuous, std::memory_order_release);
+    eye_identity_gpu.store(settings.eye_identity_gpu, std::memory_order_release);
     calibration_method.store(unsigned(settings.eye_calibration_method) <= 3 ? unsigned(settings.eye_calibration_method) : 0);
     store_float(aligned_height_offset_bits, std::clamp(settings.aligned_height_offset, -1.0F, 1.0F));
     center_mode.store(
