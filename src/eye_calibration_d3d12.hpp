@@ -56,6 +56,16 @@ void calibration12_retired(ID3D12GraphicsCommandList*) noexcept;
 // only, so it takes no lock and is safe from any thread.
 bool calibration12_tagged(ID3D12GraphicsCommandList*) noexcept;
 bool calibration12_internal_work() noexcept;
+// Marks this thread's own command lists as internal while it lives, so the
+// observer passes their Reset and ExecuteCommandLists straight through.
+struct Calibration12InternalWork {
+    Calibration12InternalWork() noexcept;
+    ~Calibration12InternalWork();
+    Calibration12InternalWork(const Calibration12InternalWork&) = delete;
+    Calibration12InternalWork& operator=(const Calibration12InternalWork&) = delete;
+private:
+    bool previous_{};
+};
 // Serialize Execute/Reset with readback retirement, including forwarding wrappers.
 std::recursive_mutex& calibration12_execution_mutex() noexcept;
 } // namespace cheeky::foveated_dlss

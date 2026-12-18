@@ -11,6 +11,7 @@
 #include <array>
 #include <cstring>
 #include <memory>
+#include <atomic>
 #include <mutex>
 #include <vector>
 
@@ -54,7 +55,7 @@ EyeIdentityGpuSchedule schedule11;
 Cycle11 cycle11;
 EyeIdentityGpuCost& cost11 = eye_identity_gpu_costs[1];
 
-std::uint64_t now_ns11() noexcept {
+std::uint64_t now_ns11() {
     static const auto frequency = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return f.QuadPart; }();
     LARGE_INTEGER t{};
     QueryPerformanceCounter(&t);
@@ -62,7 +63,7 @@ std::uint64_t now_ns11() noexcept {
 }
 
 bool make_structured(ID3D11Device* device, UINT elements, ComPtr<ID3D11Buffer>& buffer,
-    ComPtr<ID3D11UnorderedAccessView>& uav) noexcept {
+    ComPtr<ID3D11UnorderedAccessView>& uav) {
     D3D11_BUFFER_DESC desc{};
     desc.ByteWidth = elements * 4U;
     desc.Usage = D3D11_USAGE_DEFAULT;
@@ -77,7 +78,7 @@ bool make_structured(ID3D11Device* device, UINT elements, ComPtr<ID3D11Buffer>& 
     return SUCCEEDED(device->CreateUnorderedAccessView(buffer.Get(), &ud, &uav));
 }
 
-Device11* device11_for(ID3D11Device* device) noexcept {
+Device11* device11_for(ID3D11Device* device) {
     for (auto& d : devices11) if (d->device.Get() == device) return d->ok ? d.get() : nullptr;
     if (devices11.size() >= 4U) return nullptr;
     auto created = std::make_unique<Device11>();
@@ -119,7 +120,7 @@ Device11* device11_for(ID3D11Device* device) noexcept {
     return &d;
 }
 
-DXGI_FORMAT depth_format11(DXGI_FORMAT format) noexcept {
+DXGI_FORMAT depth_format11(DXGI_FORMAT format) {
     switch (format) {
     case DXGI_FORMAT_R32_TYPELESS: case DXGI_FORMAT_R32_FLOAT: return DXGI_FORMAT_R32_FLOAT;
     case DXGI_FORMAT_R16_TYPELESS: case DXGI_FORMAT_R16_UNORM: return DXGI_FORMAT_R16_UNORM;
@@ -168,7 +169,7 @@ private:
 };
 
 bool record_depth11(ID3D11DeviceContext* context, Device11& d, ID3D11Resource* depth, std::uint32_t x,
-    std::uint32_t y, std::uint32_t width, std::uint32_t height, bool inverted, unsigned index) noexcept {
+    std::uint32_t y, std::uint32_t width, std::uint32_t height, bool inverted, unsigned index) {
     ComPtr<ID3D11Texture2D> texture;
     if (!depth || FAILED(depth->QueryInterface(IID_PPV_ARGS(&texture)))) return false;
     D3D11_TEXTURE2D_DESC desc{};
@@ -230,7 +231,7 @@ bool record_depth11(ID3D11DeviceContext* context, Device11& d, ID3D11Resource* d
 }
 
 // GPU time of both spans, or 0 when a query is not ready or was disjoint.
-std::uint64_t gpu_ns11(ID3D11DeviceContext* context, Device11& d) noexcept {
+std::uint64_t gpu_ns11(ID3D11DeviceContext* context, Device11& d) {
     if (!d.timed) return 0U;
     std::uint64_t total{};
     for (auto& span : d.timing) {
@@ -246,7 +247,7 @@ std::uint64_t gpu_ns11(ID3D11DeviceContext* context, Device11& d) noexcept {
     return total;
 }
 
-void finish11(int left, bool shared) noexcept {
+void finish11(int left, bool shared) {
     cycle11.active = cycle11.pending = false;
     if (shared) eye_identity_note_shared_camera();
     else eye_identity_note_pair(EyeIdentitySignal::depth_disparity, left, cycle11.assigned_a, cycle11.assigned_b,
@@ -254,7 +255,7 @@ void finish11(int left, bool shared) noexcept {
 }
 
 // Reads a finished result without waiting; abstains on failure or timeout.
-void poll11(ID3D11DeviceContext* context, std::uint64_t now) noexcept {
+void poll11(ID3D11DeviceContext* context, std::uint64_t now) {
     if (!cycle11.pending || context != cycle11.context) {
         if (cycle11.pending && now - cycle11.started_ms > 3000U) {
             cost11.timed_out.fetch_add(1U, std::memory_order_relaxed);
@@ -289,15 +290,22 @@ void poll11(ID3D11DeviceContext* context, std::uint64_t now) noexcept {
     finish11(decision.left, decision.shared_camera);
     eye_identity_cost_add(cost11.decode_calls, cost11.decode_ns, cost11.decode_max_ns, now_ns11() - decode_start);
 }
-} // namespace
+// No failure may reach the game: the first error or a removed device turns
+// the D3D11 pass off for the rest of the process.
+std::atomic<bool> disabled11{};
+void disable11(const char* reason, HRESULT hr = S_OK) noexcept {
+    if (disabled11.exchange(true)) return;
+    trace_event("EYEID GPU D3D11 disabled reason=%s hr=0x%08X", reason, static_cast<unsigned>(hr));
+}
 
-void eye_identity_gpu11_evaluation(ID3D11DeviceContext* context, DlssViewId view, ID3D11Resource* depth,
-    std::uint32_t depth_x, std::uint32_t depth_y, std::uint32_t width, std::uint32_t height, bool inverted) noexcept {
+void evaluation11_body(ID3D11DeviceContext* context, DlssViewId view, ID3D11Resource* depth,
+    std::uint32_t depth_x, std::uint32_t depth_y, std::uint32_t width, std::uint32_t height, bool inverted) {
     // Map needs the immediate context; deferred contexts are skipped.
     if (!context || !view || context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
     ComPtr<ID3D11Device> device;
     context->GetDevice(&device);
     if (!device) return;
+    if (const auto hr = device->GetDeviceRemovedReason(); FAILED(hr)) { disable11("device_removed", hr); return; }
     std::lock_guard lock(mutex11);
     const auto now = GetTickCount64();
     poll11(context, now);
@@ -341,5 +349,13 @@ void eye_identity_gpu11_evaluation(ID3D11DeviceContext* context, DlssViewId view
     eye_identity_cost_add(cost11.record_calls, cost11.record_ns, cost11.record_max_ns, now_ns11() - record_start);
     if (recorded) cycle11.pending = true;
     else finish11(-1, false);
+}
+} // namespace
+
+void eye_identity_gpu11_evaluation(ID3D11DeviceContext* context, DlssViewId view, ID3D11Resource* depth,
+    std::uint32_t depth_x, std::uint32_t depth_y, std::uint32_t width, std::uint32_t height, bool inverted) noexcept {
+    if (disabled11.load(std::memory_order_relaxed)) return;
+    try { evaluation11_body(context, view, depth, depth_x, depth_y, width, height, inverted); }
+    catch (...) { disable11("exception"); }
 }
 } // namespace cheeky::foveated_dlss

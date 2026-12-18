@@ -768,6 +768,8 @@ bool calibration12_tagged(ID3D12GraphicsCommandList* list) noexcept {
 bool calibration12_internal_work() noexcept {
     return internal_work;
 }
+Calibration12InternalWork::Calibration12InternalWork() noexcept : previous_(internal_work) { internal_work = true; }
+Calibration12InternalWork::~Calibration12InternalWork() { internal_work = previous_; }
 std::recursive_mutex& calibration12_execution_mutex() noexcept {
     static auto* mutex = new std::recursive_mutex;
     return *mutex;

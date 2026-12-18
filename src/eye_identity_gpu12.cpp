@@ -1,6 +1,7 @@
 #include "eye_identity_gpu.hpp"
 
 #include "d3d_shaders.hpp"
+#include "eye_calibration_d3d12.hpp"
 #include "eye_identity_ledger.hpp"
 #include "gaze_foveation.hpp"
 #include "runtime.hpp"
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -39,7 +41,7 @@ constexpr UINT64 disparity_bytes = (2ULL + UINT64{max_tiles} * eye_identity_disp
 constexpr UINT64 grad_bytes = UINT64{eye_identity_gradient_width} * eye_identity_gradient_width * 4U;
 constexpr UINT64 samples_bytes = UINT64{eye_identity_vote_points} * 16U;
 constexpr UINT64 votes_bytes = (UINT64{eye_identity_vote_points} + 4U) * 4U;
-constexpr UINT64 align256(UINT64 v) noexcept { return (v + 255U) & ~UINT64{255U}; }
+constexpr UINT64 align256(UINT64 v) { return (v + 255U) & ~UINT64{255U}; }
 constexpr std::array<UINT64, region_count> region_offset{0U, align256(disparity_bytes),
     align256(disparity_bytes) + grad_bytes, align256(disparity_bytes) + 2U * grad_bytes,
     align256(disparity_bytes) + 3U * grad_bytes, align256(disparity_bytes) + 4U * grad_bytes};
@@ -109,14 +111,38 @@ Cycle cycle;
 std::uint64_t next_token{};
 EyeIdentityGpuCost& cost = eye_identity_gpu_costs[0];
 
-std::uint64_t now_ns() noexcept {
+// No failure or re-entry may reach the game. The first error turns the D3D12
+// passes off for the rest of the process, and a call made from inside this
+// module (our own Reset or ExecuteCommandLists seen by the observer) returns
+// at once instead of locking the mutex a second time.
+std::atomic<bool> disabled{};
+thread_local bool inside{};
+struct Entry {
+    bool ok{};
+    Entry() noexcept : ok(!inside && !disabled.load(std::memory_order_relaxed)) { if (ok) inside = true; }
+    ~Entry() { if (ok) inside = false; }
+    Entry(const Entry&) = delete;
+    Entry& operator=(const Entry&) = delete;
+};
+void disable(const char* reason, HRESULT hr = S_OK) noexcept {
+    if (disabled.exchange(true)) return;
+    trace_event("EYEID GPU D3D12 disabled reason=%s hr=0x%08X", reason, static_cast<unsigned>(hr));
+}
+bool device_lost(ID3D12Device* device) noexcept {
+    const auto hr = device ? device->GetDeviceRemovedReason() : S_OK;
+    if (SUCCEEDED(hr)) return false;
+    disable("device_removed", hr);
+    return true;
+}
+
+std::uint64_t now_ns() {
     static const auto frequency = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return f.QuadPart; }();
     LARGE_INTEGER t{};
     QueryPerformanceCounter(&t);
     return frequency > 0 ? static_cast<std::uint64_t>(static_cast<double>(t.QuadPart) * 1e9 / static_cast<double>(frequency)) : 0U;
 }
 
-std::uint64_t list_token(ID3D12CommandList* list, bool create) noexcept {
+std::uint64_t list_token(ID3D12CommandList* list, bool create) {
     std::uint64_t token{};
     UINT size = sizeof(token);
     if (SUCCEEDED(list->GetPrivateData(eyeid_list_token_guid, &size, &token)) && size == sizeof(token) && token)
@@ -126,7 +152,7 @@ std::uint64_t list_token(ID3D12CommandList* list, bool create) noexcept {
     return SUCCEEDED(list->SetPrivateData(eyeid_list_token_guid, sizeof(token), &token)) ? token : 0U;
 }
 
-bool make_buffer(ID3D12Device* device, UINT64 bytes, D3D12_HEAP_TYPE type, ComPtr<ID3D12Resource>& out) noexcept {
+bool make_buffer(ID3D12Device* device, UINT64 bytes, D3D12_HEAP_TYPE type, ComPtr<ID3D12Resource>& out) {
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = type;
     heap.CreationNodeMask = heap.VisibleNodeMask = 1U;
@@ -143,7 +169,7 @@ bool make_buffer(ID3D12Device* device, UINT64 bytes, D3D12_HEAP_TYPE type, ComPt
         nullptr, IID_PPV_ARGS(&out)));
 }
 
-bool make_luma(Device12& d, unsigned index, unsigned width, unsigned height) noexcept {
+bool make_luma(Device12& d, unsigned index, unsigned width, unsigned height) {
     if (d.luma[index] && d.luma_width[index] == width && d.luma_height[index] == height) return true;
     d.luma[index].Reset();
     D3D12_HEAP_PROPERTIES heap{};
@@ -166,7 +192,7 @@ bool make_luma(Device12& d, unsigned index, unsigned width, unsigned height) noe
     return true;
 }
 
-Device12* device_for(ID3D12Device* device) noexcept {
+Device12* device_for(ID3D12Device* device) {
     for (auto& d : devices) if (d->device.Get() == device) return d->ok ? d.get() : nullptr;
     if (devices.size() >= 4U) return nullptr;
     auto created = std::make_unique<Device12>();
@@ -227,13 +253,13 @@ Device12* device_for(ID3D12Device* device) noexcept {
     return &d;
 }
 
-D3D12_CPU_DESCRIPTOR_HANDLE descriptor(Device12& d, Block block, unsigned index) noexcept {
+D3D12_CPU_DESCRIPTOR_HANDLE descriptor(Device12& d, Block block, unsigned index) {
     auto handle = d.heap->GetCPUDescriptorHandleForHeapStart();
     handle.ptr += static_cast<SIZE_T>(block * descriptors_per_block + index) * d.increment;
     return handle;
 }
 
-DXGI_FORMAT depth_srv_format(DXGI_FORMAT format) noexcept {
+DXGI_FORMAT depth_srv_format(DXGI_FORMAT format) {
     switch (format) {
     case DXGI_FORMAT_R32_TYPELESS: case DXGI_FORMAT_R32_FLOAT: return DXGI_FORMAT_R32_FLOAT;
     case DXGI_FORMAT_R16_TYPELESS: case DXGI_FORMAT_R16_UNORM: return DXGI_FORMAT_R16_UNORM;
@@ -242,7 +268,7 @@ DXGI_FORMAT depth_srv_format(DXGI_FORMAT format) noexcept {
     default: return DXGI_FORMAT_UNKNOWN;
     }
 }
-DXGI_FORMAT color_srv_format(DXGI_FORMAT format) noexcept {
+DXGI_FORMAT color_srv_format(DXGI_FORMAT format) {
     switch (format) {
     case DXGI_FORMAT_R8G8B8A8_TYPELESS: return DXGI_FORMAT_R8G8B8A8_UNORM;
     case DXGI_FORMAT_B8G8R8A8_TYPELESS: return DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -260,7 +286,7 @@ DXGI_FORMAT color_srv_format(DXGI_FORMAT format) noexcept {
     default: return DXGI_FORMAT_UNKNOWN;
     }
 }
-DXGI_FORMAT motion_srv_format(DXGI_FORMAT format) noexcept {
+DXGI_FORMAT motion_srv_format(DXGI_FORMAT format) {
     switch (format) {
     case DXGI_FORMAT_R16G16_TYPELESS: return DXGI_FORMAT_R16G16_FLOAT;
     case DXGI_FORMAT_R32G32_TYPELESS: return DXGI_FORMAT_R32G32_FLOAT;
@@ -273,7 +299,7 @@ DXGI_FORMAT motion_srv_format(DXGI_FORMAT format) noexcept {
     }
 }
 
-bool usable_texture(ID3D12Resource* r, unsigned x, unsigned y, unsigned w, unsigned h) noexcept {
+bool usable_texture(ID3D12Resource* r, unsigned x, unsigned y, unsigned w, unsigned h) {
     if (!r || !w || !h) return false;
     const auto desc = r->GetDesc();
     return desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1U &&
@@ -282,7 +308,7 @@ bool usable_texture(ID3D12Resource* r, unsigned x, unsigned y, unsigned w, unsig
 }
 
 void write_srv(Device12& d, Block block, unsigned index, ID3D12Resource* resource, DXGI_FORMAT format,
-    unsigned slice = 0U) noexcept {
+    unsigned slice = 0U) {
     D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
     sd.Format = resource ? format : DXGI_FORMAT_R32_FLOAT;
     sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
@@ -292,7 +318,7 @@ void write_srv(Device12& d, Block block, unsigned index, ID3D12Resource* resourc
     sd.Texture2DArray.ArraySize = 1U;
     d.device->CreateShaderResourceView(resource, &sd, descriptor(d, block, index));
 }
-void write_uav_buffer(Device12& d, Block block, unsigned u, ID3D12Resource* buffer, UINT elements, UINT stride) noexcept {
+void write_uav_buffer(Device12& d, Block block, unsigned u, ID3D12Resource* buffer, UINT elements, UINT stride) {
     D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
     ud.Format = DXGI_FORMAT_UNKNOWN;
     ud.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
@@ -300,22 +326,22 @@ void write_uav_buffer(Device12& d, Block block, unsigned u, ID3D12Resource* buff
     ud.Buffer.StructureByteStride = stride;
     d.device->CreateUnorderedAccessView(buffer, nullptr, &ud, descriptor(d, block, 2U + u));
 }
-void write_uav_texture(Device12& d, Block block, unsigned u, ID3D12Resource* texture) noexcept {
+void write_uav_texture(Device12& d, Block block, unsigned u, ID3D12Resource* texture) {
     D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
     ud.Format = DXGI_FORMAT_R32_FLOAT;
     ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
     d.device->CreateUnorderedAccessView(texture, nullptr, &ud, descriptor(d, block, 2U + u));
 }
 // Every descriptor of a block is written, unused ones as null views.
-void clear_block(Device12& d, Block block) noexcept {
+void clear_block(Device12& d, Block block) {
     write_srv(d, block, 0U, nullptr, DXGI_FORMAT_R32_FLOAT);
     write_srv(d, block, 1U, nullptr, DXGI_FORMAT_R32_FLOAT);
     for (unsigned u = 0; u < 6U; ++u) write_uav_buffer(d, block, u, nullptr, 1U, 4U);
 }
-void write_stamps(Device12& d, Block block) noexcept { write_uav_buffer(d, block, 1U, d.stamps.Get(), 16U, 4U); }
+void write_stamps(Device12& d, Block block) { write_uav_buffer(d, block, 1U, d.stamps.Get(), 16U, 4U); }
 
 void bind(ID3D12GraphicsCommandList* list, Device12& d, Pipe pipe, Block block, const void* constants,
-    UINT dwords) noexcept {
+    UINT dwords) {
     ID3D12DescriptorHeap* heaps[]{d.heap.Get()};
     list->SetDescriptorHeaps(1U, heaps);
     list->SetComputeRootSignature(d.root.Get());
@@ -326,25 +352,25 @@ void bind(ID3D12GraphicsCommandList* list, Device12& d, Pipe pipe, Block block, 
     list->SetComputeRoot32BitConstants(1U, dwords, constants, 0U);
 }
 void transition(ID3D12GraphicsCommandList* list, ID3D12Resource* r, D3D12_RESOURCE_STATES before,
-    D3D12_RESOURCE_STATES after) noexcept {
+    D3D12_RESOURCE_STATES after) {
     if (before == after) return;
     D3D12_RESOURCE_BARRIER b{};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     b.Transition = {r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after};
     list->ResourceBarrier(1U, &b);
 }
-void uav_barrier(ID3D12GraphicsCommandList* list) noexcept {
+void uav_barrier(ID3D12GraphicsCommandList* list) {
     D3D12_RESOURCE_BARRIER b{};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
     list->ResourceBarrier(1U, &b);
 }
-void copy_out(ID3D12GraphicsCommandList* list, Device12& d, ID3D12Resource* source, Region region, UINT64 bytes) noexcept {
+void copy_out(ID3D12GraphicsCommandList* list, Device12& d, ID3D12Resource* source, Region region, UINT64 bytes) {
     uav_barrier(list);
     transition(list, source, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     list->CopyBufferRegion(d.readback.Get(), region_offset[region], source, 0U, bytes);
     transition(list, source, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 }
-void add_job(ID3D12GraphicsCommandList* list, Device12& d, Region region, std::uint64_t now) noexcept {
+void add_job(ID3D12GraphicsCommandList* list, Device12& d, Region region, std::uint64_t now) {
     Job job{};
     job.list = list;
     job.token = list_token(list, true);
@@ -358,19 +384,19 @@ void add_job(ID3D12GraphicsCommandList* list, Device12& d, Region region, std::u
 
 // GPU cost: a timestamp before and after the passes recorded by one call,
 // resolved into the readback buffer and read when the list completes.
-unsigned begin_span(ID3D12GraphicsCommandList* list, Device12& d) noexcept {
+unsigned begin_span(ID3D12GraphicsCommandList* list, Device12& d) {
     if (!d.timestamps || cycle.spans >= max_spans) return UINT32_MAX;
     const auto span = cycle.spans++;
     list->EndQuery(d.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, span * 2U);
     return span;
 }
-void end_span(ID3D12GraphicsCommandList* list, Device12& d, unsigned span) noexcept {
+void end_span(ID3D12GraphicsCommandList* list, Device12& d, unsigned span) {
     if (span == UINT32_MAX) return;
     list->EndQuery(d.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, span * 2U + 1U);
     list->ResolveQueryData(d.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, span * 2U, 2U, d.readback.Get(),
         timestamp_offset + span * 16ULL);
 }
-void read_spans_locked(Job& job) noexcept {
+void read_spans_locked(Job& job) {
     if (job.spans.empty() || job.cycle != cycle.id || !job.queue) return;
     UINT64 frequency{};
     if (FAILED(job.queue->GetTimestampFrequency(&frequency)) || !frequency) return;
@@ -387,7 +413,7 @@ void read_spans_locked(Job& job) noexcept {
     const D3D12_RANGE none{0U, 0U};
     job.device->readback->Unmap(0U, &none);
 }
-void attach_span(ID3D12GraphicsCommandList* list, unsigned span) noexcept {
+void attach_span(ID3D12GraphicsCommandList* list, unsigned span) {
     if (span == UINT32_MAX) return;
     const auto token = list_token(list, false);
     for (auto& job : jobs)
@@ -399,7 +425,7 @@ void attach_span(ID3D12GraphicsCommandList* list, unsigned span) noexcept {
 
 // Every recording is tracked until its list completes, so no later cycle
 // rewrites descriptors or buffers that a list in flight still uses.
-void track(ID3D12GraphicsCommandList* list, Device12& d, std::uint64_t now) noexcept {
+void track(ID3D12GraphicsCommandList* list, Device12& d, std::uint64_t now) {
     const auto token = list_token(list, true);
     for (const auto& job : jobs)
         if (!job.queue && job.list && (job.list.Get() == list || (token && job.token == token))) return;
@@ -413,10 +439,10 @@ void track(ID3D12GraphicsCommandList* list, Device12& d, std::uint64_t now) noex
     jobs.push_back(std::move(job));
 }
 
-std::uint32_t stamp() noexcept { return static_cast<std::uint32_t>(cycle.id); }
+std::uint32_t stamp() { return static_cast<std::uint32_t>(cycle.id); }
 
 void record_depth(ID3D12GraphicsCommandList* list, Device12& d, const EyeIdentityGpuEvaluation12& e, unsigned index,
-    std::uint64_t now) noexcept {
+    std::uint64_t now) {
     const auto format = e.depth ? depth_srv_format(e.depth->GetDesc().Format) : DXGI_FORMAT_UNKNOWN;
     const auto height = eye_identity_thumb_height(e.render_width, e.render_height, eye_identity_depth_width, 8U);
     if (format == DXGI_FORMAT_UNKNOWN || !height || !usable_texture(e.depth, e.depth_x, e.depth_y, e.render_width, e.render_height))
@@ -452,7 +478,7 @@ void record_depth(ID3D12GraphicsCommandList* list, Device12& d, const EyeIdentit
 
 // Gradient thumbnail and half-resolution luminance of a view's final output.
 void record_output(ID3D12GraphicsCommandList* list, Device12& d, const EyeIdentityGpuEvaluation12& e, unsigned index,
-    std::uint64_t now) noexcept {
+    std::uint64_t now) {
     const auto format = e.output ? color_srv_format(e.output->GetDesc().Format) : DXGI_FORMAT_UNKNOWN;
     const auto height = eye_identity_thumb_height(e.output_width, e.output_height, eye_identity_gradient_width);
     if (format == DXGI_FORMAT_UNKNOWN || !height ||
@@ -489,7 +515,7 @@ void record_output(ID3D12GraphicsCommandList* list, Device12& d, const EyeIdenti
 }
 
 void record_motion(ID3D12GraphicsCommandList* list, Device12& d, const EyeIdentityGpuEvaluation12& e, unsigned index,
-    std::uint64_t now) noexcept {
+    std::uint64_t now) {
     const auto out_format = e.output ? color_srv_format(e.output->GetDesc().Format) : DXGI_FORMAT_UNKNOWN;
     const auto mv_format = e.motion ? motion_srv_format(e.motion->GetDesc().Format) : DXGI_FORMAT_UNKNOWN;
     if (out_format == DXGI_FORMAT_UNKNOWN || mv_format == DXGI_FORMAT_UNKNOWN ||
@@ -529,18 +555,18 @@ void record_motion(ID3D12GraphicsCommandList* list, Device12& d, const EyeIdenti
     add_job(list, d, region_votes, now);
 }
 
-bool stamps_match(std::uint32_t a, std::uint32_t b) noexcept {
+bool stamps_match(std::uint32_t a, std::uint32_t b) {
     const auto expected = stamp();
     return a == expected && b == expected;
 }
-std::uint32_t float_bits(float value) noexcept {
+std::uint32_t float_bits(float value) {
     std::uint32_t bits{};
     std::memcpy(&bits, &value, 4U);
     return bits;
 }
 
-void finalize_body_locked() noexcept;
-void finalize_locked(bool timed_out = false) noexcept {
+void finalize_body_locked();
+void finalize_locked(bool timed_out = false) {
     if (cycle.finalized) return;
     const auto start = now_ns();
     finalize_body_locked();
@@ -552,7 +578,7 @@ void finalize_locked(bool timed_out = false) noexcept {
     if (cycle.spans && cycle.spans_read == cycle.spans)
         eye_identity_cost_add(cost.gpu_samples, cost.gpu_ns, cost.gpu_max_ns, cycle.gpu_ns);
 }
-void finalize_body_locked() noexcept {
+void finalize_body_locked() {
     cycle.finalized = true;
     const bool calibrated = cycle.calibrated;
     if (cycle.recorded[region_disparity]) {
@@ -606,7 +632,7 @@ void finalize_body_locked() noexcept {
     }
 }
 
-void read_job_locked(Job& job) noexcept {
+void read_job_locked(Job& job) {
     if (job.cycle != cycle.id || cycle.finalized) return;
     UINT64 bytes{};
     switch (job.region) {
@@ -640,7 +666,12 @@ void read_job_locked(Job& job) noexcept {
     cycle.done[job.region] = true;
 }
 
-void collect_locked(std::uint64_t now, bool present) noexcept {
+void collect_locked(std::uint64_t now, bool present) {
+    // A removed device never completes its fences; stop here for good.
+    if (!jobs.empty() && jobs.front().device && device_lost(jobs.front().device->device.Get())) {
+        jobs.clear();
+        return;
+    }
     for (auto it = jobs.begin(); it != jobs.end();) {
         auto& job = *it;
         // Some hosts report a submission before the real ExecuteCommandLists,
@@ -672,9 +703,7 @@ void collect_locked(std::uint64_t now, bool present) noexcept {
         else if (now - cycle.started_ms > 3000U) finalize_locked(pending);
     }
 }
-} // namespace
-
-void eye_identity_gpu12_evaluation(const EyeIdentityGpuEvaluation12& e) noexcept {
+void evaluation_body(const EyeIdentityGpuEvaluation12& e) {
     if (!e.list || !e.view) return;
     // Compute passes and timestamps need a direct or compute list.
     const auto type = e.list->GetType();
@@ -687,6 +716,7 @@ void eye_identity_gpu12_evaluation(const EyeIdentityGpuEvaluation12& e) noexcept
     const bool idle = cycle.finalized && jobs.empty();
     const auto step = schedule.on_evaluation(e.view, e.output_width, e.output_height, now, idle);
     if (step == EyeIdentityGpuStep::none) return;
+    if (device_lost(device.Get())) return;
     const auto record_start = now_ns();
     auto* d = device_for(device.Get());
     if (!d) { schedule.cancel(); return; }
@@ -734,15 +764,18 @@ void eye_identity_gpu12_evaluation(const EyeIdentityGpuEvaluation12& e) noexcept
     eye_identity_cost_add(cost.record_calls, cost.record_ns, cost.record_max_ns, now_ns() - record_start);
 }
 
-void eye_identity_gpu12_submission(ID3D12Resource* image, ID3D12CommandQueue* queue, D3D12_RESOURCE_STATES state,
-    unsigned eye, unsigned slice, float u0, float v0, float u1, float v1) noexcept {
+void submission_body(ID3D12Resource* image, ID3D12CommandQueue* queue, D3D12_RESOURCE_STATES state,
+    unsigned eye, unsigned slice, float u0, float v0, float u1, float v1) {
     if (!image || !queue || eye > 1U) return;
+    // Our own list's Reset and ExecuteCommandLists are not game recordings.
+    Calibration12InternalWork internal;
     std::lock_guard lock(mutex);
     const auto now = GetTickCount64();
     if (cycle.finalized || !cycle.device || !cycle.recorded[region_grad_a] || !cycle.recorded[region_grad_b]) return;
     if (queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
     ComPtr<ID3D12Device> device;
     if (FAILED(image->GetDevice(IID_PPV_ARGS(&device))) || device.Get() != cycle.device->device.Get()) return;
+    if (device_lost(device.Get())) return;
     for (const float v : {u0, v0, u1, v1}) if (!std::isfinite(v) || v < 0.F || v > 1.F) return;
     if (u1 <= u0 || v1 <= v0 || !schedule.want_submission(eye, now)) return;
     const auto record_start = now_ns();
@@ -806,7 +839,7 @@ void eye_identity_gpu12_submission(ID3D12Resource* image, ID3D12CommandQueue* qu
     eye_identity_cost_add(cost.record_calls, cost.record_ns, cost.record_max_ns, now_ns() - record_start);
 }
 
-void eye_identity_gpu12_submitted(ID3D12CommandQueue* queue, ID3D12CommandList* list) noexcept {
+void submitted_body(ID3D12CommandQueue* queue, ID3D12CommandList* list) {
     if (!queue || !list) return;
     std::lock_guard lock(mutex);
     if (jobs.empty()) return;
@@ -821,7 +854,7 @@ void eye_identity_gpu12_submitted(ID3D12CommandQueue* queue, ID3D12CommandList* 
     }
 }
 
-void eye_identity_gpu12_list_reset(ID3D12GraphicsCommandList* list) noexcept {
+void list_reset_body(ID3D12GraphicsCommandList* list) {
     if (!list) return;
     std::lock_guard lock(mutex);
     if (jobs.empty()) return;
@@ -831,11 +864,41 @@ void eye_identity_gpu12_list_reset(ID3D12GraphicsCommandList* list) noexcept {
     });
 }
 
-void eye_identity_gpu12_collect() noexcept {
+void collect_body() {
     std::lock_guard lock(mutex);
     if (jobs.empty() && cycle.finalized) return;
     collect_locked(GetTickCount64(), true);
 }
+} // namespace
+
+void eye_identity_gpu12_evaluation(const EyeIdentityGpuEvaluation12& e) noexcept {
+    Entry entry;
+    if (!entry.ok) return;
+    try { evaluation_body(e); } catch (...) { disable("exception"); }
+}
+void eye_identity_gpu12_submission(ID3D12Resource* image, ID3D12CommandQueue* queue, D3D12_RESOURCE_STATES state,
+    unsigned eye, unsigned slice, float u0, float v0, float u1, float v1) noexcept {
+    Entry entry;
+    if (!entry.ok) return;
+    try { submission_body(image, queue, state, eye, slice, u0, v0, u1, v1); } catch (...) { disable("exception"); }
+}
+void eye_identity_gpu12_submitted(ID3D12CommandQueue* queue, ID3D12CommandList* list) noexcept {
+    Entry entry;
+    if (!entry.ok) return;
+    try { submitted_body(queue, list); } catch (...) { disable("exception"); }
+}
+void eye_identity_gpu12_list_reset(ID3D12GraphicsCommandList* list) noexcept {
+    Entry entry;
+    if (!entry.ok) return;
+    try { list_reset_body(list); } catch (...) { disable("exception"); }
+}
+void eye_identity_gpu12_collect() noexcept {
+    Entry entry;
+    if (!entry.ok) return;
+    try { collect_body(); } catch (...) { disable("exception"); }
+}
+bool eye_identity_gpu12_disabled() noexcept { return disabled.load(std::memory_order_relaxed); }
+void eye_identity_gpu12_reset_for_tests() noexcept { disabled.store(false, std::memory_order_relaxed); }
 } // namespace cheeky::foveated_dlss
 
 // Optional export for the OpenXR layer: a D3D12 eye image about to be released.

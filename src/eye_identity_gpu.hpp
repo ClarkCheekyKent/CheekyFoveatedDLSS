@@ -39,6 +39,9 @@ void eye_identity_gpu12_submitted(ID3D12CommandQueue*, ID3D12CommandList*) noexc
 void eye_identity_gpu12_list_reset(ID3D12GraphicsCommandList*) noexcept;
 // Signals fences for submitted work and reads completed results. Never waits.
 void eye_identity_gpu12_collect() noexcept;
+// True once an error or a removed device turned the D3D12 passes off.
+bool eye_identity_gpu12_disabled() noexcept;
+void eye_identity_gpu12_reset_for_tests() noexcept;
 
 // D3D11: depth disparity only. Called on the evaluating context.
 void eye_identity_gpu11_evaluation(ID3D11DeviceContext*, DlssViewId view, ID3D11Resource* depth,

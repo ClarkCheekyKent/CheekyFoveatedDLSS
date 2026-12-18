@@ -1,7 +1,11 @@
 // Shadow eye identity GPU passes on WARP: D3D11 and D3D12 depth disparity,
 // D3D12 thumbnail match against submitted eye images and the motion vector
 // vote pipeline. Views are unassigned here, so a decisive signal counts as
-// "unassigned" and an undecided one as "abstain".
+// "unassigned" and an undecided one as "abstain". The D3D12 passes also run
+// under hooks that call back into the module the way the graphics observer
+// does, and against a removed device. With the D3D12 debug layer installed
+// (Windows optional feature "Graphics Tools") every D3D12 test also runs
+// under GPU-based validation and fails on any error it reports.
 #include "eye_identity_gpu.hpp"
 #include "gaze_foveation.hpp"
 
@@ -136,6 +140,14 @@ struct D3D12Rig {
     std::vector<ComPtr<ID3D12Resource>> uploads;
 
     bool create() {
+        static const bool debug = [] {
+            ComPtr<ID3D12Debug1> layer;
+            if (FAILED(D3D12GetDebugInterface(IID_PPV_ARGS(&layer)))) return false;
+            layer->EnableDebugLayer();
+            layer->SetEnableGPUBasedValidation(TRUE);
+            return true;
+        }();
+        static_cast<void>(debug);
         ComPtr<IDXGIFactory4> factory;
         ComPtr<IDXGIAdapter> warp;
         if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))) ||
@@ -164,6 +176,23 @@ struct D3D12Rig {
     void reset() {
         allocator->Reset();
         list->Reset(allocator.Get(), nullptr);
+    }
+    // Errors the debug layer stored; 0 without the debug layer.
+    UINT64 debug_errors() const {
+        ComPtr<ID3D12InfoQueue> info;
+        if (FAILED(device.As(&info))) return 0U;
+        UINT64 errors{};
+        for (UINT64 i = 0; i < info->GetNumStoredMessages(); ++i) {
+            SIZE_T size{};
+            if (FAILED(info->GetMessage(i, nullptr, &size)) || !size) continue;
+            std::vector<std::uint8_t> bytes(size);
+            auto* message = reinterpret_cast<D3D12_MESSAGE*>(bytes.data());
+            if (FAILED(info->GetMessage(i, message, &size))) continue;
+            if (message->Severity > D3D12_MESSAGE_SEVERITY_ERROR) continue;
+            ++errors;
+            std::cout << "D3D12 debug layer: " << message->pDescription << '\n';
+        }
+        return errors;
     }
     // Texture with initial data copied in, left in `state`.
     ComPtr<ID3D12Resource> texture(DXGI_FORMAT format, unsigned w, unsigned h, const void* data, unsigned pixel,
@@ -206,6 +235,48 @@ struct D3D12Rig {
         return t;
     }
 };
+
+// Stand-ins for the graphics observer's Reset and ExecuteCommandLists hooks.
+using ResetFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12CommandAllocator*, ID3D12PipelineState*);
+using ExecuteFn = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
+ResetFn real_reset{};
+ExecuteFn real_execute{};
+void** reset_slot{};
+void** execute_slot{};
+unsigned observed_resets{};
+HRESULT STDMETHODCALLTYPE observed_reset(ID3D12GraphicsCommandList* list, ID3D12CommandAllocator* allocator,
+    ID3D12PipelineState* state) {
+    const auto hr = real_reset(list, allocator, state);
+    ++observed_resets;
+    eye_identity_gpu12_list_reset(list);
+    return hr;
+}
+void STDMETHODCALLTYPE observed_execute(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {
+    real_execute(queue, count, lists);
+    for (UINT i = 0; i < count; ++i) eye_identity_gpu12_submitted(queue, lists[i]);
+    eye_identity_gpu12_collect();
+}
+void* swap_slot(void** slot, void* value) {
+    DWORD old{};
+    VirtualProtect(slot, sizeof(void*), PAGE_EXECUTE_READWRITE, &old);
+    void* previous = *slot;
+    *slot = value;
+    VirtualProtect(slot, sizeof(void*), old, &old);
+    FlushInstructionCache(GetCurrentProcess(), slot, sizeof(void*));
+    return previous;
+}
+// Vtable slots: ID3D12GraphicsCommandList::Reset is 10, as is
+// ID3D12CommandQueue::ExecuteCommandLists.
+void hook_observer(ID3D12GraphicsCommandList* list, ID3D12CommandQueue* queue) {
+    reset_slot = *reinterpret_cast<void***>(list) + 10;
+    execute_slot = *reinterpret_cast<void***>(queue) + 10;
+    real_reset = reinterpret_cast<ResetFn>(swap_slot(reset_slot, reinterpret_cast<void*>(&observed_reset)));
+    real_execute = reinterpret_cast<ExecuteFn>(swap_slot(execute_slot, reinterpret_cast<void*>(&observed_execute)));
+}
+void unhook_observer() {
+    swap_slot(reset_slot, reinterpret_cast<void*>(real_reset));
+    swap_slot(execute_slot, reinterpret_cast<void*>(real_execute));
+}
 
 void d3d12_signals() {
     D3D12Rig rig;
@@ -283,12 +354,71 @@ void d3d12_signals() {
     const auto summary = eye_identity_shadow_summary();
     check(summary.find("gpu_cost d3d12 cycles=1") != std::string::npos &&
         summary.find("gpu_cost d3d11 cycles=") != std::string::npos, "GPU costs appear in the shadow summary");
+    check(rig.debug_errors() == 0U, "D3D12 debug layer reports no errors for the eye identity passes");
+
+    // The graphics observer hooks Reset and ExecuteCommandLists and calls back
+    // into the module, also for the module's own capture list, recorded while
+    // it holds its lock. That once ended the game through std::terminate.
+    hook_observer(rig.list.Get(), rig.queue.Get());
+    Sleep(800); // The next cycle may start 750 ms after the last one.
+    rig.reset();
+    const auto thumbnails_again = counter("thumbnail_match", "unassigned");
+    evaluation(view_a, depth_a.Get(), out_a.Get());
+    evaluation(view_b, depth_b.Get(), out_b.Get());
+    const auto resets_before = observed_resets;
+    eye_identity_gpu12_submission(eyes.Get(), rig.queue.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, 0U, 0U,
+        0.F, 0.F, 0.5F, 1.F);
+    eye_identity_gpu12_submission(eyes.Get(), rig.queue.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, 1U, 0U,
+        0.5F, 0.F, 1.F, 1.F);
+    check(observed_resets >= resets_before + 2U, "the hooks see the module's own capture lists");
+    evaluation(view_a, depth_a.Get(), out_a.Get());
+    evaluation(view_b, depth_b.Get(), out_b.Get());
+    rig.submit();
+    rig.wait();
+    Sleep(450);
+    eye_identity_gpu12_collect();
+    unhook_observer();
+    check(!eye_identity_gpu12_disabled(), "re-entry from the observer hooks is ignored, not an error");
+    check(counter("thumbnail_match", "unassigned") == thumbnails_again + 1U,
+        "D3D12 thumbnails still match under the observer hooks");
+    check(rig.device->GetDeviceRemovedReason() == S_OK && rig.debug_errors() == 0U,
+        "D3D12 device survives the passes under the observer hooks");
+}
+
+// A removed device turns the D3D12 passes off for good, without throwing.
+void d3d12_device_removed() {
+    D3D12Rig rig;
+    ComPtr<ID3D12Device5> device5;
+    if (!rig.create() || FAILED(rig.device.As(&device5))) {
+        check(false, "D3D12 WARP device for the removal test");
+        return;
+    }
+    const std::vector<float> z(static_cast<std::size_t>(width) * height, 0.5F);
+    const auto depth = rig.texture(DXGI_FORMAT_R32_TYPELESS, width, height, z.data(), 4U, D3D12_RESOURCE_FLAG_NONE,
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    rig.submit();
+    rig.wait();
+    rig.reset();
+    Sleep(800);
+    device5->RemoveDevice();
+    EyeIdentityGpuEvaluation12 e{};
+    e.list = rig.list.Get();
+    e.view = 0xE1D1003U;
+    e.depth = depth.Get();
+    e.render_width = width; e.render_height = height;
+    e.output_width = width; e.output_height = height;
+    eye_identity_gpu12_evaluation(e);
+    eye_identity_gpu12_collect();
+    check(eye_identity_gpu12_disabled(), "a removed device turns the D3D12 passes off");
+    eye_identity_gpu12_evaluation(e); // Returns at once once off.
+    eye_identity_gpu12_reset_for_tests();
 }
 } // namespace
 
 int run_eye_identity_gpu_tests() {
     d3d11_depth_disparity();
     d3d12_signals();
+    d3d12_device_removed();
     std::cout << eye_identity_gpu_cost_summary() << '\n'; // WARP costs, for reference only
     if (!failures) std::cout << "Shadow eye identity GPU tests passed\n";
     return failures ? 1 : 0;

@@ -363,6 +363,14 @@ decode (average and maximum), and the private memory the passes keep. The
 first recording also creates the pipelines, so the recording maximum includes
 that one-time setup.
 
+The GPU signals never stop the game. The first error, a removed device or an
+exception turns them off for the rest of the process and logs one line,
+`EYEID GPU D3D12 disabled` or `EYEID GPU D3D11 disabled`, with the reason and
+HRESULT. The D3D12 module submits its own capture lists while holding its lock.
+The observer's Reset and ExecuteCommandLists hooks see those lists, so they are
+marked as internal work and a call back into the module from inside it returns
+at once. Re-entering the lock used to end the game through std::terminate.
+
 ## Markers and asynchronous readback
 
 After a successful outer DLSS evaluation and final composition, candidates A/B
