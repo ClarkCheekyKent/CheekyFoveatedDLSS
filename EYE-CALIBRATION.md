@@ -1,6 +1,12 @@
 # Automatic eye calibration
 
-Cheeky follows marked DLSS outputs to the physical eyes submitted to OpenVR,
+By default Cheeky tells the eyes apart with the eye identity checks described
+under **Eye identity** below, without drawing markers. **Use marker calibration
+method** (`EyeMarkerCalibration=1`, default `0`; in the companion and F8 menu
+under Eye calibration, and in the ReShade and UEVR settings) selects the marker
+calibration this section describes instead. Manual eye mapping turns both off.
+
+With markers selected, Cheeky follows marked DLSS outputs to the physical eyes submitted to OpenVR,
 OpenXR or LibOVR. The sharp region can then follow the correct eye when videos, menus or
 scenes change the order of the game's stereo views. Calibration starts enabled
 when a host attaches, independently of DLSS-SR's foveation switch. By default it
@@ -263,11 +269,12 @@ before/after, source B before/after, then A/B in each submitted eye).
 stale/out-of-order results, changed handle lifetimes or disabled capture epochs.
 Calibration does not automatically write images, ZIPs or logs.
 
-## Shadow eye identity
+## Eye identity
 
-Cheeky also checks every DLSS evaluation against independent eye identity
-signals that do not use markers, and only records whether each agrees with the
-active eye assignment. They never change a mapping.
+Cheeky checks every DLSS evaluation against independent eye identity signals
+that do not use markers, and records whether each agrees with the active eye
+assignment. Without marker calibration, their combined vote (below) decides
+the eye mapping; with markers it only reports what it would do.
 
 Each signal counts agreements, disagreements, abstentions and evaluations
 without an eye assignment (`unassigned`: the signal decided, but the view has
@@ -317,11 +324,17 @@ CPU signals, on every graphics API:
 
 GPU signals, on unless `EyeIdentityGpu=0` (default `1`; a debug setting in
 UEVR). They record a few small compute passes into the game's own command
-list at most once every 750 ms, only while the previous sample's
-private resources are idle, and read results back later without ever waiting
-for the GPU: a sample that is not ready, or that stalls for three seconds,
-abstains. A cycle samples the first evaluation of a view A and the next
-same-sized view B within 50 ms (frame 1), then the next A and B (frame 2).
+list at most once every 750 ms (back to back during a burst, below), only
+while the previous sample's private resources are idle, and read results back
+later without ever waiting for the GPU: a sample that is not ready, or that
+stalls for three seconds, abstains. A cycle samples the first evaluation of a
+view A and the next same-sized view B within 100 ms (frame 1), then the next
+A and B (frame 2). A cycle ends as soon as frame 2 and the submitted eye
+images are in or can no longer arrive. When A comes back before any B, the
+cycle is dropped and the next may start as soon as A's work has finished,
+without waiting a period. Results are compared with the assignment at the
+time they are read back. The D3D12 pipelines are created once, on a thread of
+their own, so the game's thread never waits for them.
 
 - **depth_disparity** (D3D12 and D3D11). Both views' depth subrects become
   256-pixel-wide nearness thumbnails. On D3D12, when the view has a foveated
@@ -333,7 +346,7 @@ same-sized view B within 50 ms (frame 1), then the next A and B (frame 2).
   nearest and farthest quarter of the tiles give median shifts: a nearer
   surface moves further left in the right image, so a near shift left of the
   far shift makes A the left eye. Fewer than eight informative tiles, an
-  unclear best match, no depth range or a shift difference under one pixel
+  unclear best match, no depth range or a shift difference under two pixels
   abstains; equal depth with no shift counts as `shared_camera`, an
   abstention printed after the depth line. Typed depth formats without a
   shader-readable view (D32/D24 created as depth formats rather than
@@ -360,8 +373,56 @@ same-sized view B within 50 ms (frame 1), then the next A and B (frame 2).
   checks that each view's vectors belong to its own image, not left from
   right directly.
 
-GPU signals are sampled only for direct NGX D3D12 and D3D11 evaluations that
-Cheeky reconstructs; Streamline and Vulkan evaluations are not sampled.
+GPU signals are sampled for direct NGX D3D12 and D3D11 evaluations;
+Streamline and Vulkan evaluations are not sampled. When Cheeky's DLSS-SR does
+not reconstruct an evaluation (it is off, or falls back to the game's DLSS),
+the checks run after the game's call, where frame generation takes its guides:
+the evaluation-order roles and the CPU signals are kept up, and depth is
+sampled in a window of half the image per axis around the view's forward
+point (from the game's projection matrix, or the headset's for its assigned
+eye), or the whole image when neither is known. D3D11 uses the foveated crop
+like D3D12 when Cheeky's SR runs. Quad views are not checked.
+
+### Combined vote
+
+Each verdict is a vote on the current assignment: a disagreement to swap the
+two eyes, an agreement to keep them. A check's vote has weight
+log((1 - e) / e), where e is its error rate. e starts at 0.02 for thumbnail
+match; 0.05 for resource identity, camera position and the projections and
+host declarations; 0.1 for depth disparity; 0.15 for atlas position and 0.25
+for release order and single-handle alternation. It is learned from how often
+the check disagreed with the other groups when they were clear (a prior worth
+20 comparisons, kept between 0.01 and 0.45). The motion vector vote takes no
+part: it holds for either eye assignment. Only each check's last 16 verdicts
+within 2 s count, so a per-frame check cannot outvote a slow one. Checks are
+grouped by the kind of evidence (image: thumbnail match and resource identity;
+scene: depth disparity; camera: camera position, the projections and host
+declarations; layout: atlas position; order: release order and alternation)
+and each group's score is capped at 4. The eyes are swapped when two groups
+score at least 1 for it, the total is at least 3 and the image group is not at
+-1.5 or below; they are kept when two groups score -1 or below and the total
+is -3 or below. Swaps are at least 500 ms apart. Verdicts from before a
+mapping change no longer count. Until the vote decides, the first evaluated
+view is the left eye; roles the vote decided are known eyes for frame
+generation too. Atlas position, release order and alternation are not counted
+for 250 ms after a mapping change (`settle_skipped`): they compare each
+evaluation with the mapping of that moment.
+
+### Bursts
+
+A disagreement from any check outside the order group, a DLSS feature created
+or released, an output size change or a mapping change starts a burst: GPU
+cycles run back to back, and marker calibration, when in use, checks at its
+next frame. A burst ends after five GPU cycles in a row with a depth or image
+match verdict and no disagreement, or after 2 s. A burst that ran out does not
+restart on disagreements for another 2 s.
+
+The summary adds a `weight` to each signal, then a `vote` line (mode, decision,
+group scores, swaps, confirmations, swaps it would have made with markers, and
+`settle_skipped`) and a `burst` line (bursts, cycles, settled and timed-out
+bursts, time from start to settled and to a swap, and what started them). The
+first swaps and confirmations are logged as `EYEID vote swapped the eyes` and
+`EYEID vote kept the eyes`; with markers, `EYEID vote would swap the eyes`.
 
 Their cost is reported after the signal counts, one `gpu_cost` line per API
 that has run: cycles started, cycles with results, cycles that timed out, GPU
