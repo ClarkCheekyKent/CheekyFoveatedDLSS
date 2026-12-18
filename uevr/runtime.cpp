@@ -891,7 +891,7 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeSta
         if(s.host == CheekyRuntimeHost::uevr)fg_uevr_mode_attached();
         allow_afw_stereo_projection(s.host == CheekyRuntimeHost::uevr);
         { cheeky::startup::Step calibration(log_runtime_startup,"runtime_eye_calibration_enable");
-          eye_calibration_enable(!configured_settings().manual_stereo_mapping); calibration.end(); }
+          eye_calibration_enable(marker_calibration_wanted(configured_settings())); calibration.end(); }
         s.cadence.reset();
         set_processing_allowed(s.graphics_ready);
         request_save(s);
@@ -1173,7 +1173,7 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Command(std::uint64_t attach
             return copied;
         }
         if (action == "calibration_enable" || action == "calibration_disable") {
-            eye_calibration_enable(action == "calibration_enable" && !configured_settings().manual_stereo_mapping); return true;
+            eye_calibration_enable(action == "calibration_enable" && marker_calibration_wanted(configured_settings())); return true;
         }
         if (action == "calibration_reset") { eye_calibration_reset_stats(); return true; }
         if (action == "calibration_forget") {
@@ -1195,7 +1195,7 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Command(std::uint64_t attach
         if (action == "retry_nr") { retry_dlss_nr(); return true; }
         auto settings = configured_settings();
         const bool nr_was_enabled = settings.nr_enabled;
-        const bool was_manual_mapping = settings.manual_stereo_mapping;
+        const bool was_markers = marker_calibration_wanted(settings);
         if (action == "defaults") {
             settings = Settings{};
         }
@@ -1223,8 +1223,8 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Command(std::uint64_t attach
         if (!s.game_inputs_session_only) settings = without_game_inputs(settings, s.fg_fallback, s.nr_fallback);
         update_settings(settings);
         if (settings.nr_enabled && !nr_was_enabled) retry_dlss_nr();
-        if (was_manual_mapping != settings.manual_stereo_mapping)
-            eye_calibration_enable(!settings.manual_stereo_mapping);
+        if (was_markers != marker_calibration_wanted(settings))
+            eye_calibration_enable(marker_calibration_wanted(settings));
         ++s.revision; s.applied_request = id;
         s.message = "Settings applied"; request_save(s); return true;
     } catch (...) { return false; }

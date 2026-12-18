@@ -1,4 +1,5 @@
 #include "settings.hpp"
+#include "eye_identity_ledger.hpp"
 #include "quad_view_bridge.hpp"
 #include "reflex_override_state.hpp"
 #include "../shared/fg_dlssg_preset.hpp"
@@ -45,6 +46,7 @@ std::atomic<bool> invert_stereo_x_offset{false};
 std::atomic<bool> auto_stereo_alignment{true};
 std::atomic<bool> eye_calibration_continuous{false};
 std::atomic<bool> eye_identity_gpu{true};
+std::atomic<bool> eye_marker_calibration{false};
 std::atomic<unsigned> calibration_method{};
 unsigned learned_method{}, learned_sessions{};
 std::uint64_t learned_signature{};
@@ -156,6 +158,15 @@ EyeRole eye_roles[2]{};
 std::uint64_t stereo_evaluation_sequence{};
 std::uint64_t registration_generation{};
 std::uint64_t stereo_mapping_revision{1};
+// Evaluation-order roles: bumped whenever a role's view changes; the vote's
+// decision holds for one revision.
+std::uint64_t eye_role_revision{1};
+std::uint64_t voted_role_revision{};
+void set_eye_role_locked(unsigned index, std::uint64_t view_id) {
+    if (eye_roles[index].view_id == view_id) return;
+    eye_roles[index].view_id = view_id;
+    ++eye_role_revision;
+}
 struct Calibration {
     std::uint64_t left{}, right{}, sequence{}, session_generation{};
     bool vertical_flip{};
@@ -239,6 +250,7 @@ Settings configured_settings() noexcept {
     settings.auto_stereo_alignment = auto_stereo_alignment.load(std::memory_order_acquire);
     settings.eye_calibration_continuous = eye_calibration_continuous.load(std::memory_order_acquire);
     settings.eye_identity_gpu = eye_identity_gpu.load(std::memory_order_acquire);
+    settings.eye_marker_calibration = eye_marker_calibration.load(std::memory_order_acquire);
     settings.eye_calibration_method = static_cast<EyeCalibrationMethod>(calibration_method.load());
     settings.eye_calibration_learned_method = learned_method;
     settings.eye_calibration_learned_signature = learned_signature;
@@ -441,6 +453,7 @@ void update_settings(const Settings& settings) noexcept {
     auto_stereo_alignment.store(settings.auto_stereo_alignment, std::memory_order_release);
     eye_calibration_continuous.store(settings.eye_calibration_continuous, std::memory_order_release);
     eye_identity_gpu.store(settings.eye_identity_gpu, std::memory_order_release);
+    eye_marker_calibration.store(settings.eye_marker_calibration, std::memory_order_release);
     calibration_method.store(unsigned(settings.eye_calibration_method) <= 3 ? unsigned(settings.eye_calibration_method) : 0);
     store_float(aligned_height_offset_bits, std::clamp(settings.aligned_height_offset, -1.0F, 1.0F));
     center_mode.store(
@@ -578,6 +591,7 @@ void register_stereo_view(const std::uint64_t view_id) noexcept {
         peak_stereo_view_count,
         static_cast<std::uint32_t>(stereo_views.size())
     );
+    eye_identity_burst.trigger(EyeIdentityBurstReason::feature_created, GetTickCount64());
 }
 
 void unregister_stereo_view(const std::uint64_t view_id) noexcept {
@@ -591,9 +605,10 @@ void unregister_stereo_view(const std::uint64_t view_id) noexcept {
         stereo_views.erase(iterator);
         break;
     }
-    for (auto& role : eye_roles) {
-        if (role.view_id == view_id) role = {};
+    for (unsigned index = 0; index < 2U; ++index) {
+        if (eye_roles[index].view_id == view_id) { set_eye_role_locked(index, 0U); eye_roles[index] = {}; }
     }
+    eye_identity_burst.trigger(EyeIdentityBurstReason::feature_released, GetTickCount64());
 }
 
 bool has_multiple_stereo_views() noexcept {
@@ -619,9 +634,14 @@ StereoEyeAssignment stereo_eye_assignment(
     const auto corrected = calibrated_assignment(view_id);
     if (corrected.assigned) return corrected;
     StereoEyeAssignment fallback;fallback.mapping_revision=stereo_mapping_revision;
+    fallback.role_revision=eye_role_revision;
     if (eye_roles[0].view_id == 0U || eye_roles[1].view_id == 0U) return fallback;
     for (std::uint32_t index{}; index < 2U; ++index) {
-        if (eye_roles[index].view_id == view_id) { fallback.eye_index=index;fallback.assigned=true;return fallback; }
+        if (eye_roles[index].view_id == view_id) {
+            fallback.eye_index=index;fallback.assigned=true;
+            fallback.voted=voted_role_revision==eye_role_revision;
+            return fallback;
+        }
     }
     return fallback;
 }
@@ -707,6 +727,33 @@ void clear_stereo_calibration() noexcept {
     ++stereo_mapping_revision;
     calibration = {};
 }
+bool eye_identity_vote_allowed() noexcept {
+    return !eye_marker_calibration.load(std::memory_order_acquire) &&
+        !manual_stereo_mapping.load(std::memory_order_acquire) && !quad_view_snapshot().active;
+}
+std::uint64_t swap_stereo_eye_roles(std::uint64_t role_revision) noexcept {
+    if (!eye_identity_vote_allowed()) return 0U;
+    std::lock_guard lock(stereo_views_mutex);
+    if (calibration_live() || role_revision != eye_role_revision || !eye_roles[0].view_id || !eye_roles[1].view_id ||
+        eye_roles[0].view_id == eye_roles[1].view_id) return 0U;
+    std::swap(eye_roles[0], eye_roles[1]);
+    for (auto& view : stereo_views) {
+        if (view.view_id == eye_roles[0].view_id) view.second_eye = false;
+        if (view.view_id == eye_roles[1].view_id) view.second_eye = true;
+    }
+    ++eye_role_revision;
+    ++stereo_mapping_revision;
+    voted_role_revision = eye_role_revision;
+    return eye_role_revision;
+}
+bool confirm_stereo_eye_roles(std::uint64_t role_revision) noexcept {
+    if (!eye_identity_vote_allowed()) return false;
+    std::lock_guard lock(stereo_views_mutex);
+    if (calibration_live() || role_revision != eye_role_revision || !eye_roles[0].view_id || !eye_roles[1].view_id ||
+        voted_role_revision == eye_role_revision) return false;
+    voted_role_revision = eye_role_revision;
+    return true;
+}
 
 std::vector<StereoViewDetail> stereo_view_details() {
     const auto quad=quad_view_snapshot();
@@ -752,6 +799,9 @@ void note_stereo_view_evaluation(std::uint64_t view_id, unsigned graphics_api,
         if (view.view_id != view_id) continue;
         ++view.evaluation_calls;
         view.last_evaluation_ms = GetTickCount64();
+        if (view.evaluation_calls > 1U && (view.evaluation_output_width != output_width ||
+                view.evaluation_output_height != output_height))
+            eye_identity_burst.trigger(EyeIdentityBurstReason::size_changed, view.last_evaluation_ms);
         view.graphics_api = graphics_api;
         view.evaluation_input_width = input_width;
         view.evaluation_input_height = input_height;
@@ -853,7 +903,7 @@ Settings settings_for_view(
         if (pairs == 1U) {
             if (pair[1]->first_evaluation < pair[0]->first_evaluation) std::swap(pair[0], pair[1]);
             for (unsigned eye = 0; eye < 2U; ++eye)
-                eye_roles[eye].view_id = pair[eye]->view_id;
+                set_eye_role_locked(eye, pair[eye]->view_id);
             for (auto& view : stereo_views) {
                 view.has_eye_assignment = &view == pair[0] || &view == pair[1];
                 view.second_eye = &view == pair[1];
@@ -887,7 +937,7 @@ Settings settings_for_view(
                 break;
             }
         }
-        eye_roles[role_index].view_id = view_id;
+        set_eye_role_locked(static_cast<unsigned>(role_index), view_id);
     }
     eye_roles[role_index].last_evaluation = sequence;
     matched_view->second_eye = role_index == 1U;

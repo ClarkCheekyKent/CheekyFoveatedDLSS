@@ -237,8 +237,9 @@ inline bool quad_automatic(V v) { return quad(v) && !is_on(v, "ManualQuadViewAss
 inline bool eyes_by_hand(V v) { return !quad(v) && is_on(v, "ManualStereoMapping"); }
 inline bool eyes_measured(V v) { return !quad(v) && !is_on(v, "ManualStereoMapping"); }
 inline bool calibration_state(V v) { return is_on(v, fact::live) && eyes_measured(v); }
+inline bool markers(V v) { return eyes_measured(v) && is_on(v, "EyeMarkerCalibration"); }
 inline bool full_crop(V v) {
-    return eyes_measured(v) && (value_of(v, "EyeCalibrationMethod") == 3 || (value_of(v, "EyeCalibrationMethod") == 0 && is_on(v, fact::full_crop)));
+    return markers(v) && (value_of(v, "EyeCalibrationMethod") == 3 || (value_of(v, "EyeCalibrationMethod") == 0 && is_on(v, fact::full_crop)));
 }
 }
 
@@ -468,11 +469,13 @@ inline const std::vector<Row>& headset() {
         needs_game(part(choice("EyeCalibrationMethod", L"Find each eye's image", choices::calibration, L"Change it only if the focus area sits wrong in one eye.", shown::not_quad),
             read_calibration, write_calibration)),
         needs_game(toggle("ManualStereoRightFirst", L"The right eye comes first", L"Assumes one whole image per eye. Check both with the red border.", shown::eyes_by_hand)),
+        needs_game(toggle("EyeMarkerCalibration", L"Use marker calibration method",
+            L"Off: the eye identity checks decide which image is which eye, and no markers are drawn.", shown::eyes_measured)),
         needs_game(toggle("EyeCalibrationContinuous", L"Keep checking", L"Off: checks again only when the game's images change.", shown::full_crop)),
-        needs_game(info("EyeCalibrationLearnedMethod", L"Learned for this game", choices::learned, shown::eyes_measured)),
+        needs_game(info("EyeCalibrationLearnedMethod", L"Learned for this game", choices::learned, shown::markers)),
         needs_game(info("@calibration", L"Now", {}, shown::calibration_state)),
-        needs_game(button("calibration_recalibrate", L"Calibrate again", L"Recalibrate now", L"", shown::eyes_measured)),
-        needs_game(button("calibration_forget", L"Start over", L"Reset learned", L"Forgets what worked the last time.", shown::eyes_measured)),
+        needs_game(button("calibration_recalibrate", L"Calibrate again", L"Recalibrate now", L"", shown::markers)),
+        needs_game(button("calibration_forget", L"Start over", L"Reset learned", L"Forgets what worked the last time.", shown::markers)),
     };
     return rows;
 }

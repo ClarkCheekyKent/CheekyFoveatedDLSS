@@ -697,6 +697,9 @@ void draw_view_details(std::string_view snapshot) {
 
 void draw_calibration_controls(OverlayUiState& r, const OverlayRuntime& runtime) {
     ImGui::SeparatorText("Stereo Eye Mapping");
+    ImGui::Checkbox("Use marker calibration method", &r.draft.eye_marker_calibration);
+    if (!r.draft.eye_marker_calibration && !r.draft.manual_stereo_mapping)
+        ImGui::TextWrapped("Off: the eye identity checks decide which image is which eye, and no markers are drawn.");
     int method = r.draft.manual_stereo_mapping ? 4 : int(r.draft.eye_calibration_method);
     if (ImGui::Combo("Mapping method", &method,
             "Auto\0Standard corners\0Timing tolerant corners\0Full crop search\0Manual\0")) {

@@ -653,10 +653,40 @@ void draw_eye_identity_table() {
                 return &line;
         return nullptr;
     };
-    ImGui::SeparatorText("Eye identity checks (shadow only)");
+    ImGui::SeparatorText("Eye identity checks");
+    const auto word = [](const std::string& line, const char* key) {
+        const auto at = line.find(std::string(" ") + key + "=");
+        if (at == std::string::npos) return std::string{};
+        const auto value = line.substr(at + std::strlen(key) + 2);
+        return value.substr(0, value.find(' '));
+    };
+    for (const auto& line : lines) {
+        if (line.rfind("vote ", 0) == 0) {
+            const auto decision = word(line, "decision");
+            ImGui::Text("%s%s", word(line, "mode") == "markers" ? "Markers decide; the checks would " : "The checks ",
+                decision == "swap" ? "swap the eyes" : decision == "keep" ? "keep the eyes" : "are not sure yet");
+            ImGui::Text("Vote: image %.1f, scene %.1f, camera %.1f, layout %.1f, order %.1f, total %.1f (swap > 3, keep < -3)",
+                summary_field(line, "image"), summary_field(line, "scene"), summary_field(line, "camera"),
+                summary_field(line, "layout"), summary_field(line, "order"), summary_field(line, "total"));
+            ImGui::Text("Swaps %.0f, kept %.0f, would have swapped %.0f, not counted while settling %.0f",
+                summary_field(line, "swaps"), summary_field(line, "confirms"), summary_field(line, "would_swap"),
+                summary_field(line, "settle_skipped"));
+        } else if (line.rfind("burst ", 0) == 0) {
+            ImGui::Text("Bursts %.0f (%.0f cycles%s), settled %.0f in %.0f ms avg / %.0f max / %.0f last, ran out %.0f",
+                summary_field(line, "count"), summary_field(line, "cycles"), summary_field(line, "active") > 0 ? ", running" : "",
+                summary_field(line, "settled"), summary_field(line, "settle_ms_avg"), summary_field(line, "settle_ms_max"),
+                summary_field(line, "settle_ms_last"), summary_field(line, "timeouts"));
+            ImGui::Text("Start to swap %.0f ms avg / %.0f max / %.0f last; started by disagreement %.0f, new DLSS %.0f, "
+                "released %.0f, size %.0f, new mapping %.0f", summary_field(line, "swap_ms_avg"),
+                summary_field(line, "swap_ms_max"), summary_field(line, "swap_ms_last"),
+                summary_field(line, "trigger_disagreement"), summary_field(line, "trigger_created"),
+                summary_field(line, "trigger_released"), summary_field(line, "trigger_size"), summary_field(line, "trigger_remap"));
+        }
+    }
     constexpr auto flags = ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders;
-    if (ImGui::BeginTable("eye_identity", 7, flags)) {
-        for (const char* heading : {"Check", "Agree", "Disagree", "No verdict", "No mapping", "Calibrated A / D", "GPU ms avg / max"})
+    if (ImGui::BeginTable("eye_identity", 8, flags)) {
+        for (const char* heading : {"Check", "Agree", "Disagree", "No verdict", "No mapping", "Calibrated A / D", "Weight",
+                 "GPU ms avg / max"})
             ImGui::TableSetupColumn(heading);
         ImGui::TableHeadersRow();
         for (const auto& [key, label] : names) {
@@ -674,6 +704,8 @@ void draw_eye_identity_table() {
             ImGui::TableNextColumn(); ImGui::Text("%.0f", unassigned);
             ImGui::TableNextColumn();
             ImGui::Text("%.0f / %.0f", summary_field(*line, "calibrated_agree"), summary_field(*line, "calibrated_disagree"));
+            ImGui::TableNextColumn();
+            ImGui::Text("%.2f", summary_field(*line, "weight"));
             ImGui::TableNextColumn();
             if (const auto* cost = cost_of(key))
                 ImGui::Text("%.3f / %.3f", summary_field(*cost, "gpu_us_avg") / 1000.0, summary_field(*cost, "gpu_us_max") / 1000.0);
@@ -915,6 +947,8 @@ void load_settings_from_reshade() noexcept {
         nullptr, config_section, "EyeCalibrationContinuous", settings.eye_calibration_continuous));
     static_cast<void>(reshade::get_config_value(
         nullptr, config_section, "EyeIdentityGpu", settings.eye_identity_gpu));
+    static_cast<void>(reshade::get_config_value(
+        nullptr, config_section, "EyeMarkerCalibration", settings.eye_marker_calibration));
     unsigned calibration_method = 0;
     reshade::get_config_value(nullptr, config_section, "EyeCalibrationMethod", calibration_method);
     settings.eye_calibration_method = static_cast<EyeCalibrationMethod>(calibration_method <= 3 ? calibration_method : 0);
@@ -1117,6 +1151,7 @@ void save_settings_to_reshade(const Settings& settings) noexcept {
     reshade::set_config_value(nullptr, config_section, "AutoStereoAlignment", settings.auto_stereo_alignment);
     reshade::set_config_value(nullptr, config_section, "EyeCalibrationContinuous", settings.eye_calibration_continuous);
     reshade::set_config_value(nullptr, config_section, "EyeIdentityGpu", settings.eye_identity_gpu);
+    reshade::set_config_value(nullptr, config_section, "EyeMarkerCalibration", settings.eye_marker_calibration);
     reshade::set_config_value(nullptr, config_section, "EyeCalibrationMethod", unsigned(settings.eye_calibration_method));
     const auto learned = configured_settings();
     reshade::set_config_value(nullptr, config_section, "EyeCalibrationLearnedMethod", learned.eye_calibration_learned_method);
@@ -1910,11 +1945,17 @@ void draw_settings_overlay(reshade::api::effect_runtime*) {
                 quad_view_configure(settings.quad_manual_assignment,settings.quad_show_numbers,settings.quad_saved_roles.data(),0);quad_view_recalibrate();}
         }else{
         ImGui::SeparatorText("Stereo Eye Mapping");
+        if (ImGui::Checkbox("Use marker calibration method", &settings.eye_marker_calibration)) {
+            eye_calibration_enable(marker_calibration_wanted(settings));
+            changed = true;
+        }
+        if (!settings.eye_marker_calibration && !settings.manual_stereo_mapping)
+            ImGui::TextWrapped("Off: the eye identity checks decide which image is which eye, and no markers are drawn.");
         int method = settings.manual_stereo_mapping ? 4 : int(settings.eye_calibration_method);
         if (ImGui::Combo("Mapping method", &method, "Auto\0Standard corners\0Timing tolerant corners\0Full crop search\0Manual\0")) {
             settings.manual_stereo_mapping = method == 4;
             if (method != 4) settings.eye_calibration_method = static_cast<EyeCalibrationMethod>(method);
-            eye_calibration_enable(method != 4);
+            eye_calibration_enable(marker_calibration_wanted(settings));
             changed = true;
         }
         ImGui::BeginDisabled(!settings.manual_stereo_mapping);
@@ -2319,7 +2360,7 @@ extern "C" __declspec(dllexport) bool AddonInit(
         return false;
     }
     reshade::register_overlay(nullptr, &draw_settings_overlay);
-    eye_calibration_enable(!current_settings().manual_stereo_mapping);
+    eye_calibration_enable(marker_calibration_wanted(current_settings()));
     reshade::register_event<reshade::addon_event::execute_command_list>(
         &on_execute_command_list
     );

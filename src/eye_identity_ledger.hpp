@@ -8,12 +8,14 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 #include <string>
 
 namespace cheeky::foveated_dlss {
-// Shadow eye identity: independent signals that say which DLSS view is the
-// left eye. They are only compared with the active assignment (markers or the
-// evaluation-order fallback). Nothing here changes a mapping.
+// Eye identity: independent signals that say which DLSS view is the left eye.
+// Each verdict is compared with the active assignment (markers or the
+// evaluation-order roles). Without marker calibration, the combined vote below
+// decides whether the evaluation-order roles are swapped.
 enum class EyeIdentitySignal : unsigned {
     camera_position,
     projection,
@@ -163,7 +165,9 @@ inline EyeIdentityDisparityDecision left_view_from_depth_disparity(const EyeIden
         result.shared_camera = true;
         return result;
     }
-    if (std::abs(difference) < 1.F) return result;
+    // One pixel apart is within rounding of the tile search; those calls were
+    // the wrong ones in games.
+    if (std::abs(difference) < 2.F) return result;
     result.left = difference < 0.F ? 0 : 1;
     return result;
 }
@@ -302,21 +306,25 @@ inline EyeIdentityVoteCounts eye_identity_sum_votes(const std::uint32_t* votes, 
     return result;
 }
 
-// Low-rate GPU sampling. A cycle starts at most once per period: frame 1 is
-// the first evaluation of view A and the next of a same-sized view B within
-// 50 ms; frame 2 is A's and B's next evaluations. Submitted eye images are
-// wanted once each shortly after frame 1. A cycle that stalls ends quietly.
-enum class EyeIdentityGpuStep : unsigned { none, first_a, first_b, second_a, second_b };
+// Low-rate GPU sampling. A cycle starts at most once per period, or as soon
+// as the previous one is read back during a burst: frame 1 is the first
+// evaluation of view A and the next of a same-sized view B within 100 ms;
+// frame 2 is A's and B's next evaluations. Submitted eye images are wanted
+// once each shortly after frame 1. A cycle that stalls ends quietly. When A
+// comes back before any B, the cycle is abandoned and the next one may start
+// as soon as A's recording has finished, without waiting a period.
+enum class EyeIdentityGpuStep : unsigned { none, first_a, first_b, second_a, second_b, abandon };
 class EyeIdentityGpuSchedule {
 public:
+    static constexpr std::uint64_t pair_window_ms = 100U;
     explicit EyeIdentityGpuSchedule(std::uint64_t period_ms = 750U) noexcept : period_ms_(period_ms) {}
     EyeIdentityGpuStep on_evaluation(std::uint64_t view, std::uint32_t width, std::uint32_t height,
-        std::uint64_t now_ms, bool ready = true) noexcept {
+        std::uint64_t now_ms, bool ready = true, bool burst = false) noexcept {
         if (!view || !width || !height) return EyeIdentityGpuStep::none;
         if (stage_ != 0U && now_ms - started_ms_ > 1000U) stage_ = 0U;
         switch (stage_) {
         case 0U:
-            if (!ready || (started_ms_ && now_ms - started_ms_ < period_ms_)) return EyeIdentityGpuStep::none;
+            if (!ready || (!burst && started_ms_ && now_ms - started_ms_ < period_ms_)) return EyeIdentityGpuStep::none;
             ++cycle_;
             started_ms_ = now_ms;
             [[fallthrough]];
@@ -326,10 +334,12 @@ public:
             return EyeIdentityGpuStep::first_a;
         case 2U:
             if (view == view_a_) {
-                if (now_ms - a_ms_ > 50U) { a_ms_ = now_ms; return EyeIdentityGpuStep::first_a; }
-                return EyeIdentityGpuStep::none;
+                if (now_ms - a_ms_ <= pair_window_ms) return EyeIdentityGpuStep::none;
+                stage_ = 0U;
+                started_ms_ = 0U;
+                return EyeIdentityGpuStep::abandon;
             }
-            if (width != width_ || height != height_ || now_ms - a_ms_ > 50U) return EyeIdentityGpuStep::none;
+            if (width != width_ || height != height_ || now_ms - a_ms_ > pair_window_ms) return EyeIdentityGpuStep::none;
             view_b_ = view; b_ms_ = now_ms; stage_ = 3U;
             return EyeIdentityGpuStep::first_b;
         case 3U:
@@ -351,6 +361,13 @@ public:
         if (eye > 1U || stage_ < 3U || now_ms - b_ms_ > 100U || (eyes_ & (1U << eye))) return false;
         eyes_ |= 1U << eye;
         return true;
+    }
+    // True while frame 2 or a submitted eye image can still arrive.
+    bool waiting(std::uint64_t now_ms) const noexcept {
+        if (stage_ == 2U) return now_ms - a_ms_ <= pair_window_ms;
+        if (stage_ == 3U || stage_ == 4U) return now_ms - b_ms_ <= 250U;
+        if (stage_ == 5U) return eyes_ != 3U && now_ms - b_ms_ <= 100U;
+        return false;
     }
     std::uint64_t cycle() const noexcept { return cycle_; }
     std::uint64_t view_a() const noexcept { return view_a_; }
@@ -441,6 +458,256 @@ inline std::string eye_identity_gpu_cost_summary(const char* separator = "\n") {
     return out;
 }
 
+// Groups of signals that rest on the same kind of evidence. A decision needs
+// two groups, so one idea never counts twice.
+enum class EyeIdentityGroup : unsigned { image, scene, camera, layout, order, count };
+inline constexpr unsigned eye_identity_group_count = static_cast<unsigned>(EyeIdentityGroup::count);
+inline EyeIdentityGroup eye_identity_signal_group(EyeIdentitySignal signal) noexcept {
+    switch (signal) {
+    case EyeIdentitySignal::thumbnail_match: case EyeIdentitySignal::resource_identity: return EyeIdentityGroup::image;
+    case EyeIdentitySignal::depth_disparity: case EyeIdentitySignal::motion_vector_vote: return EyeIdentityGroup::scene;
+    case EyeIdentitySignal::camera_position: case EyeIdentitySignal::projection: case EyeIdentitySignal::ngx_projection:
+    case EyeIdentitySignal::host_declared: return EyeIdentityGroup::camera;
+    case EyeIdentitySignal::atlas_subrect: return EyeIdentityGroup::layout;
+    default: return EyeIdentityGroup::order;
+    }
+}
+inline const char* eye_identity_group_name(EyeIdentityGroup group) noexcept {
+    switch (group) {
+    case EyeIdentityGroup::image: return "image";
+    case EyeIdentityGroup::scene: return "scene";
+    case EyeIdentityGroup::camera: return "camera";
+    case EyeIdentityGroup::layout: return "layout";
+    default: return "order";
+    }
+}
+// Error rate a check starts with, before it has been compared with the
+// others. 0.5 means the check says nothing about which eye is which: the
+// motion vector vote only tells whether a view's vectors belong to its own
+// image, which holds for either eye assignment.
+inline float eye_identity_prior_error(EyeIdentitySignal signal) noexcept {
+    switch (signal) {
+    case EyeIdentitySignal::thumbnail_match: return 0.02F;
+    case EyeIdentitySignal::resource_identity: case EyeIdentitySignal::camera_position:
+    case EyeIdentitySignal::projection: case EyeIdentitySignal::ngx_projection:
+    case EyeIdentitySignal::host_declared: return 0.05F;
+    case EyeIdentitySignal::depth_disparity: return 0.1F;
+    case EyeIdentitySignal::atlas_subrect: return 0.15F;
+    case EyeIdentitySignal::release_order: case EyeIdentitySignal::single_handle_alternation: return 0.25F;
+    default: return 0.5F;
+    }
+}
+
+// Combined vote on the current assignment. Verdicts are relative to it:
+// a disagreement is a vote to swap the two eyes, an agreement a vote to keep
+// them. Each check's vote is weighted by log((1 - e) / e), where e is its
+// error rate, learned from how often it disagrees with the other groups when
+// they are clear. Only each check's last 16 verdicts within 2 s count, so a
+// per-frame check cannot outvote a slow one, and a group's score is capped.
+// Swapping needs two groups for it and a clear total, and a clear image
+// match against it vetoes. Evidence from before a mapping change is ignored.
+class EyeIdentityVote {
+public:
+    static constexpr std::uint64_t window_ms = 2000U;
+    static constexpr float group_cap = 4.F, group_clear = 1.F, total_clear = 3.F, image_veto = 1.5F;
+    static constexpr float learn_clear = 2.F, learn_prior = 20.F;
+    struct Scores {
+        std::array<float, eye_identity_group_count> group{};
+        float total{};
+        unsigned swap_groups{}, keep_groups{};
+    };
+
+    void add(EyeIdentitySignal signal, EyeIdentityVerdict verdict, std::uint64_t now_ms) noexcept {
+        if (verdict != EyeIdentityVerdict::agree && verdict != EyeIdentityVerdict::disagree) return;
+        if (eye_identity_prior_error(signal) >= 0.5F) return;
+        const auto index = static_cast<unsigned>(signal);
+        const bool swap = verdict == EyeIdentityVerdict::disagree;
+        // Learn this check's error rate against the other groups first.
+        const float others = score(now_ms, eye_identity_signal_group(signal));
+        if (std::abs(others) >= learn_clear) {
+            auto& l = learned_[index];
+            ++l.compared;
+            if ((others > 0.F) != swap) ++l.wrong;
+        }
+        auto& r = recent_[index];
+        r.entries[r.next] = {now_ms, swap};
+        r.next = (r.next + 1U) % r.entries.size();
+        if (r.count < r.entries.size()) ++r.count;
+    }
+    float error(EyeIdentitySignal signal) const noexcept {
+        const float prior = eye_identity_prior_error(signal);
+        if (prior >= 0.5F) return 0.5F;
+        const auto& l = learned_[static_cast<unsigned>(signal)];
+        const float e = (static_cast<float>(l.wrong) + prior * learn_prior) / (static_cast<float>(l.compared) + learn_prior);
+        return std::clamp(e, 0.01F, 0.45F);
+    }
+    float weight(EyeIdentitySignal signal) const noexcept {
+        const float e = error(signal);
+        return e >= 0.5F ? 0.F : std::log((1.F - e) / e);
+    }
+    Scores scores(std::uint64_t now_ms) const noexcept {
+        Scores s{};
+        for (unsigned i = 0; i < eye_identity_signal_count; ++i) {
+            const auto signal = static_cast<EyeIdentitySignal>(i);
+            s.group[static_cast<unsigned>(eye_identity_signal_group(signal))] += contribution(signal, now_ms);
+        }
+        for (auto& g : s.group) {
+            g = std::clamp(g, -group_cap, group_cap);
+            s.total += g;
+            if (g >= group_clear) ++s.swap_groups;
+            if (g <= -group_clear) ++s.keep_groups;
+        }
+        return s;
+    }
+    // 1: swap the eyes, 0: keep them, -1: not decided.
+    int decision(std::uint64_t now_ms) const noexcept {
+        const auto s = scores(now_ms);
+        if (s.swap_groups >= 2U && s.total >= total_clear &&
+            s.group[static_cast<unsigned>(EyeIdentityGroup::image)] > -image_veto) return 1;
+        if (s.keep_groups >= 2U && s.total <= -total_clear) return 0;
+        return -1;
+    }
+    // Verdicts before now were given against another assignment.
+    void restart(std::uint64_t now_ms) noexcept { window_start_ = now_ms; }
+
+private:
+    struct Entry { std::uint64_t ms{}; bool swap{}; };
+    struct Recent { std::array<Entry, 16> entries{}; unsigned next{}, count{}; };
+    struct Learned { std::uint64_t compared{}, wrong{}; };
+    float contribution(EyeIdentitySignal signal, std::uint64_t now_ms) const noexcept {
+        const auto& r = recent_[static_cast<unsigned>(signal)];
+        unsigned swap{}, keep{};
+        for (unsigned i = 0; i < r.count; ++i) {
+            const auto& e = r.entries[i];
+            if (e.ms < window_start_ || e.ms > now_ms || now_ms - e.ms > window_ms) continue;
+            ++(e.swap ? swap : keep);
+        }
+        if (!swap && !keep) return 0.F;
+        return weight(signal) * (static_cast<float>(swap) - static_cast<float>(keep)) /
+            static_cast<float>((std::max)(swap + keep, 2U));
+    }
+    float score(std::uint64_t now_ms, EyeIdentityGroup skip) const noexcept {
+        std::array<float, eye_identity_group_count> group{};
+        for (unsigned i = 0; i < eye_identity_signal_count; ++i) {
+            const auto signal = static_cast<EyeIdentitySignal>(i);
+            const auto g = eye_identity_signal_group(signal);
+            if (g != skip) group[static_cast<unsigned>(g)] += contribution(signal, now_ms);
+        }
+        float total{};
+        for (const float g : group) total += std::clamp(g, -group_cap, group_cap);
+        return total;
+    }
+    std::array<Recent, eye_identity_signal_count> recent_{};
+    std::array<Learned, eye_identity_signal_count> learned_{};
+    std::uint64_t window_start_{};
+};
+
+// Bursts: when the eyes may have just changed (a check disagreed, a DLSS
+// feature was created or released, an output changed size or the mapping
+// changed), GPU cycles run back to back instead of once per period, and the
+// markers, when in use, check at their next frame. A burst ends after five
+// clean cycles in a row or after 2 s. Lock-protected; never calls out.
+enum class EyeIdentityBurstReason : unsigned { disagreement, feature_created, feature_released, size_changed, remapped, count };
+class EyeIdentityBurst {
+public:
+    static constexpr std::uint64_t limit_ms = 2000U;
+    static constexpr unsigned clean_cycles = 5U;
+    void trigger(EyeIdentityBurstReason reason, std::uint64_t now_ms) noexcept {
+        std::lock_guard lock(mutex_);
+        ++reasons_[static_cast<unsigned>(reason)];
+        expire_locked(now_ms);
+        if (active_) return;
+        // A burst that just ran out on disagreements does not restart on more
+        // of them at once; other reasons always start one.
+        if (reason == EyeIdentityBurstReason::disagreement && timeout_ms_ && now_ms - timeout_ms_ < limit_ms) return;
+        active_ = true;
+        started_ms_ = now_ms;
+        clean_ = 0U;
+        ++bursts_;
+        marker_requests_.fetch_add(1U, std::memory_order_relaxed);
+    }
+    bool active(std::uint64_t now_ms) noexcept {
+        std::lock_guard lock(mutex_);
+        expire_locked(now_ms);
+        return active_;
+    }
+    // A GPU cycle ended: decided says it gave at least one verdict, disagreed
+    // that one of them was against the current assignment.
+    void cycle_finished(bool decided, bool disagreed, std::uint64_t now_ms) noexcept {
+        std::lock_guard lock(mutex_);
+        expire_locked(now_ms);
+        if (!active_) return;
+        ++cycles_;
+        if (disagreed) clean_ = 0U;
+        else if (decided) ++clean_;
+        if (clean_ < clean_cycles) return;
+        active_ = false;
+        const auto ms = now_ms - started_ms_;
+        ++settled_; settle_total_ms_ += ms; settle_last_ms_ = ms; settle_max_ms_ = (std::max)(settle_max_ms_, ms);
+    }
+    // The vote swapped the eyes; the burst goes on until that settles.
+    void swapped(std::uint64_t now_ms) noexcept {
+        std::lock_guard lock(mutex_);
+        expire_locked(now_ms);
+        if (!active_) { active_ = true; started_ms_ = now_ms; ++bursts_; }
+        const auto ms = now_ms - started_ms_;
+        ++swaps_; swap_total_ms_ += ms; swap_last_ms_ = ms; swap_max_ms_ = (std::max)(swap_max_ms_, ms);
+        clean_ = 0U;
+    }
+    std::uint64_t marker_requests() const noexcept { return marker_requests_.load(std::memory_order_relaxed); }
+    void reset() noexcept {
+        std::lock_guard lock(mutex_);
+        active_ = false;
+        started_ms_ = timeout_ms_ = 0U;
+        clean_ = 0U;
+        bursts_ = cycles_ = settled_ = timeouts_ = swaps_ = 0U;
+        settle_total_ms_ = settle_last_ms_ = settle_max_ms_ = swap_total_ms_ = swap_last_ms_ = swap_max_ms_ = 0U;
+        reasons_ = {};
+    }
+    std::string summary(std::uint64_t now_ms) {
+        std::lock_guard lock(mutex_);
+        expire_locked(now_ms);
+        const auto average = [](std::uint64_t total, std::uint64_t count) {
+            return count ? static_cast<double>(total) / static_cast<double>(count) : 0.0;
+        };
+        char line[400]{};
+        std::snprintf(line, sizeof(line),
+            "burst count=%llu active=%u cycles=%llu settled=%llu timeouts=%llu settle_ms_avg=%.0f settle_ms_max=%llu "
+            "settle_ms_last=%llu swap_ms_avg=%.0f swap_ms_max=%llu swap_ms_last=%llu trigger_disagreement=%llu "
+            "trigger_created=%llu trigger_released=%llu trigger_size=%llu trigger_remap=%llu",
+            static_cast<unsigned long long>(bursts_), active_ ? 1U : 0U, static_cast<unsigned long long>(cycles_),
+            static_cast<unsigned long long>(settled_), static_cast<unsigned long long>(timeouts_),
+            average(settle_total_ms_, settled_), static_cast<unsigned long long>(settle_max_ms_),
+            static_cast<unsigned long long>(settle_last_ms_), average(swap_total_ms_, swaps_),
+            static_cast<unsigned long long>(swap_max_ms_), static_cast<unsigned long long>(swap_last_ms_),
+            static_cast<unsigned long long>(reasons_[0]), static_cast<unsigned long long>(reasons_[1]),
+            static_cast<unsigned long long>(reasons_[2]), static_cast<unsigned long long>(reasons_[3]),
+            static_cast<unsigned long long>(reasons_[4]));
+        return line;
+    }
+
+private:
+    void expire_locked(std::uint64_t now_ms) noexcept {
+        if (!active_ || now_ms - started_ms_ <= limit_ms) return;
+        active_ = false;
+        ++timeouts_;
+        timeout_ms_ = now_ms;
+    }
+    std::mutex mutex_;
+    bool active_{};
+    std::uint64_t started_ms_{}, timeout_ms_{};
+    unsigned clean_{};
+    std::uint64_t bursts_{}, cycles_{}, settled_{}, timeouts_{}, swaps_{};
+    std::uint64_t settle_total_ms_{}, settle_last_ms_{}, settle_max_ms_{};
+    std::uint64_t swap_total_ms_{}, swap_last_ms_{}, swap_max_ms_{};
+    std::array<std::uint64_t, static_cast<unsigned>(EyeIdentityBurstReason::count)> reasons_{};
+    std::atomic<std::uint64_t> marker_requests_{};
+};
+inline EyeIdentityBurst eye_identity_burst;
+// What the vote last did with the current roles: -1 deciding, 0 kept the
+// evaluation order, 1 swapped it. For status text only.
+inline std::atomic<int> eye_identity_vote_status{-1};
+
 struct EyeIdentitySignalCounts {
     std::uint64_t agree{}, disagree{}, abstain{}, unassigned{};
     std::uint64_t calibrated_agree{}, calibrated_disagree{};
@@ -482,6 +749,38 @@ public:
 
 class EyeIdentityLedger {
 public:
+    // Atlas position and the evaluation-order checks are not counted for a
+    // short while after the mapping changes: they compare each evaluation with
+    // the mapping of that moment, and a mapping that is being replaced (two
+    // marker results in quick succession at startup) is not a real
+    // disagreement. This does not slow down noticing a real swap.
+    static constexpr std::uint64_t settle_ms = 250U;
+    // Time of the calls that follow; set by the caller under its lock.
+    void set_now(std::uint64_t now_ms) noexcept { now_ms_ = now_ms; }
+    // The current mapping's identity. Returns true when it changed from a
+    // known one: verdicts given against the old mapping stop counting.
+    bool note_mapping(std::uint64_t key, std::uint64_t now_ms) noexcept {
+        if (has_mapping_ && key == mapping_key_) return false;
+        const bool changed = has_mapping_;
+        has_mapping_ = true;
+        mapping_key_ = key;
+        if (changed) {
+            settle_until_ms_ = now_ms + settle_ms;
+            vote_.restart(now_ms);
+        }
+        return changed;
+    }
+    std::uint64_t mapping_key() const noexcept { return mapping_key_; }
+    // True once after a verdict against the current mapping from a check that
+    // can start a burst (every group except evaluation order).
+    bool take_burst_request() noexcept {
+        const bool requested = burst_request_;
+        burst_request_ = false;
+        return requested;
+    }
+    EyeIdentityVote& vote() noexcept { return vote_; }
+    const EyeIdentityVote& vote() const noexcept { return vote_; }
+    std::uint64_t settle_skipped() const noexcept { return settle_skipped_; }
     // Latest submitted XR FOVs, used by the projection signals.
     void set_xr_projections(const std::array<GazeProjection, 2>& xr, std::uint64_t now_ms) noexcept {
         xr_ = xr; xr_ms_ = now_ms;
@@ -633,12 +932,14 @@ public:
         for (unsigned i = 0; i < eye_identity_signal_count; ++i) {
             const auto& c = counts_[i];
             std::snprintf(line, sizeof(line),
-                "%s agree=%llu disagree=%llu abstain=%llu unassigned=%llu calibrated_agree=%llu calibrated_disagree=%llu last=%s",
+                "%s agree=%llu disagree=%llu abstain=%llu unassigned=%llu calibrated_agree=%llu calibrated_disagree=%llu last=%s "
+                "weight=%.2f",
                 eye_identity_signal_name(static_cast<EyeIdentitySignal>(i)),
                 static_cast<unsigned long long>(c.agree), static_cast<unsigned long long>(c.disagree),
                 static_cast<unsigned long long>(c.abstain), static_cast<unsigned long long>(c.unassigned),
                 static_cast<unsigned long long>(c.calibrated_agree),
-                static_cast<unsigned long long>(c.calibrated_disagree), verdict_name(c.last));
+                static_cast<unsigned long long>(c.calibrated_disagree), verdict_name(c.last),
+                vote_.weight(static_cast<EyeIdentitySignal>(i)));
             if (!out.empty()) out += separator;
             out += line;
             if (static_cast<EyeIdentitySignal>(i) == EyeIdentitySignal::depth_disparity) {
@@ -693,6 +994,14 @@ private:
         slot->mask |= 1U << eye;
     }
     bool count(EyeIdentitySignal signal, EyeIdentityVerdict verdict, bool calibrated) noexcept {
+        if ((signal == EyeIdentitySignal::atlas_subrect || signal == EyeIdentitySignal::release_order ||
+                signal == EyeIdentitySignal::single_handle_alternation) && now_ms_ < settle_until_ms_) {
+            ++settle_skipped_;
+            return false;
+        }
+        vote_.add(signal, verdict, now_ms_);
+        if (verdict == EyeIdentityVerdict::disagree && eye_identity_signal_group(signal) != EyeIdentityGroup::order &&
+            eye_identity_prior_error(signal) < 0.5F) burst_request_ = true;
         auto& c = counts_[static_cast<unsigned>(signal)];
         c.last = verdict;
         switch (verdict) {
@@ -725,5 +1034,8 @@ private:
     unsigned next_view_eyes_{};
     std::uint64_t shared_camera_{};
     std::array<EyeIdentitySignalCounts, eye_identity_signal_count> counts_{};
+    EyeIdentityVote vote_{};
+    std::uint64_t now_ms_{}, settle_until_ms_{}, settle_skipped_{}, mapping_key_{};
+    bool has_mapping_{}, burst_request_{};
 };
 } // namespace cheeky::foveated_dlss

@@ -101,7 +101,7 @@ std::string_view setting_group(std::string_view key) {
     if (key.starts_with("Nr")) return "nr";
     if (key.starts_with("PerformanceOverlay")) return "overlay";
     for (const auto gaze : {"XOffset", "HeightOffset", "InvertStereoXOffset", "CenterMode",
-            "AutoStereoAlignment", "EyeCalibrationContinuous", "EyeIdentityGpu", "EyeCalibrationMethod", "EyeCalibrationLearnedMethod", "EyeCalibrationLearnedSignature", "EyeCalibrationLearnedSessions", "AlignedHeightOffset", "ShowNextJumpTarget", "SimulationPattern",
+            "AutoStereoAlignment", "EyeCalibrationContinuous", "EyeIdentityGpu", "EyeMarkerCalibration", "EyeCalibrationMethod", "EyeCalibrationLearnedMethod", "EyeCalibrationLearnedSignature", "EyeCalibrationLearnedSessions", "AlignedHeightOffset", "ShowNextJumpTarget", "SimulationPattern",
             "ManualStereoMapping", "ManualStereoRightFirst", "ManualQuadViewAssignment", "ShowQuadViewNumbers", "IndependentOpenXRGaze",
             "GazeFallbackFixedOffset", "PreviewGazeFallback", "GazeSmoothingMs", "GazeHoldMs", "GazeQuantizationPixels",
             "AfwManualCoverage", "AfwAutomaticCoverage", "AfwWarpMargin"})

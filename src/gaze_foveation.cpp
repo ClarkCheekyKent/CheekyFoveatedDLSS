@@ -21,12 +21,17 @@
 
 namespace cheeky::foveated_dlss {
 namespace {
-// Shadow eye identity. Observes only; never changes a mapping.
+// Eye identity. The ledger counts verdicts and keeps the combined vote; the
+// vote is acted on outside the lock (it takes the stereo views lock), and only
+// without marker calibration.
 // Lock order: coordinator_mutex, then eye_identity_mutex. Never call out of
-// this file while holding eye_identity_mutex.
+// this file while holding eye_identity_mutex (the burst has its own leaf lock).
 std::mutex eye_identity_mutex;
 EyeIdentityLedger eye_identity_ledger;
 std::uint64_t eye_identity_disagreements{};
+std::uint64_t eye_identity_role_revision{}; // last seen evaluation-order roles
+std::uint64_t vote_swaps{}, vote_confirms{}, vote_would_swap{}, vote_last_swap_ms{}, vote_reported_key{~0ULL};
+int vote_last_decision{-1};
 std::uint64_t eye_identity_qpc_frequency() noexcept {
     static const std::uint64_t frequency = [] {
         LARGE_INTEGER value{};
@@ -49,6 +54,78 @@ std::uint64_t eye_identity_now_us() noexcept {
 int eye_identity_assigned_eye(const StereoEyeAssignment& assignment) noexcept {
     return assignment.assigned && assignment.eye_index < 2U && !assignment.shared_source
         ? static_cast<int>(assignment.eye_index) : -1;
+}
+
+// Called with eye_identity_mutex held. A new mapping starts a burst and
+// restarts the vote; a disagreement from a check that can start one does too.
+void note_eye_identity_mapping_locked(const StereoEyeAssignment& assignment, std::uint64_t now_ms) noexcept {
+    if (!assignment.assigned) return;
+    eye_identity_role_revision = assignment.role_revision;
+    const auto key = assignment.mapping_revision * 0x9E3779B97F4A7C15ULL ^ assignment.role_revision;
+    if (eye_identity_ledger.note_mapping(key, now_ms)) {
+        eye_identity_burst.trigger(EyeIdentityBurstReason::remapped, now_ms);
+        if (!assignment.voted) eye_identity_vote_status.store(-1, std::memory_order_relaxed);
+    }
+}
+void note_eye_identity_burst_locked(std::uint64_t now_ms) noexcept {
+    if (eye_identity_ledger.take_burst_request())
+        eye_identity_burst.trigger(EyeIdentityBurstReason::disagreement, now_ms);
+}
+void log_eye_identity_disagreement_locked(const char* source, std::uint64_t view, int assigned_eye,
+    bool calibrated) noexcept;
+// Acts on the combined vote. Takes eye_identity_mutex itself; call without it.
+void apply_eye_identity_vote(std::uint64_t now_ms) noexcept {
+    int decision{};
+    std::uint64_t role_revision{}, key{};
+    EyeIdentityVote::Scores scores{};
+    {
+        std::lock_guard lock(eye_identity_mutex);
+        decision = eye_identity_ledger.vote().decision(now_ms);
+        vote_last_decision = decision;
+        if (decision < 0) return;
+        role_revision = eye_identity_role_revision;
+        key = eye_identity_ledger.mapping_key();
+        scores = eye_identity_ledger.vote().scores(now_ms);
+    }
+    const auto group_text = [&] {
+        char text[160]{};
+        std::snprintf(text, sizeof(text), "image=%.1f scene=%.1f camera=%.1f layout=%.1f order=%.1f total=%.1f",
+            scores.group[0], scores.group[1], scores.group[2], scores.group[3], scores.group[4], scores.total);
+        return std::string(text);
+    };
+    if (!eye_identity_vote_allowed()) {
+        // Markers (or manual eyes, or quad views) own the mapping: report only.
+        if (decision != 1) return;
+        std::lock_guard lock(eye_identity_mutex);
+        if (vote_reported_key == key) return;
+        vote_reported_key = key;
+        ++vote_would_swap;
+        trace_event("EYEID vote would swap the eyes (marker calibration or manual eyes in use) %s", group_text().c_str());
+        return;
+    }
+    if (decision == 1) {
+        if (vote_last_swap_ms && now_ms - vote_last_swap_ms < 500U) return;
+        const auto revision = swap_stereo_eye_roles(role_revision);
+        if (!revision) return;
+        eye_identity_burst.swapped(now_ms);
+        eye_identity_vote_status.store(1, std::memory_order_relaxed);
+        std::lock_guard lock(eye_identity_mutex);
+        vote_last_swap_ms = now_ms;
+        ++vote_swaps;
+        eye_identity_ledger.vote().restart(now_ms);
+        trace_event("EYEID vote swapped the eyes swaps=%llu roles=%llu %s", static_cast<unsigned long long>(vote_swaps),
+            static_cast<unsigned long long>(revision), group_text().c_str());
+        return;
+    }
+    if (confirm_stereo_eye_roles(role_revision)) {
+        eye_identity_vote_status.store(0, std::memory_order_relaxed);
+        std::lock_guard lock(eye_identity_mutex);
+        ++vote_confirms;
+        if (vote_confirms <= 8U || vote_confirms % 100U == 0U)
+            trace_event("EYEID vote kept the eyes confirms=%llu roles=%llu %s",
+                static_cast<unsigned long long>(vote_confirms), static_cast<unsigned long long>(role_revision),
+                group_text().c_str());
+    }
 }
 
 // Called with eye_identity_mutex held.
@@ -98,7 +175,10 @@ void observe_eye_identity(DlssViewId view_id, const StereoEyeAssignment& assignm
             if (match.count == 1U) host_eye = static_cast<int>(match.index);
         }
     }
+    {
     std::lock_guard lock(eye_identity_mutex);
+    eye_identity_ledger.set_now(now_ms);
+    note_eye_identity_mapping_locked(assignment, now_ms);
     bool disagreement{};
     if (streamline) {
         EyeIdentityObservation observation{};
@@ -127,6 +207,9 @@ void observe_eye_identity(DlssViewId view_id, const StereoEyeAssignment& assignm
     if (eye_identity_ledger.first_time(EyeIdentitySignal::release_order, view_id, key))
         disagreement |= eye_identity_ledger.note_evaluation(view_id, now_us, assigned, calibrated);
     if (disagreement) log_eye_identity_disagreement_locked("evaluation", view_id, assigned, calibrated);
+    note_eye_identity_burst_locked(now_ms);
+    }
+    apply_eye_identity_vote(now_ms);
 }
 
 void note_eye_identity_xr(const std::array<GazeProjection, 2>& xr) noexcept {
@@ -352,10 +435,17 @@ void observe_eye_identity_resource(DlssViewId view_id, const StereoEyeAssignment
     // Both eyes reached from one output is a shared source, not an identity.
     if (matches != 1U) eye = -1;
     const int assigned = eye_identity_assigned_eye(assignment);
-    std::lock_guard lock(eye_identity_mutex);
-    if (eye_identity_ledger.record_view(EyeIdentitySignal::resource_identity, view_id, key, eye, assigned,
-            assignment.calibrated))
-        log_eye_identity_disagreement_locked("resource", view_id, assigned, assignment.calibrated);
+    {
+        std::lock_guard lock(eye_identity_mutex);
+        eye_identity_ledger.set_now(now);
+        note_eye_identity_mapping_locked(assignment, now);
+        if (eye_identity_ledger.record_view(EyeIdentitySignal::resource_identity, view_id, key, eye, assigned,
+                assignment.calibrated))
+            log_eye_identity_disagreement_locked("resource", view_id, assigned, assignment.calibrated);
+        note_eye_identity_burst_locked(now);
+    }
+    // The vote is applied by the next evaluation: this runs under
+    // coordinator_mutex, which must not be held while swapping roles.
 }
 
 void update_diagnostics_view(
@@ -1345,10 +1435,25 @@ void forget_gaze_view(const DlssViewId view_id) noexcept {
 
 std::string eye_identity_shadow_summary() {
     std::string summary;
+    const auto now = GetTickCount64();
+    const bool acting = eye_identity_vote_allowed();
     {
         std::lock_guard lock(eye_identity_mutex);
         summary = eye_identity_ledger.summary();
+        const auto scores = eye_identity_ledger.vote().scores(now);
+        char line[400]{};
+        std::snprintf(line, sizeof(line),
+            "vote mode=%s decision=%s image=%.1f scene=%.1f camera=%.1f layout=%.1f order=%.1f total=%.1f "
+            "swaps=%llu confirms=%llu would_swap=%llu settle_skipped=%llu",
+            acting ? "checks" : "markers", vote_last_decision == 1 ? "swap" : vote_last_decision == 0 ? "keep" : "none",
+            scores.group[0], scores.group[1], scores.group[2], scores.group[3], scores.group[4], scores.total,
+            static_cast<unsigned long long>(vote_swaps), static_cast<unsigned long long>(vote_confirms),
+            static_cast<unsigned long long>(vote_would_swap),
+            static_cast<unsigned long long>(eye_identity_ledger.settle_skipped()));
+        summary += "\n";
+        summary += line;
     }
+    summary += "\n" + eye_identity_burst.summary(now);
     const auto cost = eye_identity_gpu_cost_summary();
     return cost.empty() ? summary : summary + "\n" + cost;
 }
@@ -1356,29 +1461,88 @@ std::string eye_identity_shadow_summary() {
 void eye_identity_note_release(const std::uint32_t eye_mask, const std::uint64_t qpc) noexcept {
     if (eye_mask == 0U || eye_mask > 3U) return;
     const auto now_us = qpc ? eye_identity_us(qpc) : eye_identity_now_us();
-    std::lock_guard lock(eye_identity_mutex);
-    if (eye_identity_ledger.note_release(eye_mask, now_us))
-        log_eye_identity_disagreement_locked("release", 0U, -1, false);
+    const auto now_ms = GetTickCount64();
+    {
+        std::lock_guard lock(eye_identity_mutex);
+        eye_identity_ledger.set_now(now_ms);
+        if (eye_identity_ledger.note_release(eye_mask, now_us))
+            log_eye_identity_disagreement_locked("release", 0U, -1, false);
+    }
+    apply_eye_identity_vote(now_ms);
 }
 
-void eye_identity_note_verdict(const EyeIdentitySignal signal, const std::uint64_t view, const std::uint64_t key,
+bool eye_identity_note_verdict(const EyeIdentitySignal signal, const std::uint64_t view, const std::uint64_t key,
     const int eye, const int assigned, const bool calibrated) noexcept {
-    std::lock_guard lock(eye_identity_mutex);
-    if (eye_identity_ledger.record_view(signal, view, key, eye, assigned, calibrated))
-        log_eye_identity_disagreement_locked(eye_identity_signal_name(signal), view, assigned, calibrated);
+    const auto now_ms = GetTickCount64();
+    bool disagreement{};
+    {
+        std::lock_guard lock(eye_identity_mutex);
+        eye_identity_ledger.set_now(now_ms);
+        disagreement = eye_identity_ledger.record_view(signal, view, key, eye, assigned, calibrated);
+        if (disagreement)
+            log_eye_identity_disagreement_locked(eye_identity_signal_name(signal), view, assigned, calibrated);
+        eye_identity_ledger.take_burst_request(); // GPU cycles report to the burst themselves
+    }
+    apply_eye_identity_vote(now_ms);
+    return disagreement;
 }
 
-void eye_identity_note_pair(const EyeIdentitySignal signal, const int left, const int assigned_first,
+bool eye_identity_note_pair(const EyeIdentitySignal signal, const int left, const int assigned_first,
     const int assigned_second, const bool calibrated) noexcept {
-    std::lock_guard lock(eye_identity_mutex);
-    if (eye_identity_ledger.record_pair(signal, left, assigned_first, assigned_second, calibrated))
-        log_eye_identity_disagreement_locked(eye_identity_signal_name(signal), 0U, assigned_first, calibrated);
+    const auto now_ms = GetTickCount64();
+    bool disagreement{};
+    {
+        std::lock_guard lock(eye_identity_mutex);
+        eye_identity_ledger.set_now(now_ms);
+        disagreement = eye_identity_ledger.record_pair(signal, left, assigned_first, assigned_second, calibrated);
+        if (disagreement)
+            log_eye_identity_disagreement_locked(eye_identity_signal_name(signal), 0U, assigned_first, calibrated);
+        eye_identity_ledger.take_burst_request();
+    }
+    apply_eye_identity_vote(now_ms);
+    return disagreement;
 }
 
 void eye_identity_note_shared_camera() noexcept {
     std::lock_guard lock(eye_identity_mutex);
+    eye_identity_ledger.set_now(GetTickCount64());
     eye_identity_ledger.note_shared_camera();
     eye_identity_ledger.record(EyeIdentitySignal::depth_disparity, EyeIdentityVerdict::abstain, false);
+}
+
+void eye_identity_observe_passthrough(const DlssViewId view_id, const EyeIdentitySubrects& subrects,
+    const GazeProjection& ngx_projection) noexcept {
+    if (view_id == 0U) return;
+    // Assigns this view an evaluation-order role, as Cheeky's SR does per
+    // evaluation; quad views and manual eyes keep their own rules inside.
+    const auto settings = current_settings();
+    if (settings_for_view(settings, view_id).quad_view_mode) return;
+    const ScopedEyeIdentityInputs scope(view_id, subrects, ngx_projection);
+    observe_eye_identity(view_id, stereo_eye_assignment(view_id));
+}
+
+bool eye_identity_forward_window(const DlssViewId view_id, const GazeProjection& ngx_projection,
+    const std::uint32_t width, const std::uint32_t height, std::uint32_t& x, std::uint32_t& y, std::uint32_t& w,
+    std::uint32_t& h) noexcept {
+    if (width < 128U || height < 128U) return false;
+    auto projection = ngx_projection;
+    if (!projection.valid) {
+        const int eye = eye_identity_assigned_eye(stereo_eye_assignment(view_id));
+        std::lock_guard lock(eye_identity_mutex);
+        if (eye >= 0 && eye_identity_ledger.xr_fresh(GetTickCount64()))
+            projection = eye_identity_ledger.xr_projections()[static_cast<unsigned>(eye)];
+    }
+    float u{}, v{};
+    if (!projection_forward_center(projection, u, v)) return false;
+    w = width / 2U;
+    h = height / 2U;
+    const auto place = [](float center, std::uint32_t size, std::uint32_t window) {
+        const float start = std::clamp(center, 0.F, 1.F) * static_cast<float>(size) - static_cast<float>(window) / 2.F;
+        return static_cast<std::uint32_t>(std::clamp(start, 0.F, static_cast<float>(size - window)));
+    };
+    x = place(u, width, w);
+    y = place(v, height, h);
+    return true;
 }
 
 int eye_identity_assigned_eye_for(const DlssViewId view_id, bool* calibrated) noexcept {
@@ -1392,7 +1556,12 @@ void reset_gaze_foveation() noexcept {
         std::lock_guard lock(eye_identity_mutex);
         eye_identity_ledger.reset();
         eye_identity_disagreements = 0;
+        eye_identity_role_revision = 0;
+        vote_swaps = vote_confirms = vote_would_swap = vote_last_swap_ms = 0;
+        vote_reported_key = ~0ULL;
+        vote_last_decision = -1;
     }
+    eye_identity_burst.reset();
     std::lock_guard lock(coordinator_mutex);
     view_states.clear();
     copy_graph.clear();

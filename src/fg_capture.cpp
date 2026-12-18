@@ -439,9 +439,11 @@ void fg_publish_ngx(ID3D12GraphicsCommandList* cmd,const NgxHandle* handle,
     // Preserve the existing ordinal fallback before calibration. Once known,
     // use physical eyes; a verified shared source cannot form two FG guides.
     // Quad roles replace stereo calibration; a role change resets history.
+    // Roles the eye identity vote decided count as known eyes too.
     const FgGuideIdentity identity=quad_eye<2 ? FgGuideIdentity{quad_eye,(std::uint64_t(1)<<63)|quad.revision} :
         FgGuideIdentity{assignment.calibrated ? (assignment.shared_source?2u:assignment.eye_index) :
-        FgGuideIdentity::unknown,assignment.mapping_revision};
+        assignment.voted&&assignment.eye_index<2 ? assignment.eye_index : FgGuideIdentity::unknown,
+        assignment.mapping_revision};
     const float signed_sr_x=assignment.assigned&&!assignment.shared_source
         ? ((bool(assignment.eye_index==1)!=settings.invert_stereo_x_offset) ? -settings.x_offset : settings.x_offset)
         : 0.f;

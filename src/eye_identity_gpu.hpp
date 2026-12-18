@@ -1,18 +1,53 @@
 #pragma once
 
 #include "frame_contract.hpp"
+#include "ngx_abi.hpp"
 #include "settings.hpp"
 
 #include <d3d11.h>
 #include <d3d12.h>
 
+#include <atomic>
 #include <cstdint>
 
 namespace cheeky::foveated_dlss {
-// Shadow eye identity GPU signals: depth disparity, thumbnail match and the
-// motion vector vote. On unless Settings::eye_identity_gpu is cleared. All work is
-// low rate, bounded, recorded only when its private resources are idle and
-// read back without ever waiting for the GPU. Results only feed the ledger.
+// Eye identity GPU signals: depth disparity, thumbnail match and the motion
+// vector vote. On unless Settings::eye_identity_gpu is cleared. All work is
+// low rate (back to back during a burst), bounded, recorded only when its
+// private resources are idle and read back without ever waiting for the GPU.
+// Results feed the ledger and its vote.
+
+// Set when Cheeky's own SR pass sampled the evaluation in progress, so the
+// sampler after the game's call (Cheeky's SR off) does not sample it again.
+inline thread_local bool eye_identity_evaluation_sampled{};
+class EyeIdentitySampleScope {
+    bool previous_;
+public:
+    EyeIdentitySampleScope() noexcept : previous_(eye_identity_evaluation_sampled) { eye_identity_evaluation_sampled = false; }
+    // A nested call (a public runtime forwarding to the hooked core runtime)
+    // that sampled counts for the enclosing call too.
+    ~EyeIdentitySampleScope() { eye_identity_evaluation_sampled = previous_ || eye_identity_evaluation_sampled; }
+    bool sampled() const noexcept { return eye_identity_evaluation_sampled; }
+    EyeIdentitySampleScope(const EyeIdentitySampleScope&) = delete;
+    EyeIdentitySampleScope& operator=(const EyeIdentitySampleScope&) = delete;
+};
+// After a game DLSS evaluation that Cheeky's SR did not reconstruct, at the
+// point FG takes its guides: keeps the eye roles and per-evaluation checks
+// running, and samples the GPU signals with a depth window around each view's
+// forward point instead of the foveated crop. Quad views are skipped.
+void eye_identity_sample_d3d12_passthrough(ID3D12GraphicsCommandList* list, const NgxHandle* handle,
+    const NgxParameters* parameters, NgxResult result) noexcept;
+// The NGX dispatcher reaches the D3D12 sampler through this pointer, set by
+// the hooks module, so the dispatcher builds without it (tests).
+using EyeIdentityPassthrough12 = void (*)(ID3D12GraphicsCommandList*, const NgxHandle*, const NgxParameters*,
+    NgxResult) noexcept;
+inline std::atomic<EyeIdentityPassthrough12> eye_identity_passthrough12{};
+inline void eye_identity_after_ngx12(ID3D12GraphicsCommandList* list, const NgxHandle* handle,
+    const NgxParameters* parameters, NgxResult result) noexcept {
+    if (const auto sample = eye_identity_passthrough12.load(std::memory_order_acquire)) sample(list, handle, parameters, result);
+}
+void eye_identity_sample_d3d11_passthrough(ID3D11DeviceContext* context, const NgxHandle* handle,
+    const NgxParameters* parameters) noexcept;
 
 // One D3D12 DLSS evaluation, after the final output has been written. Depth
 // and motion vectors are NGX inputs (NON_PIXEL_SHADER_RESOURCE); the output is

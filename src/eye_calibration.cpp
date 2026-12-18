@@ -6,6 +6,7 @@
 #include "d3d12_native.hpp"
 #include "settings.hpp"
 #include "runtime.hpp"
+#include "eye_identity_ledger.hpp"
 #include "eye_calibration_bridge.h"
 #include <wrl/client.h>
 #include <array>
@@ -161,6 +162,7 @@ struct State {
     int current{-1};
     std::uint64_t sequence{};
     unsigned frames_until_capture{};
+    std::uint64_t burst_requests{}; // eye identity bursts already answered
     std::uint64_t measurement_start{}, last_valid_sequence{};
     std::uint64_t epoch{};
     ComPtr<ID3D11Device> device;
@@ -1450,6 +1452,12 @@ bool eye_calibration_frame(EyeCalibrationBackend backend, std::uint64_t session_
     if (on) ++s.stats.frames;
     if (s.policy.configured != eye_calibration_selected_method())
         restart_calibration(s, "method_changed");
+    // An eye identity burst (the eyes may have just changed): check at this
+    // frame instead of waiting for the next sampled one.
+    if (const auto requests = eye_identity_burst.marker_requests(); requests != s.burst_requests) {
+        s.burst_requests = requests;
+        s.frames_until_capture = 0;
+    }
     const bool capture_due = s.frames_until_capture == 0;
     if (s.frames_until_capture) --s.frames_until_capture;
     if (s.current >= 0) {
@@ -2135,8 +2143,13 @@ void eye_calibration_stop() noexcept {
 
 const char* eye_calibration_status(const EyeCalibrationStats& stats) noexcept {
     if(quad_view_snapshot().active)return "Quad views use four-view assignment";
-    if (!stats.enabled)
-        return "Disabled";
+    if (!stats.enabled) {
+        const auto settings = current_settings();
+        if (settings.manual_stereo_mapping || settings.eye_marker_calibration) return "Disabled";
+        const int vote = eye_identity_vote_status.load(std::memory_order_relaxed);
+        return vote == 1 ? "Eye identity checks: eyes swapped" : vote == 0 ? "Eye identity checks: eyes confirmed" :
+            "Eye identity checks: deciding";
+    }
     if (!stats.runtime_active)
         return "Waiting for OpenVR, OpenXR or LibOVR";
     if (stats.unsupported_submission)

@@ -43,7 +43,7 @@ struct Cycle11 {
     std::uint64_t id{}, started_ms{};
     Device11* device{};
     ID3D11DeviceContext* context{};
-    DlssViewId view_a{};
+    DlssViewId view_a{}, view_b{};
     int assigned_a{-1}, assigned_b{-1};
     bool calibrated{}, active{}, pending{};
     unsigned height{}, tiles{};
@@ -249,9 +249,15 @@ std::uint64_t gpu_ns11(ID3D11DeviceContext* context, Device11& d) {
 
 void finish11(int left, bool shared) {
     cycle11.active = cycle11.pending = false;
+    // Compare with the assignment of now, which the vote may have changed.
+    bool calibrated_a{}, calibrated_b{};
+    cycle11.assigned_a = eye_identity_assigned_eye_for(cycle11.view_a, &calibrated_a);
+    cycle11.assigned_b = cycle11.view_b ? eye_identity_assigned_eye_for(cycle11.view_b, &calibrated_b) : -1;
+    bool disagreed{};
     if (shared) eye_identity_note_shared_camera();
-    else eye_identity_note_pair(EyeIdentitySignal::depth_disparity, left, cycle11.assigned_a, cycle11.assigned_b,
-        cycle11.calibrated);
+    else disagreed = eye_identity_note_pair(EyeIdentitySignal::depth_disparity, left, cycle11.assigned_a,
+        cycle11.assigned_b, calibrated_a && calibrated_b);
+    eye_identity_burst.cycle_finished(left >= 0, disagreed, GetTickCount64());
 }
 
 // Reads a finished result without waiting; abstains on failure or timeout.
@@ -311,7 +317,12 @@ void evaluation11_body(ID3D11DeviceContext* context, DlssViewId view, ID3D11Reso
     poll11(context, now);
     // A cycle that never reached view B ends quietly.
     if (cycle11.active && !cycle11.pending && now - cycle11.started_ms > 1000U) cycle11.active = false;
-    const auto step = schedule11.on_evaluation(view, width, height, now, !cycle11.active);
+    const auto step = schedule11.on_evaluation(view, width, height, now, !cycle11.active, eye_identity_burst.active(now));
+    if (step == EyeIdentityGpuStep::abandon) {
+        // View A again without B: ends quietly; the next cycle may start now.
+        if (!cycle11.pending) cycle11.active = false;
+        return;
+    }
     if (step != EyeIdentityGpuStep::first_a && step != EyeIdentityGpuStep::first_b) return;
     auto* d = device11_for(device.Get());
     if (!d) { schedule11.cancel(); return; }
@@ -342,6 +353,7 @@ void evaluation11_body(ID3D11DeviceContext* context, DlssViewId view, ID3D11Reso
         schedule11.cancel();
         return;
     }
+    cycle11.view_b = view;
     cycle11.assigned_b = eye_identity_assigned_eye_for(view, &calibrated);
     cycle11.calibrated = cycle11.calibrated && calibrated;
     const auto record_start = now_ns11();

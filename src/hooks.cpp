@@ -22,6 +22,7 @@
 #include "libovr_gaze.hpp"
 #include "crop_motion.hpp"
 #include "eye_identity_gpu.hpp"
+#include "eye_identity_ngx.hpp"
 #include "ngx_abi.hpp"
 #include "ngx_evaluation_extent.hpp"
 #include "peripheral_dlaa.hpp"
@@ -4507,6 +4508,7 @@ NgxResult evaluate_with_eye_calibration(ID3D11DeviceContext* context, const NgxH
     const QuadD3D11DispatchScope quad_dispatch{context,depth.outer};
     if(quad_dispatch.ticket){static std::atomic<bool> noted{};if(!noted.exchange(true))
         trace_event("FG NGX D3D11/runtime dispatch gate active (stereo or quad)");}
+    const EyeIdentitySampleScope eye_identity_sample;
     const auto result = invoke();
     // All temporary NGX parameters and private composites have been restored
     // before this point. Tag only the outer game evaluation's final output.
@@ -4525,6 +4527,7 @@ NgxResult evaluate_with_eye_calibration(ID3D11DeviceContext* context, const NgxH
             if(!quad_view_observe11(source)&&eye_calibration_enabled())eye_calibration_stamp(context, output, source.dlss_view,source.x,source.y,source.width,source.height);
             fg_publish_shader11(context,handle,parameters);
             fg_publish_quad11(context,handle,parameters);
+            if (!eye_identity_sample.sampled()) eye_identity_sample_d3d11_passthrough(context, handle, parameters);
         }
     }
     return result;
@@ -4884,6 +4887,62 @@ void evaluate_nr_after_native_d3d12(
     timing.finish(evaluated);
 }
 
+// Eye identity samples of a view's final output, recorded into the game's
+// list after everything that writes the output. Depth is sampled inside the
+// foveated crop when there is one: each eye's crop is centred on the same view
+// direction, so far content lines up and the disparity search range covers
+// near content. A whole image on a headset with asymmetric or canted eyes
+// puts far content outside that range. Without a crop (Cheeky's SR off), a
+// window around the view's forward point does the same.
+void record_eye_identity_d3d12(ID3D12GraphicsCommandList* const list, const DlssFrameContract& contract,
+    const NgxParameters* const parameters, const CropGeometry* const crop) {
+    const bool low_res = (contract.create_flags & 2U) != 0U;
+    EyeIdentityGpuEvaluation12 sample{};
+    sample.list = list;
+    sample.view = contract.view_id;
+    sample.depth = get_d3d12_parameter_resource(parameters, "Depth");
+    sample.depth_x = contract.depth_base_x;
+    sample.depth_y = contract.depth_base_y;
+    sample.render_width = contract.render_width;
+    sample.render_height = contract.render_height;
+    std::uint32_t window_x{}, window_y{}, window_w{}, window_h{};
+    if (crop) {
+        if (crop->input_width >= 64U && crop->input_height >= 64U &&
+            crop->input_base_x + crop->input_width <= contract.render_width &&
+            crop->input_base_y + crop->input_height <= contract.render_height) {
+            sample.depth_x += crop->input_base_x;
+            sample.depth_y += crop->input_base_y;
+            sample.render_width = crop->input_width;
+            sample.render_height = crop->input_height;
+        }
+    } else if (eye_identity_forward_window(contract.view_id, eye_identity_ngx_projection(parameters),
+                   contract.render_width, contract.render_height, window_x, window_y, window_w, window_h)) {
+        sample.depth_x += window_x;
+        sample.depth_y += window_y;
+        sample.render_width = window_w;
+        sample.render_height = window_h;
+    }
+    sample.depth_inverted = contract.depth_inverted;
+    sample.motion = get_d3d12_parameter_resource(parameters, "MotionVectors");
+    sample.mv_x = contract.mv_base_x;
+    sample.mv_y = contract.mv_base_y;
+    sample.mv_width = low_res ? contract.render_width : contract.output_width;
+    sample.mv_height = low_res ? contract.render_height : contract.output_height;
+    const float to_output_x = low_res && contract.render_width
+        ? static_cast<float>(contract.output_width) / static_cast<float>(contract.render_width) : 1.F;
+    const float to_output_y = low_res && contract.render_height
+        ? static_cast<float>(contract.output_height) / static_cast<float>(contract.render_height) : 1.F;
+    sample.mv_scale_x = contract.motion_vector_scale_x * to_output_x;
+    sample.mv_scale_y = contract.motion_vector_scale_y * to_output_y;
+    sample.output = get_d3d12_parameter_resource(parameters, "Output");
+    sample.output_x = contract.output_base_x;
+    sample.output_y = contract.output_base_y;
+    sample.output_width = contract.output_width;
+    sample.output_height = contract.output_height;
+    eye_identity_gpu12_evaluation(sample);
+    eye_identity_evaluation_sampled = true;
+}
+
 [[nodiscard]] bool evaluate_native_d3d12_canonical(
     ID3D12GraphicsCommandList* const command_list,
     const NgxHandle* const handle,
@@ -5101,49 +5160,9 @@ void evaluate_nr_after_native_d3d12(
     evaluate_nr_after_native_d3d12(
         command_list, handle, parameters, settings, result, &nr_center, nr_center_reset, &crop
     );
-    if (eye_identity_gpu_enabled()) {
-        // Shadow eye identity samples of this view's final output; recorded
-        // into the game's list after everything that writes the output.
-        const bool low_res = (contract.create_flags & 2U) != 0U;
-        EyeIdentityGpuEvaluation12 sample{};
-        sample.list = command_list;
-        sample.view = contract.view_id;
-        sample.depth = get_d3d12_parameter_resource(parameters, "Depth");
-        sample.depth_x = get_ui(parameters, "DLSS.Input.Depth.Subrect.Base.X");
-        sample.depth_y = get_ui(parameters, "DLSS.Input.Depth.Subrect.Base.Y");
-        sample.render_width = contract.render_width;
-        sample.render_height = contract.render_height;
-        // Depth inside the foveated crop: each eye's crop is centred on the
-        // same view direction, so far content lines up and the disparity
-        // search range covers near content. A whole image on a headset with
-        // asymmetric or canted eyes puts far content outside that range.
-        if (crop.input_width >= 64U && crop.input_height >= 64U &&
-            crop.input_base_x + crop.input_width <= contract.render_width &&
-            crop.input_base_y + crop.input_height <= contract.render_height) {
-            sample.depth_x += crop.input_base_x;
-            sample.depth_y += crop.input_base_y;
-            sample.render_width = crop.input_width;
-            sample.render_height = crop.input_height;
-        }
-        sample.depth_inverted = contract.depth_inverted;
-        sample.motion = get_d3d12_parameter_resource(parameters, "MotionVectors");
-        sample.mv_x = get_ui(parameters, "DLSS.Input.MV.Subrect.Base.X");
-        sample.mv_y = get_ui(parameters, "DLSS.Input.MV.Subrect.Base.Y");
-        sample.mv_width = low_res ? contract.render_width : contract.output_width;
-        sample.mv_height = low_res ? contract.render_height : contract.output_height;
-        const float to_output_x = low_res && contract.render_width
-            ? static_cast<float>(contract.output_width) / static_cast<float>(contract.render_width) : 1.F;
-        const float to_output_y = low_res && contract.render_height
-            ? static_cast<float>(contract.output_height) / static_cast<float>(contract.render_height) : 1.F;
-        sample.mv_scale_x = contract.motion_vector_scale_x * to_output_x;
-        sample.mv_scale_y = contract.motion_vector_scale_y * to_output_y;
-        sample.output = get_d3d12_parameter_resource(parameters, "Output");
-        sample.output_x = contract.output_base_x;
-        sample.output_y = contract.output_base_y;
-        sample.output_width = contract.output_width;
-        sample.output_height = contract.output_height;
-        eye_identity_gpu12_evaluation(sample);
-    }
+    // Cheeky's SR observed this evaluation's eye identity already.
+    eye_identity_evaluation_sampled = true;
+    if (eye_identity_gpu_enabled()) record_eye_identity_d3d12(command_list, contract, parameters, &crop);
     diagnostic_note_activation(DiagnosticApi::d3d12, crop);
     return true;
 }
@@ -5499,12 +5518,15 @@ NgxResult runtime_evaluate_d3d12_c(ID3D12GraphicsCommandList* list, const NgxHan
     // dispatch_d3d12_ngx_evaluation(). The _C ABI doesn't use that dispatcher:
     // without this publication a title using both entrypoints loses an eye.
     if (outer) fg_sr_begin_evaluation(reinterpret_cast<std::uintptr_t>(handle));
+    const EyeIdentitySampleScope eye_identity_sample;
     const auto result = evaluate_d3d12_c_impl(list, handle, parameters, callback);
     if (outer) {
         stamp_d3d12_game_output(list, handle, parameters, result);
         // Only feature 1 is an SR eye; feature 11 is native DLSS-G.
-        if (fg_is_registered_sr_feature(handle))
+        if (fg_is_registered_sr_feature(handle)) {
             fg_publish_ngx(list, handle, parameters, result);
+            if (!eye_identity_sample.sampled()) eye_identity_sample_d3d12_passthrough(list, handle, parameters, result);
+        }
     }
     return result;
 }
@@ -6891,6 +6913,64 @@ void restore_patched_slots() noexcept {
 }  // namespace
 
 HMODULE find_loaded_ngx_core_runtime() noexcept { return find_core_runtime(); }
+
+void eye_identity_sample_d3d12_passthrough(ID3D12GraphicsCommandList* const list, const NgxHandle* const handle,
+    const NgxParameters* const parameters, const NgxResult result) noexcept {
+    if (eye_identity_evaluation_sampled || !list || !handle || !parameters || !ngx_succeeded(result) ||
+        inside_streamline_evaluation || calibration_evaluation_depth) return;
+    try {
+        const D3D12NgxEvaluationCall call{D3D12NgxRoute::public_runtime, list, handle, parameters, nullptr};
+        if (!recognizable_d3d12_dlss_evaluation(call) || quad_view_snapshot().active) return;
+        const auto view = static_cast<DlssViewId>(reinterpret_cast<std::uintptr_t>(handle));
+        DlssFrameContract contract{};
+        const bool known = read_ngx_frame_contract(parameters, view, d3d12_game_feature(handle), contract);
+        const auto render_width = known ? contract.render_width : get_ui(parameters, "Width");
+        const auto render_height = known ? contract.render_height : get_ui(parameters, "Height");
+        const auto output_width = known ? contract.output_width : get_ui(parameters, "OutWidth");
+        const auto output_height = known ? contract.output_height : get_ui(parameters, "OutHeight");
+        eye_identity_observe_passthrough(view,
+            eye_identity_subrects(parameters, render_width, render_height, output_width, output_height),
+            eye_identity_ngx_projection(parameters));
+        // The GPU signals need the depth convention, from the create flags.
+        if (known && eye_identity_gpu_enabled()) record_eye_identity_d3d12(list, contract, parameters, nullptr);
+        eye_identity_evaluation_sampled = true;
+    } catch (...) {}
+}
+
+namespace {
+const bool eye_identity_passthrough12_registered = [] {
+    eye_identity_passthrough12.store(&eye_identity_sample_d3d12_passthrough, std::memory_order_release);
+    return true;
+}();
+} // namespace
+
+void eye_identity_sample_d3d11_passthrough(ID3D11DeviceContext* const context, const NgxHandle* const handle,
+    const NgxParameters* const parameters) noexcept {
+    if (eye_identity_evaluation_sampled || !context || !handle || !parameters || quad_view_snapshot().active) return;
+    try {
+        const auto view = static_cast<DlssViewId>(reinterpret_cast<std::uintptr_t>(handle));
+        DlssFrameContract contract{};
+        const bool known = read_ngx_frame_contract(parameters, view, 1U, contract);
+        const auto render_width = known ? contract.render_width : get_ui(parameters, "Width");
+        const auto render_height = known ? contract.render_height : get_ui(parameters, "Height");
+        const auto output_width = known ? contract.output_width : get_ui(parameters, "OutWidth");
+        const auto output_height = known ? contract.output_height : get_ui(parameters, "OutHeight");
+        if (!render_width || !render_height) return;
+        const auto projection = eye_identity_ngx_projection(parameters);
+        eye_identity_observe_passthrough(view,
+            eye_identity_subrects(parameters, render_width, render_height, output_width, output_height), projection);
+        if (known && eye_identity_gpu_enabled()) {
+            ID3D11Resource* depth{};
+            if (ngx_succeeded(parameters->Get("Depth", &depth)) && depth) {
+                std::uint32_t x{}, y{}, w{render_width}, h{render_height};
+                eye_identity_forward_window(view, projection, render_width, render_height, x, y, w, h);
+                eye_identity_gpu11_evaluation(context, view, depth, contract.depth_base_x + x, contract.depth_base_y + y,
+                    w, h, contract.depth_inverted);
+            }
+        }
+        eye_identity_evaluation_sampled = true;
+    } catch (...) {}
+}
 
 void note_d3d12_command_list_submission(
     ID3D12CommandQueue* const queue,

@@ -80,6 +80,9 @@ struct Device12 {
     ComPtr<ID3D12QueryHeap> timestamps; // optional: GPU cost only
     UINT64 base_bytes{};
     bool ok{};
+    // Pipelines are created on a thread of their own (about 100 ms on the
+    // first use); the device is used once this reads ready.
+    std::atomic<int> state{0}; // 0 creating, 1 ready, 2 failed
 };
 
 struct Job {
@@ -204,13 +207,8 @@ bool make_luma(Device12& d, unsigned index, unsigned width, unsigned height) {
     return true;
 }
 
-Device12* device_for(ID3D12Device* device) {
-    for (auto& d : devices) if (d->device.Get() == device) return d->ok ? d.get() : nullptr;
-    if (devices.size() >= 4U) return nullptr;
-    auto created = std::make_unique<Device12>();
-    auto& d = *created;
-    d.device = device;
-    devices.push_back(std::move(created));
+bool create_device_objects(Device12& d) {
+    auto* device = d.device.Get();
     D3D12_DESCRIPTOR_RANGE ranges[2]{};
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[0].NumDescriptors = 2U;
@@ -227,7 +225,7 @@ Device12* device_for(ID3D12Device* device) {
     ComPtr<ID3DBlob> blob, errors;
     if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors)) ||
         FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&d.root))))
-        return nullptr;
+        return false;
     const std::array<d3d_shaders::ShaderBytecode, pipe_count> code{d3d_shaders::eyeid_depth,
         d3d_shaders::eyeid_disparity, d3d_shaders::eyeid_gradient, d3d_shaders::eyeid_luma,
         d3d_shaders::eyeid_mv_sample, d3d_shaders::eyeid_mv_vote, d3d_shaders::eyeid_ncc};
@@ -235,13 +233,13 @@ Device12* device_for(ID3D12Device* device) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
         pd.pRootSignature = d.root.Get();
         pd.CS = {code[i].data, code[i].size};
-        if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&d.pipes[i])))) return nullptr;
+        if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&d.pipes[i])))) return false;
     }
     D3D12_DESCRIPTOR_HEAP_DESC hd{};
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     hd.NumDescriptors = block_count * descriptors_per_block;
     hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-    if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&d.heap)))) return nullptr;
+    if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&d.heap)))) return false;
     d.increment = device->GetDescriptorHandleIncrementSize(hd.Type);
     bool ok = make_buffer(device, depth_bytes, D3D12_HEAP_TYPE_DEFAULT, d.depth[0]) &&
         make_buffer(device, depth_bytes, D3D12_HEAP_TYPE_DEFAULT, d.depth[1]) &&
@@ -253,7 +251,7 @@ Device12* device_for(ID3D12Device* device) {
         make_buffer(device, 64U, D3D12_HEAP_TYPE_DEFAULT, d.stamps) &&
         make_buffer(device, readback_bytes, D3D12_HEAP_TYPE_READBACK, d.readback);
     for (auto& g : d.grad) ok = ok && make_buffer(device, grad_bytes, D3D12_HEAP_TYPE_DEFAULT, g);
-    if (!ok) return nullptr;
+    if (!ok) return false;
     d.ok = true;
     D3D12_QUERY_HEAP_DESC qd{};
     qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
@@ -262,8 +260,48 @@ Device12* device_for(ID3D12Device* device) {
     d.base_bytes = 2U * depth_bytes + 2U * samples_bytes + disparity_bytes + votes_bytes + ncc_bytes + 64U + readback_bytes +
         4U * grad_bytes;
     cost.private_bytes.store(d.base_bytes, std::memory_order_relaxed);
-    trace_event("EYEID GPU D3D12 ready device=%p", device);
-    return &d;
+    return true;
+}
+
+struct DeviceStart { Device12* d; HMODULE module; };
+DWORD WINAPI create_device_thread(void* parameter) {
+    const std::unique_ptr<DeviceStart> start(static_cast<DeviceStart*>(parameter));
+    const auto begin = now_ns();
+    bool ok{};
+    try { ok = create_device_objects(*start->d); } catch (...) { ok = false; }
+    start->d->state.store(ok ? 1 : 2, std::memory_order_release);
+    if (ok) trace_event("EYEID GPU D3D12 ready device=%p setup_ms=%.1f (own thread)", start->d->device.Get(),
+        static_cast<double>(now_ns() - begin) / 1e6);
+    else trace_event("EYEID GPU D3D12 setup failed device=%p", start->d->device.Get());
+    const HMODULE module = start->module;
+    if (module) FreeLibraryAndExitThread(module, 0U);
+    return 0U;
+}
+
+// The device's objects once they are ready; null while they are still being
+// created (the first call starts that) or when creation failed.
+Device12* device_for(ID3D12Device* device) {
+    for (auto& d : devices)
+        if (d->device.Get() == device) return d->state.load(std::memory_order_acquire) == 1 ? d.get() : nullptr;
+    if (devices.size() >= 4U) return nullptr;
+    auto created = std::make_unique<Device12>();
+    created->device = device;
+    auto* d = created.get();
+    devices.push_back(std::move(created));
+    // The thread holds a reference on this module so it cannot be unloaded
+    // under it; devices are never removed, so d stays valid.
+    HMODULE module{};
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&create_device_thread), &module);
+    auto* start = new DeviceStart{d, module};
+    if (const HANDLE thread = CreateThread(nullptr, 0U, &create_device_thread, start, 0U, nullptr)) {
+        CloseHandle(thread);
+        return nullptr;
+    }
+    delete start;
+    if (module) FreeLibrary(module);
+    const bool ok = create_device_objects(*d);
+    d->state.store(ok ? 1 : 2, std::memory_order_release);
+    return ok ? d : nullptr;
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE descriptor(Device12& d, Block block, unsigned index) {
@@ -661,7 +699,13 @@ void finalize_locked(bool timed_out = false) {
 }
 void finalize_body_locked() {
     cycle.finalized = true;
-    const bool calibrated = cycle.calibrated;
+    // GPU results say which view is left; compare them with the assignment
+    // of now, which the vote may have changed since frame 1.
+    bool calibrated_a{}, calibrated_b{};
+    cycle.assigned_a = eye_identity_assigned_eye_for(cycle.view_a, &calibrated_a);
+    cycle.assigned_b = cycle.view_b ? eye_identity_assigned_eye_for(cycle.view_b, &calibrated_b) : -1;
+    const bool calibrated = calibrated_a && calibrated_b;
+    bool decided{}, disagreed{};
     if (cycle.recorded[region_disparity]) {
         int left = -1;
         bool shared{};
@@ -680,7 +724,9 @@ void finalize_body_locked() {
                     disparity.near_tiles, left, shared ? 1 : 0, cycle.assigned_a);
         }
         if (shared) eye_identity_note_shared_camera();
-        else eye_identity_note_pair(EyeIdentitySignal::depth_disparity, left, cycle.assigned_a, cycle.assigned_b, calibrated);
+        else disagreed |= eye_identity_note_pair(EyeIdentitySignal::depth_disparity, left, cycle.assigned_a,
+            cycle.assigned_b, calibrated);
+        decided |= left >= 0;
     }
     if (cycle.recorded[region_grad_a] && cycle.recorded[region_grad_b]) {
         int left = -1;
@@ -712,7 +758,9 @@ void finalize_body_locked() {
             const int eye_a = eye_from_thumbnail_scores(scores);
             left = eye_a < 0 ? -1 : eye_a;
         }
-        eye_identity_note_pair(EyeIdentitySignal::thumbnail_match, left, cycle.assigned_a, cycle.assigned_b, calibrated);
+        disagreed |= eye_identity_note_pair(EyeIdentitySignal::thumbnail_match, left, cycle.assigned_a,
+            cycle.assigned_b, calibrated);
+        decided |= left >= 0;
     }
     if (cycle.recorded[region_votes]) {
         std::array<int, 2> votes{-1, -1};
@@ -734,6 +782,9 @@ void finalize_body_locked() {
                 calibrated);
         }
     }
+    // The motion vector vote holds for either eye assignment, so only depth
+    // and image match make a cycle count for ending a burst.
+    eye_identity_burst.cycle_finished(decided, disagreed, GetTickCount64());
 }
 
 void read_job_locked(Job& job) {
@@ -807,8 +858,9 @@ void collect_locked(std::uint64_t now, bool present) {
     if (!cycle.finalized) {
         bool pending{};
         for (const auto& job : jobs) pending |= job.cycle == cycle.id;
-        // Submitted eyes are wanted only for a short while after frame 1.
-        if (!pending && now - cycle.started_ms > 400U) finalize_locked();
+        // Done once nothing more can arrive: frame 2 and the submitted eyes
+        // are wanted only for a short while after frame 1.
+        if (!pending && (!schedule.waiting(now) || now - cycle.started_ms > 400U)) finalize_locked();
         else if (now - cycle.started_ms > 3000U) finalize_locked(pending);
     }
 }
@@ -822,19 +874,24 @@ void evaluation_body(const EyeIdentityGpuEvaluation12& e) {
     std::lock_guard lock(mutex);
     const auto now = GetTickCount64();
     collect_locked(now, false);
+    auto* d = device_for(device.Get());
+    if (!d) return;
     const bool idle = cycle.finalized && jobs.empty();
-    const auto step = schedule.on_evaluation(e.view, e.output_width, e.output_height, now, idle);
+    const auto step = schedule.on_evaluation(e.view, e.output_width, e.output_height, now, idle,
+        eye_identity_burst.active(now));
     if (step == EyeIdentityGpuStep::none) return;
+    if (step == EyeIdentityGpuStep::abandon) {
+        // View A again without B: this cycle ends quietly, nothing recorded
+        // for it is counted, and the next starts once A's work is done.
+        if (!cycle.recorded[region_disparity] && !cycle.recorded[region_grad_b]) cycle.finalized = true;
+        return;
+    }
     if (device_lost(device.Get())) return;
     const auto record_start = now_ns();
-    auto* d = device_for(device.Get());
-    if (!d) { schedule.cancel(); return; }
     bool calibrated{};
     std::vector<unsigned> spans;
     switch (step) {
     case EyeIdentityGpuStep::first_a: {
-        // View A again without B: this cycle ends quietly, nothing recorded
-        // for it is counted.
         if (cycle.id == schedule.cycle()) { schedule.cancel(); return; }
         cycle = {};
         cycle.id = schedule.cycle();

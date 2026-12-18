@@ -104,17 +104,27 @@ void apply_gaze_previews(Settings& settings, DlssViewId view_id) noexcept;
 [[nodiscard]] std::string gaze_input_diagnostics_json(const CheekyGazeInputDiagnosticsV1& input);
 void forget_gaze_view(DlssViewId view_id) noexcept;
 void reset_gaze_foveation() noexcept;
-// Shadow eye identity counters, one set per signal, against the active eye
-// assignment. Diagnostic only; never changes a mapping.
+// Eye identity counters, one set per signal, against the active eye
+// assignment, then the combined vote, bursts and the GPU cost.
 [[nodiscard]] std::string eye_identity_shadow_summary();
 // Host released (submitted) eye images: bit 0 left, bit 1 right, both for one
-// side-by-side image. qpc is QueryPerformanceCounter; 0 means now. Shadow only.
+// side-by-side image. qpc is QueryPerformanceCounter; 0 means now.
 void eye_identity_note_release(std::uint32_t eye_mask, std::uint64_t qpc = 0) noexcept;
-// Verdicts from asynchronous (GPU) signals. eye/left -1 abstains.
-void eye_identity_note_verdict(EyeIdentitySignal signal, std::uint64_t view, std::uint64_t key, int eye,
+// Verdicts from asynchronous (GPU) signals. eye/left -1 abstains. Return true
+// when the verdict was against the current assignment.
+bool eye_identity_note_verdict(EyeIdentitySignal signal, std::uint64_t view, std::uint64_t key, int eye,
     int assigned, bool calibrated) noexcept;
-void eye_identity_note_pair(EyeIdentitySignal signal, int left, int assigned_first, int assigned_second,
+bool eye_identity_note_pair(EyeIdentitySignal signal, int left, int assigned_first, int assigned_second,
     bool calibrated) noexcept;
+// A DLSS evaluation that Cheeky does not reconstruct (its SR is off): keeps the
+// evaluation-order eye roles and the per-evaluation checks running.
+void eye_identity_observe_passthrough(DlssViewId view_id, const EyeIdentitySubrects& subrects,
+    const GazeProjection& ngx_projection) noexcept;
+// Depth region for the GPU checks without a foveated crop: half of the image
+// per axis around this view's forward point (from the game's projection, or
+// the headset's for its assigned eye), so far content lines up between eyes.
+bool eye_identity_forward_window(DlssViewId view_id, const GazeProjection& ngx_projection, std::uint32_t width,
+    std::uint32_t height, std::uint32_t& x, std::uint32_t& y, std::uint32_t& w, std::uint32_t& h) noexcept;
 void eye_identity_note_shared_camera() noexcept;
 // Current assignment of a view as the ledger sees it: 0/1, or -1 unassigned.
 [[nodiscard]] int eye_identity_assigned_eye_for(DlssViewId view_id, bool* calibrated = nullptr) noexcept;

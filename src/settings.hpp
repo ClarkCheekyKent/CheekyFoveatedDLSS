@@ -135,10 +135,12 @@ struct Settings {
     bool invert_stereo_x_offset{false};
     bool auto_stereo_alignment{true};
     bool eye_calibration_continuous{false};
-    // Shadow eye identity GPU signals (depth disparity, thumbnails, motion
-    // vectors). Diagnostic only; off by default because they record work
-    // into the game's command lists.
+    // Eye identity GPU signals (depth disparity, thumbnails, motion vectors).
+    // They record a little work into the game's command lists.
     bool eye_identity_gpu{true};
+    // Off: the combined eye identity vote decides which DLSS view is which eye
+    // and no markers are drawn. On: pixel-marker calibration, as before.
+    bool eye_marker_calibration{false};
     EyeCalibrationMethod eye_calibration_method{EyeCalibrationMethod::automatic};
     // Learning is loaded explicitly and updated separately from editable UI drafts.
     unsigned eye_calibration_learned_method{}, eye_calibration_learned_sessions{};
@@ -253,6 +255,10 @@ struct Settings {
     return result;
 }
 
+// Marker calibration runs only when chosen and the eyes are not set by hand.
+[[nodiscard]] inline bool marker_calibration_wanted(const Settings& settings) noexcept {
+    return settings.eye_marker_calibration && !settings.manual_stereo_mapping;
+}
 inline bool uses_coordinated_center(const Settings& settings) noexcept {
     return settings.auto_stereo_alignment || settings.center_mode != FoveationCenterMode::fixed;
 }
@@ -326,6 +332,10 @@ struct StereoEyeAssignment {
     std::array<StereoSourceCrop, 2> source_crops{}; // Indexed by physical eye.
     // Changes only when the identity/transform changes, not on verification.
     std::uint64_t mapping_revision{};
+    // Evaluation-order roles: changes whenever a role gets another view or the
+    // vote swaps them. voted: the eye identity vote decided these roles.
+    std::uint64_t role_revision{};
+    bool voted{};
     bool quad_assigned{},quad_manual{};
     unsigned quad_view_index{~0U};
 };
@@ -346,6 +356,12 @@ EyeCalibrationMethod eye_calibration_selected_method() noexcept;
 void set_eye_calibration_learning(unsigned method, std::uint64_t signature, unsigned sessions) noexcept;
 std::uint64_t eye_calibration_learning_revision() noexcept;
 void clear_stereo_calibration() noexcept;
+// Eye identity vote on the evaluation-order roles. Both act only on the roles
+// of role_revision, without marker calibration, quad views or manual eyes.
+// Swap returns the new role revision, or 0 when nothing changed.
+std::uint64_t swap_stereo_eye_roles(std::uint64_t role_revision) noexcept;
+bool confirm_stereo_eye_roles(std::uint64_t role_revision) noexcept;
+[[nodiscard]] bool eye_identity_vote_allowed() noexcept;
 
 // Settings for the game's DLSS passes. With Universal DLSS 5 selected, NR
 // reads as disabled here; the OpenXR layer evaluates it instead.

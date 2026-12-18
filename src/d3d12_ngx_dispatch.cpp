@@ -1,4 +1,5 @@
 #include "d3d12_ngx_dispatch.hpp"
+#include "eye_identity_gpu.hpp"
 #include "fg_capture.hpp"
 #include "fg_sr_region.hpp"
 #include <atomic>
@@ -234,13 +235,19 @@ NgxResult dispatch_d3d12_ngx_evaluation(
         if (afw_reject_core_reentry()) return 0xBAD00007U;
         const bool independent = !d3d12_ngx_interception_active();
         AfwCoreScope core(call);
+        const EyeIdentitySampleScope eye_identity_sample;
         const auto result = original(call.command_list, call.handle, call.parameters, call.callback);
         if (independent && !core.seen) {
             // MSFS also uses native NGX feature 11 (DLSS Frame Generation).
             // Its EvaluateFeature is NOT an SR eye and must never be recorded
             // as a guide: it may run on another queue and exhaust all 24 slots.
-            if (fg_is_registered_sr_feature(call.handle))
+            if (fg_is_registered_sr_feature(call.handle)) {
                 fg_publish_ngx(call.command_list, call.handle, call.parameters, result);
+                // Eye identity at the same point, for evaluations Cheeky's SR
+                // does not reconstruct.
+                if (!eye_identity_sample.sampled())
+                    eye_identity_after_ngx12(call.command_list, call.handle, call.parameters, result);
+            }
         }
         return result;
     }
@@ -249,15 +256,22 @@ NgxResult dispatch_d3d12_ngx_evaluation(
     if (!d3d12_ngx_interception_active() && !afw_claim_lower_evaluation()) {
         if (skipped) skipped(call);
         fg_sr_begin_evaluation(reinterpret_cast<std::uintptr_t>(call.handle));
+        const EyeIdentitySampleScope eye_identity_sample;
         const auto result = original(call.command_list, call.handle, call.parameters, call.callback);
         fg_publish_ngx(call.command_list, call.handle, call.parameters, result);
+        if (!eye_identity_sample.sampled())
+            eye_identity_after_ngx12(call.command_list, call.handle, call.parameters, result);
         return result;
     }
     D3D12NgxInterceptionScope scope;
     if (scope.outermost() && processor != nullptr) {
         fg_sr_begin_evaluation(reinterpret_cast<std::uintptr_t>(call.handle));
+        const EyeIdentitySampleScope eye_identity_sample;
         const auto result = processor(call, original, context);
         fg_publish_ngx(call.command_list, call.handle, call.parameters, result);
+        // With Cheeky's SR on, its pass sampled already; otherwise sample here.
+        if (!eye_identity_sample.sampled())
+            eye_identity_after_ngx12(call.command_list, call.handle, call.parameters, result);
         return result;
     }
     return original(call.command_list, call.handle, call.parameters, call.callback);

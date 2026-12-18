@@ -431,6 +431,40 @@ inline void eye_identity(Group& g, std::string_view summary) {
         const auto line = summary.substr(start, end - start);
         start = end + 1;
         const auto name = line.substr(0, line.find(' '));
+        const auto word = [&](std::string_view key) {
+            const auto at = line.find(std::string(" ") + std::string(key) + "=");
+            if (at == std::string_view::npos) return std::string_view{};
+            const auto value = line.substr(at + key.size() + 2);
+            return value.substr(0, value.find(' '));
+        };
+        if (name == "vote") {
+            title();
+            const auto decision = word("decision");
+            g.add("  Decision", std::string(word("mode") == "markers" ? "Markers decide; checks would " : "Checks: ") +
+                (decision == "swap" ? "swap the eyes" : decision == "keep" ? "keep the eyes" : "not sure yet"));
+            g.add("  Vote by group", print("Image %.1f, scene %.1f, camera %.1f\nLayout %.1f, order %.1f\nTotal %.1f (swap above 3, keep below -3)",
+                summary_field(line, "image"), summary_field(line, "scene"), summary_field(line, "camera"),
+                summary_field(line, "layout"), summary_field(line, "order"), summary_field(line, "total")));
+            g.add("  Swaps / kept", print("%.0f / %.0f", summary_field(line, "swaps"), summary_field(line, "confirms")));
+            if (summary_field(line, "would_swap") > 0) g.add("  Would have swapped", print("%.0f", summary_field(line, "would_swap")));
+            g.add("  Not counted while settling", print("%.0f", summary_field(line, "settle_skipped")));
+            continue;
+        }
+        if (name == "burst") {
+            title();
+            g.add("  Fast checks (bursts)", print("%.0f, %.0f cycles%s\nSettled %.0f, ran out %.0f",
+                summary_field(line, "count"), summary_field(line, "cycles"), summary_field(line, "active") > 0 ? ", running now" : "",
+                summary_field(line, "settled"), summary_field(line, "timeouts")));
+            g.add("  Time to settle", print("%.0f ms avg, %.0f max, %.0f last", summary_field(line, "settle_ms_avg"),
+                summary_field(line, "settle_ms_max"), summary_field(line, "settle_ms_last")));
+            if (summary_field(line, "swap_ms_last") >= 0 && summary_field(line, "swap_ms_max") > 0)
+                g.add("  Start to swap", print("%.0f ms avg, %.0f max, %.0f last", summary_field(line, "swap_ms_avg"),
+                    summary_field(line, "swap_ms_max"), summary_field(line, "swap_ms_last")));
+            g.add("  Started by", print("Disagreement %.0f, new DLSS %.0f\nDLSS released %.0f, size %.0f, new mapping %.0f",
+                summary_field(line, "trigger_disagreement"), summary_field(line, "trigger_created"),
+                summary_field(line, "trigger_released"), summary_field(line, "trigger_size"), summary_field(line, "trigger_remap")));
+            continue;
+        }
         if (name == "gpu_cost") {
             const auto rest = line.substr(line.find(' ') + 1);
             const auto part = rest.substr(rest.find(' ') + 1);
@@ -458,6 +492,7 @@ inline void eye_identity(Group& g, std::string_view summary) {
             if (agree + disagree + none + unassigned <= 0) break; // never had an input
             title();
             std::string text = print("%.0f / %.0f\n%.0f, %.0f", agree, disagree, none, unassigned);
+            if (const double weight = summary_field(line, "weight"); weight > 0) text += print("\nWeight %.2f", weight);
             const double calibrated = summary_field(line, "calibrated_agree") + summary_field(line, "calibrated_disagree");
             if (calibrated > 0)
                 text += print("\nWith calibration %.0f / %.0f", summary_field(line, "calibrated_agree"), summary_field(line, "calibrated_disagree"));
