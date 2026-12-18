@@ -44,7 +44,7 @@ std::atomic<std::uint32_t> height_offset_bits{0xBEE66666U};
 std::atomic<bool> invert_stereo_x_offset{false};
 std::atomic<bool> auto_stereo_alignment{true};
 std::atomic<bool> eye_calibration_continuous{false};
-std::atomic<bool> eye_identity_gpu{false};
+std::atomic<bool> eye_identity_gpu{true};
 std::atomic<unsigned> calibration_method{};
 unsigned learned_method{}, learned_sessions{};
 std::uint64_t learned_signature{};

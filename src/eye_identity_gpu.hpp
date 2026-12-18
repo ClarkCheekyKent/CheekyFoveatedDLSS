@@ -10,7 +10,7 @@
 
 namespace cheeky::foveated_dlss {
 // Shadow eye identity GPU signals: depth disparity, thumbnail match and the
-// motion vector vote. Off unless Settings::eye_identity_gpu is set. All work is
+// motion vector vote. On unless Settings::eye_identity_gpu is cleared. All work is
 // low rate, bounded, recorded only when its private resources are idle and
 // read back without ever waiting for the GPU. Results only feed the ledger.
 

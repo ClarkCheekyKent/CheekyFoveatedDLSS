@@ -138,7 +138,7 @@ struct Settings {
     // Shadow eye identity GPU signals (depth disparity, thumbnails, motion
     // vectors). Diagnostic only; off by default because they record work
     // into the game's command lists.
-    bool eye_identity_gpu{false};
+    bool eye_identity_gpu{true};
     EyeCalibrationMethod eye_calibration_method{EyeCalibrationMethod::automatic};
     // Learning is loaded explicitly and updated separately from editable UI drafts.
     unsigned eye_calibration_learned_method{}, eye_calibration_learned_sessions{};

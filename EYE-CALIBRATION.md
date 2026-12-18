@@ -315,7 +315,7 @@ CPU signals, on every graphics API:
   on both eyes, each later evaluation of that handle is predicted as the
   opposite of the last released eye.
 
-GPU signals, off unless `EyeIdentityGpu=1` (default `0`; a debug setting in
+GPU signals, on unless `EyeIdentityGpu=0` (default `1`; a debug setting in
 UEVR). They record a few small compute passes into the game's own command
 list at most once every 750 ms, only while the previous sample's
 private resources are idle, and read results back later without ever waiting
