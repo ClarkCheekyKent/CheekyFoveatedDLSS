@@ -522,22 +522,20 @@ This path creates no D3D12 device or bridge and does not query DLSS-G capability
 Choosing DLSS for either active region retains the D3D12 processing path. The
 separate DX11-to-DX12 SR transport still applies when DLSS-NR needs it.
 
-### Experimental quad-view publication in Zero Caliber 2
+### Quad views in Zero Caliber 2
 
-In Cheeky Companion, select Zero Caliber 2 and open **Headset → Quad views**.
-Enable **Allow quad-view publication if supported** and restart the game with
-Pimax OpenXR and Pimax Quad Views enabled. The game renders stereo. Cheeky
-publishes two wide views and two fixed focus views to the runtime, including
-while FG is off. The publication toggle applies when the game starts a VR
-session. Change **Frame Gen → Periphery → Scale** during play to resize the
-wide views in both dimensions, including with FG off. The focus views use
-the pixels in their source crop. Each view is capped by
-the runtime's maximum. For generated frames, use **Optiflow** at **2×**.
-For DLSS 5 with quad publication, use the **Headset image** processing order.
-With Frame Gen off, Cheeky processes and publishes each native frame. With
-2× Optiflow on, DLSS 5 runs before interpolation. Both modes use the D3D12
-bridge and submit through the same four Pimax swapchains. The
-`QUAD-OUTPUT presenter=D3D12-bridge` log shows which mode is selected.
+Cheeky uses quad views by default in Zero Caliber 2 with DirectX 11 and
+Pimax OpenXR when Pimax Quad Views are enabled. **Allow quad views** under
+**Headset → Quad views** takes effect at the next VR session.
+
+**Wide-view scale** and **Frame Gen → Periphery → Scale** share one setting.
+It changes the width and height of both wide views during play, including with
+Frame Gen off. Lower values save VRAM and reduce peripheral detail. The focus
+views keep the resolution of their source crop.
+
+Quad views support **2× Optiflow**. **Headset image** DLSS 5 works with Frame
+Gen off and with 2× Optiflow. In the combined mode, DLSS 5 processes the game
+frame before interpolation.
 
 For the VRAM comparison, relaunch for each combination of stereo or quad
 publication and FG on or off. Keep the scene, render resolution, and refresh

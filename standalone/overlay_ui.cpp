@@ -1106,8 +1106,10 @@ void fg_percent(const char* label, std::uint32_t& value) {
 
 void draw_fg(Settings& settings, std::string_view snapshot, bool dx11) {
     // Game-composited quad views submit stereo, so they keep the stereo FG controls.
-    const bool outer_guides=flag(member(snapshot,"quad_views"),"fg_outer_guides");
-    const bool quad=flag(member(snapshot,"quad_views"),"active")&&!outer_guides;
+    const auto quad_views = member(snapshot, "quad_views");
+    const bool outer_guides = flag(quad_views, "fg_outer_guides");
+    const bool quad = flag(quad_views, "active") && !outer_guides;
+    const bool quad_publication = !member(quad_views, "published").empty();
     if(quad&&settings.fg.peripheral_method==0)settings.fg.peripheral_method=2;
     auto& s = settings.fg;
     // Universal DLSS 5 routes D3D11 FG through the layer's DX12 bridge.
@@ -1219,6 +1221,10 @@ void draw_fg(Settings& settings, std::string_view snapshot, bool dx11) {
     if(!quad){
     ImGui::Checkbox("Foveated frame generation", &s.foveated);
     }
+    if (quad_publication) {
+        fg_percent("Wide-view scale", s.peripheral_percent);
+        ImGui::TextWrapped("Changes both wide views. Shared with the Headset and Frame Gen tabs in Companion.");
+    }
     if (s.foveated||quad) {
         if(!quad){
         ImGui::Checkbox("Match DLSS-SR foveation region", &s.match_sr_region);
@@ -1240,7 +1246,7 @@ void draw_fg(Settings& settings, std::string_view snapshot, bool dx11) {
             slider("FG transition width", s.feather, 0.F, .3F);
         }
         }
-        fg_percent("FG periphery scale", s.peripheral_percent);
+        if (!quad_publication) fg_percent("FG periphery scale", s.peripheral_percent);
         method_combo("FG periphery",s.peripheral_method,true,quad);
         if(cheeky_fg_optical(runs(s.peripheral_method))){
             combo("Periphery optical flow preset",s.optical.peripheral_preset,"Slow (quality)\0Medium\0Fast (performance)\0");

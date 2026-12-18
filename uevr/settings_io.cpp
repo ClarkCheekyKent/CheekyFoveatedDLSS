@@ -174,6 +174,7 @@ bool read_settings_file(const std::filesystem::path& path, Settings& s, std::str
     candidate.d3d12_lower_hook = true; // Older files use the new lower-hook default.
     candidate.manual_stereo_mapping = false;
     candidate.manual_stereo_right_first = false;
+    candidate.quad_publication = cheeky::quad_publication::enabled_by_default;
     candidate.quad_manual_assignment=false;candidate.quad_show_numbers=false;
     candidate.quad_saved_roles={};candidate.quad_saved_source_count=0;
     candidate.independent_openxr_gaze = false;

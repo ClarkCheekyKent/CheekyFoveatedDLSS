@@ -138,9 +138,11 @@ void refresh_shown() {
     const auto found = app.details.find(app.selected);
     const auto* game = current_game();
     const bool uevr = game && !game->uevr.empty();
-    if (found == app.details.end()) { app.update_shown({.uevr = uevr}); return; }
+    const bool quad_publication_game = game &&
+        _wcsicmp(game->executable.c_str(), cheeky::quad_publication::supported_executable) == 0;
+    if (found == app.details.end()) { app.update_shown({.uevr = uevr, .quad_publication_game = quad_publication_game}); return; }
     const auto& details = found->second;
-    app.update_shown({details.ray_reconstruction, details.dx11, details.hdr, (details.dlss.parts & dlss_ray_reconstruction) != 0, details.no_dlss(), details.show_all, uevr});
+    app.update_shown({details.ray_reconstruction, details.dx11, details.hdr, (details.dlss.parts & dlss_ray_reconstruction) != 0, details.no_dlss(), details.show_all, uevr, quad_publication_game});
 }
 void search_dlss(bool again) {
     const auto* game = current_game();

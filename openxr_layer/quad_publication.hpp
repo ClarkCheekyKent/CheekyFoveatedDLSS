@@ -1,6 +1,7 @@
 #pragma once
 
 #include "quad_capture.hpp"
+#include "../shared/quad_publication_settings.hpp"
 
 namespace cheeky::quad_publication {
 

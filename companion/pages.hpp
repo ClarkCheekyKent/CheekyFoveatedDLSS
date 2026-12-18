@@ -29,6 +29,8 @@ inline constexpr char live[] = "@live", // The game answers.
     afw[] = "@afw", // As above, and UEVR's AFW rendering is on, or may be when the game does not run.
     quad[] = "@quad", // The running game draws separate center views.
     quad_fg[] = "@quad_fg", // As above, and Frame Gen works on each of them.
+    quad_publication_game[] = "@quad_publication_game", // The game supports stereo-to-quad publication on Pimax.
+    quad_publication_active[] = "@quad_publication_active",
     full_crop[] = "@full_crop"; // Automatic eye calibration has arrived at the full search.
 inline std::string view(int number) { return "@view" + std::to_string(number); } // The role of view 1 to 8; absent: no such view.
 }
@@ -128,6 +130,8 @@ inline constexpr Option nr_depth_direction[]{{0, L"From the game"}, {1, L"Normal
 
 // Controls that are a part of a setting, or change several.
 namespace parts {
+inline int read_periphery_scale(const Values& v) { return static_cast<int>(value_of(v, "FgPeripheralPercent")); }
+inline void write_periphery_scale(Values& v, int percent) { v["FgPeripheralPercent"] = percent; }
 inline constexpr char center[] = "FgCenterMethod", periphery[] = "FgPeripheralMethod";
 inline int fg_type(unsigned method) { return method == cheeky_fg_dlss ? 0 : method == cheeky_fg_previous ? 4 : static_cast<int>(method - 1) / 4 + 1; }
 inline int fg_interpolation(unsigned method) { return cheeky_fg_shader(method) ? static_cast<int>(method - 1) % 4 : 2; }
@@ -175,7 +179,11 @@ inline bool quad_fg(V v) { return is_on(v, fact::quad_fg); }
 inline bool not_quad_fg(V v) { return !quad_fg(v); }
 // With separate center views, the outer ones always are the periphery.
 inline bool fg_foveated(V v) { return is_on(v, "FgFoveated") || quad_fg(v); }
-inline bool fg_periphery_scale(V v) { return fg_foveated(v) || is_on(v, "QuadPublication"); }
+inline bool quad_publication_game(V v) { return is_on(v, fact::quad_publication_game); }
+inline bool quad_publication_scale(V v) {
+    return is_on(v, fact::quad_publication_active) || (quad_publication_game(v) && is_on(v, "QuadPublication"));
+}
+inline bool fg_periphery_scale(V v) { return fg_foveated(v) || quad_publication_scale(v); }
 inline bool fg_region(V v) { return fg_foveated(v) && !quad_fg(v); }
 inline bool fg_own_region(V v) { return fg_region(v) && !is_on(v, "FgMatchSrRegion"); }
 inline bool dlssg(V v) { return method_of(v, "FgCenterMethod") == 0 || (fg_foveated(v) && method_of(v, "FgPeripheralMethod") == 0); }
@@ -328,6 +336,7 @@ inline const std::vector<Row>& frame_gen() {
         part(choice("FgPeripheralMethod.interpolation", L"Method", choices::fg_interpolation, L"", shown::periphery_shader),
             read_interpolation<periphery>, write_interpolation<periphery>),
         choice("FgPeripheralPercent", L"Scale", choices::quarter, L"", shown::fg_periphery_scale),
+        when(shown::quad_publication_scale, note(L"This also sets the wide-view scale in Headset.")),
         choice("FgOpticalPeripheralPreset", L"Optical flow", choices::flow_speed, L"", shown::periphery_flow),
         choice("FgOpticalPeripheralPercent", L"Optical flow resolution", choices::quarter, L"", shown::periphery_flow),
         toggle("FgMatchSrRegion", L"Use the shared focus area", L"", shown::fg_region),
@@ -444,8 +453,11 @@ inline const std::vector<Row>& headset() {
         slider("HeightOffset", L"Height offset", -1, 1, .01F, Unit::offset, L"", shown::fixed_manual),
         slider("XOffset", L"Stereo offset", -1, 1, .01F, Unit::offset, L"", shown::stereo_offset),
         heading(L"Quad views"),
-        toggle("QuadPublication", L"Allow quad-view publication if supported",
-            L"Experimental for Zero Caliber 2 on Pimax OpenXR (DX11). Applies when VR starts. The Frame Gen periphery scale resizes wide views during play."),
+        toggle("QuadPublication", L"Allow quad views",
+            L"Uses four views with Pimax OpenXR in DirectX 11. Takes effect the next time VR starts.", shown::quad_publication_game),
+        part(choice("FgPeripheralPercent.headset", L"Wide-view scale", choices::quarter,
+            L"Scales the width and height of both wide views during play. Lower values save VRAM and reduce peripheral detail. Shared with Frame Gen.",
+            shown::quad_publication_scale), parts::read_periphery_scale, parts::write_periphery_scale),
         when(shown::quad, note(L"This game draws four views: a wide one and a sharp center one for each eye. Cheeky has to know which is which.")),
         info("@quad_status", L"Assignment", {}, shown::quad),
         toggle("ShowQuadViewNumbers", L"Show view numbers", L"Prints each view's number in the headset.", shown::quad),

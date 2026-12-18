@@ -1,6 +1,6 @@
 // Included with the layer session and swapchain state in scope.
 bool zero_caliber_publication_host() noexcept {
-    static const bool match = quad_capture_executable(L"ZeroCaliber_2-Win64-Shipping.exe");
+    static const bool match = quad_capture_executable(cheeky::quad_publication::supported_executable);
     return match;
 }
 
@@ -14,9 +14,10 @@ bool quad_publication_requested() noexcept {
     if (!zero_caliber_publication_host()) return false;
     try {
         const auto path = quad_publication_profile();
-        if (path.empty()) return false;
+        if (path.empty()) return cheeky::quad_publication::enabled_by_default;
         wchar_t value[8]{};
-        GetPrivateProfileStringW(L"CheekyFoveatedDLSS", L"QuadPublication", L"0", value, unsigned(std::size(value)), path.c_str());
+        const auto* fallback = cheeky::quad_publication::enabled_by_default ? L"1" : L"0";
+        GetPrivateProfileStringW(L"CheekyFoveatedDLSS", L"QuadPublication", fallback, value, unsigned(std::size(value)), path.c_str());
         return std::wcscmp(value, L"1") == 0 || _wcsicmp(value, L"true") == 0;
     } catch (...) { return false; }
 }

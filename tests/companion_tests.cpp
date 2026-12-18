@@ -85,7 +85,27 @@ void run_companion_publication_test() {
     require(!read_status(R"({"protocol":1})").quad_output &&
         !read_status(R"({"protocol":1,"quad_views":{"published":[{"width":1713,"height":1375}]}})").quad_output,
         "The preview only shows a complete submitted quad layout");
-    std::puts("PASS Companion quad output resolution snapshot");
+
+    const auto row = [](const std::vector<Row>& rows, std::string_view key) -> const Row& {
+        for (const auto& entry : rows) if (entry.key && key == entry.key) return entry;
+        throw std::runtime_error("No row " + std::string(key));
+    };
+    const auto& toggle = row(rows::headset(), "QuadPublication");
+    const auto& headset_scale = row(rows::headset(), "FgPeripheralPercent.headset");
+    const auto& fg_scale = row(rows::frame_gen(), "FgPeripheralPercent");
+    auto values = settings_values(Settings{});
+    values["FgEnabled"] = values["FgFoveated"] = 0;
+    require(!is_shown(toggle, values, true) && !is_shown(headset_scale, values, true),
+        "Other games hide the publication controls");
+    values[fact::quad_publication_game] = 1;
+    require(is_on(values, toggle.key) && is_shown(headset_scale, values, true) && is_shown(fg_scale, values, true),
+        "Quad views default on and expose both scales with Frame Gen off");
+    headset_scale.write(values, 25);
+    require(row_value(fg_scale, values) == 25, "Editing Headset updates the Frame Gen scale");
+    values[fg_scale.key] = 75;
+    require(row_value(headset_scale, values) == 75, "Editing Frame Gen updates the Headset scale");
+    require(!values.contains(headset_scale.key), "The alias does not create a second setting");
+    std::puts("PASS Companion quad output resolutions, default and linked scale controls");
 }
 
 void run_companion_test(const std::filesystem::path& bin, const std::filesystem::path& root) {

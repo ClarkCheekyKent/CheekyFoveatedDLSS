@@ -27,7 +27,7 @@ std::atomic<bool> enabled{true};
 std::atomic<bool> d3d12_lower_hook{true};
 std::atomic<bool> d3d11_use_d3d12_transport{false};
 std::atomic<bool> d3d12_quad_compose_wait{true};
-std::atomic<bool> quad_publication{};
+std::atomic<bool> quad_publication{cheeky::quad_publication::enabled_by_default};
 std::atomic<bool> peripheral_dlaa_enabled{true};
 std::atomic<std::uint32_t> peripheral_dlaa_scale_bits{0x3F400000U};
 std::atomic<std::uint32_t> center_preset{};
