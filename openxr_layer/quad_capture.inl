@@ -44,7 +44,7 @@ XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrLocateSpaces(XrSession session,const XrS
 
 XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEnumerateViewConfigurations(XrInstance instance,XrSystemId system,
     uint32_t capacity,uint32_t* count,XrViewConfigurationType* output) {
-    Dispatch dispatch;bool enabled{},prefer_quad{},stereo_application{};
+    Dispatch dispatch;bool enabled{},prefer_quad{};
     const auto finish=[&](XrResult result){
         const bool count_valid=count&&(XR_SUCCEEDED(result)||result==XR_ERROR_SIZE_INSUFFICIENT);
         log_startup("QUAD-CAPTURE enumerate_configurations instance=%p system=%llu capacity=%u result=%d count_valid=%u count=%u provider=%u prefer_quad=%u\n",
@@ -54,16 +54,13 @@ XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEnumerateViewConfigurations(XrInstance i
         return result;
     };
     {std::lock_guard lock(state_mutex);auto it=instances.find(instance);if(it==instances.end())return finish(XR_ERROR_HANDLE_INVALID);
-        dispatch=it->second.dispatch;enabled=it->second.quad_capture_enabled;prefer_quad=it->second.quad_capture_prefer_quad;
-        stereo_application=it->second.quad_output_host;}
+        dispatch=it->second.dispatch;enabled=it->second.quad_capture_enabled;prefer_quad=it->second.quad_capture_prefer_quad;}
     if(!dispatch.enumerate_view_configurations)return finish(XR_ERROR_FUNCTION_UNSUPPORTED);
-    if(!enabled&&!stereo_application)return finish(dispatch.enumerate_view_configurations(instance,system,capacity,count,output));
+    if(!enabled)return finish(dispatch.enumerate_view_configurations(instance,system,capacity,count,output));
     uint32_t n{};auto result=dispatch.enumerate_view_configurations(instance,system,0,&n,nullptr);if(XR_FAILED(result))return finish(result);
     std::vector<XrViewConfigurationType> values(n);
     if(n){result=dispatch.enumerate_view_configurations(instance,system,n,&n,values.data());if(XR_FAILED(result))return finish(result);
         if(n>values.size())return finish(XR_ERROR_RUNTIME_FAILURE);values.resize(n);}
-    if(stereo_application){std::erase(values,cheeky::quad_capture::configuration);
-        return finish(cheeky::quad_capture::enumerate(values,capacity,count,output));}
     if(std::find(values.begin(),values.end(),XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO)!=values.end()&&
        std::find(values.begin(),values.end(),cheeky::quad_capture::configuration)==values.end())values.push_back(cheeky::quad_capture::configuration);
     if(prefer_quad){const auto quad=std::find(values.begin(),values.end(),cheeky::quad_capture::configuration);

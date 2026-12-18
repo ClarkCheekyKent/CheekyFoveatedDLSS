@@ -8,6 +8,16 @@ inline std::unique_ptr<FrameBackend> make_frame_backend12(BufferedPresenter& hos
 inline std::unique_ptr<FrameBackend> make_frame_backend11(BufferedPresenter& host){return std::make_unique<BufferedBackend11>(host);}
 inline BufferedPresenter::BufferedPresenter():backend(make_frame_backend12(*this)){}
 
+inline bool BufferedPresenter::publish_quad(const Pair& pair,const std::array<Image,2>& images,
+    const XrCompositionLayerProjectionView* stereo,XrTime time,QuadViews11& views,FrameLayers& layers) {
+    if (!quad_publish12) return publish_quad11(pair,images,stereo,time,views,layers);
+    std::array<XrCompositionLayerProjectionView,2> auxiliary_views{};
+    // Generated storage may differ from the native display format (e.g. BGRA
+    // capture with RGBA inference). Both phases publish to the native format.
+    return backend->publish(pair,images,auxiliary_views,layers,false) &&
+        quad_publish12(images,pair.current,stereo,pair.space,time,views);
+}
+
 inline CheekyFgOverhead BufferedPresenter::overhead() const noexcept {
     auto result=extra_gpu;result.supported=1;
     if(native11){

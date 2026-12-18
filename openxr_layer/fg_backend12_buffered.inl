@@ -412,7 +412,7 @@ struct BufferedBackend12 final : FrameBackend {
     void begin_application_frame(bool measure) override {application_timer.begin(owner.producer,measure);}
     ApplicationTiming application_timing() const override {return application_timer.sample();}
     unsigned maximum_multiplier(const BufferedNative& frame) const override {
-        if(owner.quad_publish11)return 2u;
+        if(owner.has_quad_output())return 2u;
         const auto* payload=guides12(frame);
         return payload&&cheeky_fg_needs_ngx(payload->pair)?std::min(4u,owner.worker.max_generated_frames+1):4u;
     }
@@ -438,7 +438,7 @@ struct BufferedBackend12 final : FrameBackend {
         owner.subimages(job->layers,[&](XrSwapchainSubImage& sub){next_plans[sub.swapchain].full_required=true;return true;});
         owner.capture_plans=std::move(next_plans);
         job->latency_diagnostics=owner.latency_diagnostics!=0;
-        job->direct_output_mode=owner.quad_input||owner.quad_publish11||owner.runtime_queue?0u:owner.direct_output_mode.load();
+        job->direct_output_mode=owner.quad_input||owner.has_quad_output()||owner.runtime_queue?0u:owner.direct_output_mode.load();
         auto* c=owner.producer.begin(job->id,true);
         if(!c){
             if(inference_slot&&hookless_complete)hookless_complete(0);
@@ -455,12 +455,12 @@ struct BufferedBackend12 final : FrameBackend {
             }else {
                 const auto found=owner.captured.find(sub.swapchain);
                 if(found!=owner.captured.end()){
-                    // Full-swapchain capture is an ordinary full-eye
-                    // fallback, never repack it using stale cached crop.
-                    // The FG worker samples its full resolution directly.
-                    job->color[eye]=owner.producer.crop(*c,found->second,sub.imageRect,sub.imageArrayIndex);
+                    // Buffered native quad samples the submitted rect and slice
+                    // directly from the same snapshot as the fallback path.
+                    job->color[eye]=owner.native_quad_buffered?found->second:
+                        owner.producer.crop(*c,found->second,sub.imageRect,sub.imageArrayIndex);
                 }
-                if(job->color[eye])++owner.eye_crop_copies;
+                if(job->color[eye]&&!owner.native_quad_buffered)++owner.eye_crop_copies;
             }
             if(!job->color[eye]){good=false;break;}
             const auto token=owner.capture_tokens[sub.swapchain];
@@ -619,7 +619,7 @@ struct BufferedBackend12 final : FrameBackend {
         const std::shared_ptr<BufferedNative>& job,BufferedPair& pair,
         bool& reset_history,std::uint64_t& logged_samples,
         std::shared_ptr<BufferedDirectRequest>& direct_job) override {
-        pair.generated_count=std::clamp(job->multiplier,2u,owner.quad_publish11?2u:4u)-1;
+        pair.generated_count=std::clamp(job->multiplier,2u,owner.has_quad_output()?2u:4u)-1;
         GenerationOutcome total{true,true,false};
         for(unsigned index=0;index<pair.generated_count;++index){
             pair.generated_index=index;
@@ -647,7 +647,7 @@ struct BufferedBackend12 final : FrameBackend {
         CheekyNrUniversalOptionsV1 options;
         const bool requested=UniversalNr12::options(options);
         // Before this pair's first DLSS 5 work reaches the GPU.
-        owner.runtime_holds_context11.store(requested&&!owner.native_nr_only,std::memory_order_release);
+        owner.runtime_holds_context11.store((requested||owner.quad_publish11)&&!owner.native_nr_only,std::memory_order_release);
         if(!requested){universal_was_active=false;return;}
         CheekyNrUniversalStatusV1 status;
         if(owner.native_nr_only){options.share_optical=0;options.center_from_fg=0;}
@@ -933,7 +933,7 @@ struct BufferedBackend12 final : FrameBackend {
     bool publish(const BufferedPair& pair,const std::array<Image,2>& images,
         std::array<XrCompositionLayerProjectionView,2>& views,FrameLayers& layers,bool generated) override {
         std::vector<std::pair<Chain*,Image>> batch;
-        for(unsigned eye=0;eye<2&&!owner.quad_publish11;++eye) {
+        for(unsigned eye=0;eye<2&&!owner.has_quad_output();++eye) {
             auto& chain=owner.scene_chains[eye];
             if(!(generated&&pair.direct_xr)){if(!owner.ensure_chain(chain,images[eye],true))return false;batch.push_back({&chain,images[eye]});}
             views[eye].type=XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;views[eye].next=nullptr;
@@ -984,7 +984,7 @@ struct BufferedBackend12 final : FrameBackend {
         owner.flush_runtime_work();return result;
     }
     bool service_direct_output(double position,BufferedPair& result) override {return owner.service_direct_output(position,result);}
-    bool supports_direct_output() const override {return !owner.interop11&&!owner.runtime_queue;}
+    bool supports_direct_output() const override {return !owner.interop11&&!owner.runtime_queue&&!owner.has_quad_output();}
 };
 
 inline bool BufferedPresenter::publish_bridged_quad11(const Pair& pair,const std::array<Image,2>& images,

@@ -1,9 +1,4 @@
 // Included with the layer session and swapchain state in scope.
-bool zero_caliber_publication_host() noexcept {
-    static const bool match = quad_capture_executable(cheeky::quad_publication::supported_executable);
-    return match;
-}
-
 std::filesystem::path quad_publication_profile() {
     const auto executable = cheeky::layer_host::module_path(nullptr);
     const auto folder = cheeky::layer_host::config_directory(executable);
@@ -11,7 +6,6 @@ std::filesystem::path quad_publication_profile() {
 }
 
 bool quad_publication_requested() noexcept {
-    if (!zero_caliber_publication_host()) return false;
     try {
         const auto path = quad_publication_profile();
         if (path.empty()) return cheeky::quad_publication::enabled_by_default;
@@ -32,36 +26,79 @@ unsigned quad_publication_wide_percent() noexcept {
     } catch (...) { return default_percent; }
 }
 
-std::shared_ptr<cheeky::quad_publication::Output11> prepare_quad_output11(
-    XrInstance instance, const Dispatch& d, const SessionState& state, unsigned wide_percent) {
-    using namespace cheeky::quad_publication;
-    if (!d.locate_views || !d.enumerate_view_configurations || !d.enumerate_view_configuration_views) return {};
+bool runtime_offers_quad_output(XrInstance instance, const Dispatch& d, XrSystemId system) {
+    if (!d.locate_views || !d.enumerate_view_configurations || !d.enumerate_view_configuration_views) return false;
     uint32_t count{};
-    if (XR_FAILED(d.enumerate_view_configurations(instance, state.system_id, 0, &count, nullptr))) return {};
+    if (XR_FAILED(d.enumerate_view_configurations(instance, system, 0, &count, nullptr)) || !count) return false;
     std::vector<XrViewConfigurationType> configurations(count);
-    if (XR_FAILED(d.enumerate_view_configurations(instance, state.system_id, count, &count, configurations.data())) ||
-        std::find(configurations.begin(), configurations.end(), cheeky::quad_capture::configuration) == configurations.end()) return {};
+    if (XR_FAILED(d.enumerate_view_configurations(instance, system, count, &count, configurations.data())) ||
+        count > configurations.size()) return false;
+    return std::find(configurations.begin(), configurations.begin() + count, cheeky::quad_capture::configuration) !=
+        configurations.begin() + count;
+}
 
-    auto output = std::make_shared<Output11>(wide_percent);
-    for (auto& view : output->sizes) view.type = XR_TYPE_VIEW_CONFIGURATION_VIEW;
+bool prepare_quad_output_layout(XrInstance instance, const Dispatch& d, const SessionState& state,
+                                cheeky::quad_publication::Output& output) {
+    if (!d.locate_views || !d.enumerate_view_configuration_views) return false;
+    for (auto& view : output.sizes) view.type = XR_TYPE_VIEW_CONFIGURATION_VIEW;
+    uint32_t count{};
     if (XR_FAILED(d.enumerate_view_configuration_views(instance, state.system_id, cheeky::quad_capture::configuration,
-        unsigned(output->sizes.size()), &count, output->sizes.data())) || count != output->sizes.size()) return {};
-    for (unsigned i = 0; i < output->sizes.size(); ++i) {
-        const auto& view = output->sizes[i];
-        if (!view.maxImageRectWidth || !view.maxImageRectHeight) return {};
+        unsigned(output.sizes.size()), &count, output.sizes.data())) || count != output.sizes.size()) return false;
+    for (unsigned i = 0; i < output.sizes.size(); ++i) {
+        const auto& view = output.sizes[i];
+        if (!view.maxImageRectWidth || !view.maxImageRectHeight) return false;
         log_startup("QUAD-OUTPUT view=%u recommended=%ux%u maximum=%ux%u\n", i,
             view.recommendedImageRectWidth, view.recommendedImageRectHeight, view.maxImageRectWidth, view.maxImageRectHeight);
     }
+    output.xr_session = state.session;
+    output.locate = d.locate_views;
+    output.log = log_startup;
+    return true;
+}
+
+std::shared_ptr<cheeky::quad_publication::Output11> prepare_quad_output11(
+    XrInstance instance, const Dispatch& d, const SessionState& state, unsigned wide_percent) {
+    using namespace cheeky::quad_publication;
+    auto output = std::make_shared<Output11>(wide_percent);
+    if (!prepare_quad_output_layout(instance, d, state, *output)) return {};
     output->session = state.session;
     output->device = static_cast<ID3D11Device*>(state.graphics_device);
+    if (const auto owner = instances.find(instance); owner != instances.end())
+        output->hold_runtime_context = runtime_needs_context11(owner->second.runtime_name);
     output->create = d.create_swapchain; output->destroy = d.destroy_swapchain;
     output->enumerate_images = d.enumerate_swapchain_images;
     output->acquire = d.acquire_swapchain_image; output->wait = d.wait_swapchain_image; output->release = d.release_swapchain_image;
-    output->locate = d.locate_views;
-    output->log = log_startup;
     return output->initialize() ? output : nullptr;
 }
 
+std::shared_ptr<cheeky::quad_publication::Output12> prepare_quad_output12(
+    XrInstance instance, const Dispatch& d, const SessionState& state, unsigned wide_percent) {
+    auto output = std::make_shared<cheeky::quad_publication::Output12>(wide_percent);
+    if (!prepare_quad_output_layout(instance, d, state, *output)) return {};
+    output->create = d.create_swapchain;
+    output->destroy = d.destroy_swapchain;
+    output->enumerate = d.enumerate_swapchain_images;
+    output->acquire = d.acquire_swapchain_image;
+    output->wait = d.wait_swapchain_image;
+    output->release = d.release_swapchain_image;
+    auto* game_queue = static_cast<ID3D12CommandQueue*>(state.graphics_queue);
+    auto* runtime_queue = state.runtime_order ? state.runtime_order->runtime.Get() : game_queue;
+    if (state.runtime_order) {
+        output->wait = runtime_wait_swapchain_image.load();
+        output->release = runtime_release_swapchain_image.load();
+    }
+    if (!output->initialize(static_cast<ID3D12Device*>(state.graphics_device), game_queue, runtime_queue)) return {};
+    log_startup("QUAD-OUTPUT DX12 queue=%s\n", state.runtime_order ? "dedicated-runtime" : "shared-game");
+    return output;
+}
+
+Microsoft::WRL::ComPtr<IDXGIAdapter3> quad_output_adapter12(ID3D12Device* device) {
+    Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+    Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter;
+    if (device && SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
+        factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter));
+    return adapter;
+}
 cheeky::fg::Image copy_for_quad_output11(ID3D11Texture2D* source, DXGI_FORMAT format, cheeky::fg::Image previous) {
     using namespace cheeky::quad_publication;
     D3D11_TEXTURE2D_DESC desc{};
@@ -127,7 +164,7 @@ void report_publication(XrSession session, const XrCompositionLayerProjection& s
         if (!owner.vram_adapter) return;
         const auto fg = std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(owner.fg);
         const bool nr_only = fg && fg->native_nr_only;
-        const bool fg_enabled = owner.fg_requested && owner.fg && !nr_only;
+        const bool fg_enabled = owner.fg_requested && owner.fg && !nr_only && !(fg && fg->native_quad_buffered);
         mode = (owner.quad_output ? 2u : 0u) | (nr_only ? 4u : 0u) | (fg_enabled ? 1u : 0u);
         if (owner.vram_mode != mode) { owner.vram_mode = mode; owner.vram_frames = 0; }
         sample = ++owner.vram_frames;
@@ -156,12 +193,19 @@ void report_publication(XrSession session, const XrCompositionLayerProjection& s
 
 XrResult end_frame_with_publication(XrSession session, const XrFrameEndInfo* info, PFN_xrEndFrame next) {
     using namespace cheeky::quad_publication;
-    if (!zero_caliber_publication_host() || !info || (info->layerCount && !info->layers)) return next(session, info);
-    std::shared_ptr<Output11> output;
+    if (!info || (info->layerCount && !info->layers)) return next(session, info);
+    std::shared_ptr<Output> output;
+    bool log_vram{};
     {
         std::lock_guard lock(state_mutex);
-        if (const auto found = sessions.find(session); found != sessions.end()) output = found->second.quad_output;
+        if (const auto found = sessions.find(session); found != sessions.end()) {
+            output = found->second.quad_output;
+            log_vram = bool(found->second.vram_adapter);
+        }
     }
+    if (!output && !log_vram) return next(session, info);
+    const auto output11 = std::dynamic_pointer_cast<Output11>(output);
+    const auto output12 = std::dynamic_pointer_cast<Output12>(output);
     auto frame = *info;
     std::vector<const XrCompositionLayerBaseHeader*> layers;
     // Keep view array addresses stable for the duration of xrEndFrame.
@@ -190,6 +234,7 @@ XrResult end_frame_with_publication(XrSession session, const XrFrameEndInfo* inf
                 if (&projection != stereo_scene) continue;
                 EyeInputs inputs{};
                 std::array<cheeky::fg::Image, 2> copies;
+                Output12::Subimages subimages{};
                 {
                     std::lock_guard lock(state_mutex);
                     for (unsigned eye = 0; eye < 2; ++eye) {
@@ -197,15 +242,18 @@ XrResult end_frame_with_publication(XrSession session, const XrFrameEndInfo* inf
                         const auto found = swapchains.find(sub.swapchain);
                         if (found == swapchains.end() || found->second.session != session) break;
                         copies[eye] = found->second.publication_copy;
-                        inputs[eye].image = sub;
+                        inputs[eye].image = subimages[eye] = sub;
                         inputs[eye].format = static_cast<DXGI_FORMAT>(found->second.create_info.format);
                         if (copies[eye]) inputs[eye].texture11 = copies[eye]->texture11.Get();
                     }
                 }
                 // One stereo scene can use the shared quad output chains in a frame.
-                if (inputs[0].texture11 && inputs[1].texture11) {
+                if (copies[0] && copies[1]) {
                     auto& out = replacements.emplace_back();
-                    if (output->write(inputs, projection.views, projection.space, info->displayTime, out.views)) {
+                    const bool wrote = output11 ?
+                        output11->write(inputs, projection.views, projection.space, info->displayTime, out.views) :
+                        output12 && output12->write(copies, subimages, projection.views, projection.space, info->displayTime, out.views);
+                    if (wrote) {
                         out.layer = projection;
                         out.layer.views = out.views.data();
                         out.layer.viewCount = unsigned(out.views.size());
@@ -227,11 +275,12 @@ XrResult end_frame_with_publication(XrSession session, const XrFrameEndInfo* inf
     }
     if (output) { frame.layerCount = unsigned(layers.size()); frame.layers = layers.data(); }
     XrResult result{};
-    if (output) {
+    if (output11) {
         std::lock_guard gate(cheeky::quad_capture::d3d11_dispatch_mutex);
-        cheeky::fg::D3D11Bridge::ContextGuard guard(output->multithread.Get());
+        std::optional<cheeky::fg::D3D11Bridge::ContextGuard> guard;
+        if (output11->hold_runtime_context) guard.emplace(output11->multithread.Get());
         result = next(session, &frame);
-    } else result = next(session, info);
+    } else result = next(session, output ? &frame : info);
     if (XR_SUCCEEDED(result) && submitted && submitted->viewCount) report_publication(session, *submitted);
     return result;
 }

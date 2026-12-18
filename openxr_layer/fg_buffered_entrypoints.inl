@@ -10,6 +10,11 @@
     using QuadViews11 = std::array<XrCompositionLayerProjectionView,4>;
     std::function<bool(const std::array<ID3D11Texture2D*,2>&,const XrCompositionLayerProjectionView*,
         XrSpace,XrTime,QuadViews11&)> quad_publish11;
+    std::function<bool(const std::array<Image,2>&,const std::array<Image,2>&,const XrCompositionLayerProjectionView*,
+        XrSpace,XrTime,QuadViews11&)> quad_publish12;
+    bool has_quad_output() const noexcept { return quad_publish11 || quad_publish12; }
+    bool publish_quad(const Pair&,const std::array<Image,2>&,const XrCompositionLayerProjectionView*,
+        XrTime,QuadViews11&,FrameLayers&);
     std::array<Image,2> quad_resolved11;
     std::array<std::uint64_t,2> quad_resolved_ids11{};
     std::array<D3D11Bridge::Image,2> quad_bridge_eyes;

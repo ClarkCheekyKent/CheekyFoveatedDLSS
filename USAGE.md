@@ -522,20 +522,24 @@ This path creates no D3D12 device or bridge and does not query DLSS-G capability
 Choosing DLSS for either active region retains the D3D12 processing path. The
 separate DX11-to-DX12 SR transport still applies when DLSS-NR needs it.
 
-### Quad views in Zero Caliber 2
+### Quad views
 
-Cheeky uses quad views by default in Zero Caliber 2 with DirectX 11 and
-Pimax OpenXR when Pimax Quad Views are enabled. **Allow quad views** under
-**Headset → Quad views** takes effect at the next VR session.
+Cheeky can publish four views from a stereo OpenXR game using DirectX 11 or
+DirectX 12 when the runtime offers a native quad view configuration. **Allow
+quad views** under **Headset → Quad views → Advanced** is off by default and
+takes effect at the next VR session. It can reduce VRAM use in some games.
+Turn on Quad Views in Pimax Play when using Pimax OpenXR. A runtime without
+native quad views continues to receive stereo.
 
 **Wide-view scale** and **Frame Gen → Periphery → Scale** share one setting.
 It changes the width and height of both wide views during play, including with
-Frame Gen off. Lower values save VRAM and reduce peripheral detail. The focus
+Frame Gen off. Lower values reduce peripheral detail. The focus
 views keep the resolution of their source crop.
 
-Quad views support **2× Optiflow**. **Headset image** DLSS 5 works with Frame
-Gen off and with 2× Optiflow. In the combined mode, DLSS 5 processes the game
-frame before interpolation.
+Quad publication uses a 2× Frame Gen cadence. **Headset image** DLSS 5 works
+with Frame Gen off and processes the game frame before interpolation when
+Frame Gen is on. The frame-generation method still needs its usual game inputs
+and hardware support.
 
 For the VRAM comparison, relaunch for each combination of stereo or quad
 publication and FG on or off. Keep the scene, render resolution, and refresh

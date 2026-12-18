@@ -19,6 +19,7 @@ namespace cheeky::fg {
 struct BufferedPresenter final : Presenter, BufferedGpuResources {
     std::unique_ptr<FrameBackend> backend;
     bool native_nr_only{}; // Latched when the layer creates this frame owner.
+    bool native_quad_buffered{}; // Present native quad frames on the submission thread.
     bool native_nr_ending{}; // Protected by mx; native EndFrame owns private chains until return.
     XrTime native_nr_time_floor{}; // Catch up once when leaving FG's advanced application clock.
     std::shared_ptr<BufferedNative> native_nr_previous,native_nr_inflight;
@@ -48,6 +49,16 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
         const auto result=end_frame(end,{},projection);quad_pair_for_call=prior;quad_native_fallback={};return result;
     }
     bool capture_completed(std::uint64_t ready) const {return backend->ready(ready);}
+    void retain_native_quad_snapshot(XrSwapchain chain,const Image& snapshot) {
+        std::lock_guard lock(capture_mutex);
+        if(snapshot){
+            captured[chain]=snapshot;
+            capture_times[chain]=TimingClock::now();
+        }else{
+            captured.erase(chain);
+            capture_overflow=true;
+        }
+    }
     std::condition_variable_any changed;
     std::mutex capture_mutex;
     std::thread presentation_thread,generation_thread,release_thread;
@@ -152,7 +163,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
         // Hold mx. Mode 8 depends only on the stereo capture fence, including
         // startup before FG is active. Mode 5 retains its optional backlog gate.
         const bool capture_only=active_release_point==8u||native11_release_point.load()==8u;
-        return !stopping&&!raw&&!degraded&&(capture_only||
+        return !native_quad_buffered&&!stopping&&!raw&&!degraded&&(capture_only||
             (pacing_active&&active_release_point==5u&&limit_gpu_ahead.load()))&&gpu_behind_now();
     }
     static bool waits_for_fg(unsigned point) noexcept {return point!=5u&&point!=8u;}
@@ -351,7 +362,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
         std::unique_lock lock(mx);
         changed.wait(lock,[&]{
             if(stopping)return true;
-            if(native_nr_only)return !native_nr_ending&&(!quad_publish11||begun<=ended);
+            if(native_nr_only)return !native_nr_ending&&(!has_quad_output()||begun<=ended);
             return waited==ended;
         });
     }
@@ -602,8 +613,10 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
         stopping=false;terminal=XR_SUCCESS;raw_done=false;
         try {
             started=true;
-            release_thread=std::thread([this]{release_loop();});
-            generation_thread=std::thread([this]{generation_loop();});
+            if(!native_quad_buffered){
+                release_thread=std::thread([this]{release_loop();});
+                generation_thread=std::thread([this]{generation_loop();});
+            }
             presentation_thread=std::thread([this]{presentation_loop();});
         } catch(...) {stopping=true;changed.notify_all();return false;}
         return true;
@@ -633,6 +646,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
         const auto storage_query=runtime?reinterpret_cast<CheekyFgStorageOptionsFn>(GetProcAddress(runtime,"CheekyFG_GetStorageOptionsV1")):nullptr;
         CheekyFgStorageOptions storage;
         if(storage_query)storage_query(&storage);
+        if(native_quad_buffered)storage.compact=0;
         const auto crop_query=runtime?reinterpret_cast<CheekyFgStaticEyeCropsFn>(
             GetProcAddress(runtime,"CheekyFG_GetStaticEyeCropsV1")):nullptr;
         CheekyFgStaticEyeCropsV1 crops;
@@ -745,7 +759,8 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
         // runtime predictions need only a one-nanosecond monotonic tie-break.
         const auto period=std::max<XrDuration>(1,display_clock.display_ns());
         const auto factor=pacing_active?active_multiplier:1u;
-        frame->predictedDisplayTime=std::max(predicted.predictedDisplayTime+period*std::max(2u,factor),app_display_time+1);
+        const auto lead_periods=native_quad_buffered?1u:std::max(2u,factor);
+        frame->predictedDisplayTime=std::max(predicted.predictedDisplayTime+period*lead_periods,app_display_time+1);
         if(period<=INT64_MAX/factor)frame->predictedDisplayPeriod=period*factor;
         app_display_time=frame->predictedDisplayTime;return XR_SUCCESS;
     }
@@ -778,7 +793,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
         const auto gate_started=TimingClock::now();
         while(!stopping){
             const bool fg_gate=release_gate_active();
-            if(!fg_gate&&!capture_release_gate())break;
+            if(!fg_gate&&!capture_release_gate()&&(!native_quad_buffered||producer_has_capacity()))break;
             // Capture fence retirement has no CPU notification. FG gates do.
             if(fg_gate)changed.wait(lock);
             else changed.wait_for(lock,std::chrono::microseconds(500));
@@ -840,7 +855,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
             auto& t=frame_trace(id);t.wait_enter=game_wait_enter;t.wait_exit=game_wait_exit;
             t.begin_enter=game_begin_enter;t.begin_exit=game_begin_exit;t.end_enter=end_entered;}
         const auto fg_runtime=GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll");
-        const auto hookless_complete=fg_runtime&&!external?reinterpret_cast<CheekyFgCompleteHooklessFrameFn>(
+        const auto hookless_complete=fg_runtime&&!external&&!native_quad_buffered?reinterpret_cast<CheekyFgCompleteHooklessFrameFn>(
             GetProcAddress(fg_runtime,"CheekyFG_CompleteHooklessFrameV1")):nullptr;
         if(use_raw){
             if(hookless_complete)hookless_complete(0);
@@ -864,7 +879,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
                 if(slot.use_count()==1&&capture_completed(slot->ready)){job=slot;break;}
             }
         }
-        const bool inference_slot=bool(job);
+        const bool inference_slot=bool(job)&&!native_quad_buffered;
         // CaptureStamp is per-image. Some UEVR versions release a left/right
         // image separately or execute the final copy through opaque wrappers.
         // In hook-free mode only the completed xrEndFrame can claim a pair.
@@ -1162,6 +1177,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
         // Hold mx. Backpressure depends on actual owned work, never elapsed
         // runtime intervals. Resource reuse remains fence-protected.
         if(pending.size()>=max_pending()||ready.size()>=max_pending())return false;
+        if(native_quad_buffered&&latest_native&&latest_native->native_id>submitted_native_id)return false;
         for(std::size_t i=0;i<slot_count();++i)
             if(!slots[i]||(slots[i].use_count()==1&&capture_completed(slots[i]->ready)))return true;
         return false;
@@ -1286,7 +1302,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
                     // CPU submission as an observed completion timestamp.
                     pair.completed_at=phase.completion->ready()?TimingClock::now():TimingClock::time_point{};
                 }
-            }else if(!capture_completed(pair.ready))return false;
+            }else if(!native_quad_buffered&&!capture_completed(pair.ready))return false;
         }
         burst_native=pair.native_id;burst_current=pair.current_id;burst_generated=generated;
         burst_presentation=ticks;
@@ -1294,19 +1310,24 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
         if(latency_diagnostics.load()!=0)collect_native_submission_probes();
         auto views=original_views;auto layers=pair.layers;
         QuadViews11 quad_views{};
-        const bool published=quad_publish11?publish_quad11(pair,images,views.data(),time,quad_views,layers):
+        const bool published=has_quad_output()?publish_quad(pair,images,views.data(),time,quad_views,layers):
             backend->publish(pair,images,views,layers,generated);
         if(!published)return false;
         XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};projection.space=pair.space;
         projection.layerFlags=layers.scene_flags;
-        projection.viewCount=quad_publish11?unsigned(quad_views.size()):unsigned(views.size());
-        projection.views=quad_publish11?quad_views.data():views.data();
+        projection.viewCount=has_quad_output()?unsigned(quad_views.size()):unsigned(views.size());
+        projection.views=has_quad_output()?quad_views.data():views.data();
         auto headers=layers.replace_scene(projection);XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};end.displayTime=time;
         end.environmentBlendMode=pair.blend;end.layerCount=unsigned(headers.size());end.layers=headers.data();
         std::uint64_t display_cpu{};
         if(generated&&xr.time_to_qpc){LARGE_INTEGER qpc{};
             if(XR_SUCCEEDED(xr.time_to_qpc(xr.time_instance,time,&qpc))&&qpc.QuadPart>0)display_cpu=std::uint64_t(qpc.QuadPart);}
-        wake_producer();closed=true;const auto submitted_at=TimingClock::now();const auto submitted_cpu=LatencyProbe::cpu_now();
+        if(native_quad_buffered){
+            std::lock_guard lock(mx);
+            submitted_native_id=std::max(submitted_native_id,pair.native_id);
+            wake_producer_locked();
+        }else wake_producer();
+        closed=true;const auto submitted_at=TimingClock::now();const auto submitted_cpu=LatencyProbe::cpu_now();
 #ifdef CHEEKY_FG_SUBMISSION_OBSERVER
         CHEEKY_FG_SUBMISSION_OBSERVER(generated);
 #endif
@@ -1338,7 +1359,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
         const auto selected=newest_ready_pair(position);
         if(selected!=ready.end()&&(double(selected->native_id)>position||
             (selected->interpolated&&double(selected->current_id)>position)))return true;
-        return !fg_active&&ticks>=transition_until&&latest_native&&capture_completed(latest_native->ready)&&
+        return !fg_active&&ticks>=transition_until&&latest_native&&(native_quad_buffered||capture_completed(latest_native->ready))&&
             double(latest_native->native_id)>position;
     }
     bool await_content(const Pair& active,bool have_active,bool generated_phase,double position) {
@@ -1459,7 +1480,8 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
                     // Prioritize a usable interpolation pair. During NGX
                     // startup, keep showing new native frames even when every
                     // inference lease is busy. Never rewind to a stale pair.
-                    if(!fg_active&&!generated_submission_pending()&&ticks>=transition_until&&latest_native&&capture_completed(latest_native->ready)&&
+                    if(!fg_active&&!generated_submission_pending()&&ticks>=transition_until&&latest_native&&
+                       (native_quad_buffered||capture_completed(latest_native->ready))&&
                        double(latest_native->native_id)>=last_position&&
                        (!have_active||latest_native->native_id>active.native_id)) {
                         active=*latest_native;have_active=true;
@@ -1506,7 +1528,11 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
             if(!closed) {
                 XrFrameEndInfo empty{XR_TYPE_FRAME_END_INFO};empty.displayTime=frame.predictedDisplayTime;
                 empty.environmentBlendMode=have_active?active.blend:XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-                wake_producer();
+                if(native_quad_buffered&&have_active){
+                    std::lock_guard lock(mx);
+                    submitted_native_id=std::max(submitted_native_id,active.native_id);
+                    wake_producer_locked();
+                }else wake_producer();
                 result=runtime_end_frame(&empty);
             }
             // The runtime skipped a headset slot: print the late frame's

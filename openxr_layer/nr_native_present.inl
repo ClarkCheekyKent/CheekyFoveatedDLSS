@@ -71,15 +71,15 @@ inline XrResult BufferedPresenter::end_native_nr_frame(const XrFrameEndInfo* end
         pair.layers=job->layers;pair.auxiliary=job->auxiliary;
         auto views=job->views;auto layers=job->layers;
         QuadViews11 quad_views{};
-        const bool published=quad_publish11?
-            publish_quad11(pair,job->color,views.data(),end->displayTime,quad_views,layers):
+        const bool published=has_quad_output()?
+            publish_quad(pair,job->color,views.data(),end->displayTime,quad_views,layers):
             backend->publish(pair,job->color,views,layers,false);
         if(!published)
             return passthrough_native("Universal DLSS 5 native upload unavailable; using original submission");
         XrCompositionLayerProjection replacement{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
         replacement.space=pair.space;replacement.layerFlags=layers.scene_flags;
-        replacement.viewCount=quad_publish11?unsigned(quad_views.size()):unsigned(views.size());
-        replacement.views=quad_publish11?quad_views.data():views.data();
+        replacement.viewCount=has_quad_output()?unsigned(quad_views.size()):unsigned(views.size());
+        replacement.views=has_quad_output()?quad_views.data():views.data();
         auto headers=layers.replace_scene(replacement);auto submitted=*end;
         submitted.layerCount=unsigned(headers.size());submitted.layers=headers.data();
         native_nr_previous=job;cleanup();measure_native_nr_memory();capture_lock.unlock();

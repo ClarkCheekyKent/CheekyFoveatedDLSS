@@ -24,6 +24,7 @@
 #include "fg_restart_policy.hpp"
 #include "quad_capture.hpp"
 #include "quad_publication.hpp"
+#include "quad_publication12.hpp"
 #include "../shared/openxr_menu_bridge.hpp"
 #include "../standalone/menu_backend.hpp"
 #include "menu_geometry.hpp"
@@ -685,7 +686,7 @@ struct SessionState {
     unsigned simulation_pattern{};
     bool unsupported_view_configuration{};
     std::shared_ptr<cheeky::quad_capture::Compositor> quad_capture;
-    std::shared_ptr<cheeky::quad_publication::Output11> quad_output;
+    std::shared_ptr<cheeky::quad_publication::Output> quad_output;
     CheekyQuadPublicationV1 quad_published{};
     Microsoft::WRL::ComPtr<IDXGIAdapter3> vram_adapter;
     unsigned vram_mode{}, vram_frames{};
@@ -766,7 +767,7 @@ void note_runtime_queue_counters_locked(SessionState& session) noexcept {
 struct InstanceState {
     bool quad_capture_enabled{};
     bool quad_capture_prefer_quad{};
-    bool quad_output_host{}, quad_output_extension{};
+    bool quad_output_extension{};
     bool msfs_version_bridge{};
     XrInstance instance{XR_NULL_HANDLE};
     Dispatch dispatch{};
@@ -2773,10 +2774,10 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
     const auto next_gipa = layer_info->nextInfo->nextGetInstanceProcAddr;
     // Enabling the extension at instance creation allows the next VR session
     // to pick up the toggle even when the first session used stereo.
-    bool quad_output_extension = zero_caliber_publication_host() &&
-        extension_availability(next_gipa, XR_VARJO_QUAD_VIEWS_EXTENSION_NAME) != ExtensionAvailability::absent;
     const bool msfs_capture_host=msfs_quad_version_bridge_host();
     const bool prefer_quad_host=msfs_capture_host||dcs_quad_capture_host();
+    bool quad_output_extension = !prefer_quad_host &&
+        extension_availability(next_gipa, XR_VARJO_QUAD_VIEWS_EXTENSION_NAME) == ExtensionAvailability::present;
     bool quad_requested = info->applicationInfo.apiVersion >= XR_MAKE_VERSION(1,1,0);
     for (uint32_t i=0;i<info->enabledExtensionCount;++i) {
         log_startup("QUAD-CAPTURE requested extension=%s\n",info->enabledExtensionNames[i]);
@@ -2935,7 +2936,6 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
             state.runtime_name = properties.runtimeName;
         }
     }
-    state.quad_output_host = zero_caliber_publication_host() && runtime_needs_context11(state.runtime_name);
     static_cast<void>(create_gaze_action(state));
     static_cast<void>(create_menu_actions(state));
 
@@ -3130,26 +3130,37 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrGetSystemProperties(
         : next(instance, system_id, properties);
 }
 
-// Automatic for SteamVR with D3D12 (the caller checks the D3D12 binding):
-// SteamVR copies submitted D3D12 images on the binding's queue, so it always
-// gets the layer-owned queue. Other runtimes keep the game's queue.
-bool runtime_queue_wanted(const std::string& runtime_name, const char*& reason) noexcept {
-    if (runtime_name.find("SteamVR") == std::string::npos) { reason = "not SteamVR"; return false; }
-    reason = "on (automatic for SteamVR with D3D12)";
-    return true;
+// Pimax's D3D12 quad compositor waits for a fence on the binding queue.
+// Give its composition work priority once ACR's eye images are ready.
+std::optional<D3D12_COMMAND_QUEUE_PRIORITY> runtime_queue_priority(
+    const InstanceState& instance, XrSystemId system, const char*& reason) {
+    if (instance.runtime_name.find("SteamVR") != std::string::npos) {
+        reason = "on (automatic for SteamVR with D3D12)";
+        return D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
+    }
+    if (instance.runtime_name == "Pimax OpenXR" && instance.quad_output_extension &&
+        !instance.quad_capture_prefer_quad && quad_capture_executable(L"acr.exe") &&
+        quad_publication_requested() && runtime_offers_quad_output(instance.instance, instance.dispatch, system)) {
+        reason = "on (ACR Pimax quad output, requesting high priority)";
+        return D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
+    }
+    reason = "off for this application and runtime";
+    return std::nullopt;
 }
 
-std::shared_ptr<RuntimeQueueOrder> create_runtime_order(const XrGraphicsBindingD3D12KHR& binding) noexcept {
+std::shared_ptr<RuntimeQueueOrder> create_runtime_order(const XrGraphicsBindingD3D12KHR& binding,
+                                                        D3D12_COMMAND_QUEUE_PRIORITY priority) noexcept {
     if (!binding.device || !binding.queue) return {};
     auto order = std::make_shared<RuntimeQueueOrder>();
     const auto game_desc = binding.queue->GetDesc();
     if (game_desc.Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return {};
     D3D12_COMMAND_QUEUE_DESC desc{};
     desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
+    desc.Priority = priority;
     desc.NodeMask = game_desc.NodeMask;
     order->game = binding.queue;
     if (FAILED(binding.device->CreateCommandQueue(&desc, IID_PPV_ARGS(&order->runtime)))) {
+        if (priority == D3D12_COMMAND_QUEUE_PRIORITY_NORMAL) return {};
         desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
         if (FAILED(binding.device->CreateCommandQueue(&desc, IID_PPV_ARGS(&order->runtime)))) return {};
     }
@@ -3183,16 +3194,16 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
     const auto* leading = info ? static_cast<const XrBaseInStructure*>(info->next) : nullptr;
     if (leading && leading->type == XR_TYPE_GRAPHICS_BINDING_D3D12_KHR) {
         const char* reason = "";
-        const bool wanted = runtime_queue_wanted(instance_state->runtime_name, reason);
+        const auto priority = runtime_queue_priority(*instance_state, info->systemId, reason);
         const auto& binding = *reinterpret_cast<const XrGraphicsBindingD3D12KHR*>(leading);
-        if (wanted) order = create_runtime_order(binding);
+        if (priority) order = create_runtime_order(binding, *priority);
         if (order) {
             swapped_binding = binding;
             swapped_binding.queue = order->runtime.Get();
             swapped_info = *info;
             swapped_info.next = &swapped_binding;
         }
-        log_startup("Runtime queue: %s%s\n", reason, wanted && !order ? "; creation failed, runtime keeps the game's queue" : "");
+        log_startup("Runtime queue: %s%s\n", reason, priority && !order ? "; creation failed, runtime keeps the game's queue" : "");
     }
     auto result = instance_state->dispatch.create_session(instance, order ? &swapped_info : info, session);
     if (order && XR_FAILED(result)) {
@@ -3202,8 +3213,9 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
     }
     if (XR_FAILED(result)) return result;
     if (order) {
-        log_startup("Runtime queue: runtime queue=%p game queue=%p session=%p\n",
-            static_cast<void*>(order->runtime.Get()), static_cast<void*>(order->game.Get()), static_cast<void*>(*session));
+        log_startup("Runtime queue: runtime queue=%p game queue=%p session=%p priority=%d\n",
+            static_cast<void*>(order->runtime.Get()), static_cast<void*>(order->game.Get()), static_cast<void*>(*session),
+            order->runtime->GetDesc().Priority);
         std::lock_guard lock(runtime_order_mutex);
         runtime_order = order;
     }
@@ -3285,7 +3297,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     cheeky::layer_host::graphics(0, nullptr, nullptr);
     std::lock_guard menu_lock(menu_mutex);
     std::shared_ptr<cheeky::fg::Presenter> retired_fg;
-    std::shared_ptr<cheeky::quad_publication::Output11> retired_output;
+    std::shared_ptr<cheeky::quad_publication::Output> retired_output;
     Dispatch dispatch{};
     XrSpace gaze_space{XR_NULL_HANDLE};
     XrSpace calibration_local_space{XR_NULL_HANDLE}, view_space{XR_NULL_HANDLE};
@@ -3426,7 +3438,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginSession(
     PFN_xrBeginSession next{};
     std::shared_ptr<cheeky::fg::Presenter> retired_fg;
     std::shared_ptr<cheeky::quad_capture::Compositor> quad;
-    std::shared_ptr<cheeky::quad_publication::Output11> quad_output;
+    std::shared_ptr<cheeky::quad_publication::Output> quad_output;
     Microsoft::WRL::ComPtr<IDXGIAdapter3> vram_adapter;
     XrSessionBeginInfo forwarded{};
     const bool quad_output_requested = quad_publication_requested();
@@ -3440,11 +3452,14 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginSession(
         if (instance == nullptr) return XR_ERROR_HANDLE_INVALID;
         next = instance->dispatch.begin_session;
         auto& owner=sessions.at(session);
-        if (zero_caliber_publication_host() && owner.graphics_api == 11) {
-            vram_adapter = cheeky::quad_publication::adapter_for(static_cast<ID3D11Device*>(owner.graphics_device));
-            if (info && info->primaryViewConfigurationType == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO &&
-                quad_output_requested && instance->quad_output_extension && instance->quad_output_host) {
-                quad_output = prepare_quad_output11(instance->instance, instance->dispatch, owner, wide_percent);
+        if (info && info->primaryViewConfigurationType == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO &&
+            (owner.graphics_api == 11 || owner.graphics_api == 12) && instance->quad_output_extension &&
+            runtime_offers_quad_output(instance->instance, instance->dispatch, owner.system_id)) {
+            if (owner.graphics_api == 11) vram_adapter = cheeky::quad_publication::adapter_for(static_cast<ID3D11Device*>(owner.graphics_device));
+            else vram_adapter = quad_output_adapter12(static_cast<ID3D12Device*>(owner.graphics_device));
+            if (quad_output_requested) {
+                if (owner.graphics_api == 11) quad_output = prepare_quad_output11(instance->instance, instance->dispatch, owner, wide_percent);
+                else quad_output = prepare_quad_output12(instance->instance, instance->dispatch, owner, wide_percent);
                 if (quad_output) {
                     forwarded = *info;
                     forwarded.primaryViewConfigurationType = cheeky::quad_capture::configuration;
@@ -3502,7 +3517,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginSession(
             iterator->second.quad_published = {};
             iterator->second.vram_adapter = std::move(vram_adapter);
             iterator->second.vram_mode = iterator->second.vram_frames = 0;
-            if (iterator->second.quad_output) gate_swapchain_calls.store(true, std::memory_order_release);
+            if (iterator->second.quad_output && iterator->second.graphics_api == 11)
+                gate_swapchain_calls.store(true, std::memory_order_release);
             iterator->second.quad_capture_locates = iterator->second.quad_capture_frames = 0;
             iterator->second.quad_capture_correct_focus_fov = bool(iterator->second.quad_capture)&&dcs_quad_capture_host();
             iterator->second.quad_capture_fovs.clear();
@@ -3525,7 +3541,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndSession(
 ) {
     PFN_xrEndSession next{};
     std::shared_ptr<cheeky::fg::Presenter> presenter;
-    std::shared_ptr<cheeky::quad_publication::Output11> retired_output;
+    std::shared_ptr<cheeky::quad_publication::Output> retired_output;
     {
         std::lock_guard lock(state_mutex);
         auto* instance = find_instance_for_session_locked(session);
@@ -3899,7 +3915,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrLocateViews(
     PFN_xrGetActionStatePose get_pose{};
     PFN_xrLocateSpace locate_space{};
     bool emulating_quad{};
-    std::shared_ptr<cheeky::quad_publication::Output11> quad_output;
+    std::shared_ptr<cheeky::quad_publication::Output> quad_output;
     XrAction gaze_action{XR_NULL_HANDLE};
     XrSpace gaze_space{XR_NULL_HANDLE};
     XrSpace calibration_local_space{XR_NULL_HANDLE};
@@ -4510,6 +4526,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
     // The GPU-owned copy remains stable while UEVR renders another frame.
     ID3D12Resource* fg_source{};
     ID3D11Texture2D* fg_source11{};
+    std::shared_ptr<cheeky::quad_publication::Output12> publication12;
     unsigned fg_width{}, fg_height{}, fg_array{};
     DXGI_FORMAT fg_format{DXGI_FORMAT_UNKNOWN};
     {
@@ -4537,7 +4554,10 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
                 fg_source11=static_cast<ID3D11Texture2D*>(chain->second.calibration_images[acquired_index]);
                 if(fg_source11)fg_source11->AddRef();
                 if(quad_output_copy)publication_copy=std::move(chain->second.publication_copy);
-            } else fg_source=static_cast<ID3D12Resource*>(chain->second.calibration_images[acquired_index]);
+            } else {
+                fg_source=static_cast<ID3D12Resource*>(chain->second.calibration_images[acquired_index]);
+                if(quad_output_copy) publication12=std::static_pointer_cast<cheeky::quad_publication::Output12>(owner->second.quad_output);
+            }
             if (fg_source) fg_source->AddRef();
             fg_width=chain->second.create_info.width;
             fg_height=chain->second.create_info.height;
@@ -4545,8 +4565,15 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
             fg_format=static_cast<DXGI_FORMAT>(chain->second.create_info.format);
         }
     }
-    if (fg_presenter && fg_source) {
-        fg_presenter->capture(swapchain,acquired_index,fg_source,fg_width,fg_height,fg_array,fg_format);
+    if (fg_source) {
+        auto* buffered=dynamic_cast<cheeky::fg::BufferedPresenter*>(fg_presenter.get());
+        if (publication12 && buffered && buffered->native_quad_buffered) {
+            publication_copy=publication12->capture(fg_source,fg_format,true);
+            buffered->retain_native_quad_snapshot(swapchain,publication_copy);
+        } else {
+            if (fg_presenter) fg_presenter->capture(swapchain,acquired_index,fg_source,fg_width,fg_height,fg_array,fg_format);
+            if (publication12) publication_copy=publication12->capture(fg_source,fg_format);
+        }
         fg_source->Release();
     }
     if (fg_source11) {
@@ -4618,10 +4645,10 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
 // Caller holds state_mutex; returned resources retire outside that lock.
 std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
     SessionState& owner, const Dispatch& d, bool requested,bool native_shader11=false,bool native_nr_only=false,
-    bool quad_bridge=false) {
+    bool quad_bridge=false,bool native_quad_buffered=false) {
     const bool supported=owner.running && (!native_nr_only||!owner.quad_capture) && (owner.graphics_api==12 || owner.graphics_api==11) &&
         (owner.view_configuration==XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO || (!native_nr_only&&owner.quad_capture)) &&
-        (!owner.quad_output || native_shader11 || quad_bridge);
+        (!owner.quad_output || owner.graphics_api==12 || native_shader11 || quad_bridge);
     if(owner.quad_capture&&owner.quad_capture->d3d11&&owner.quad_capture->d3d11->fg_guides)
         owner.quad_capture->d3d11->fg_guides->enable(requested&&supported&&bool(owner.fg));
     if (!requested || !supported) {
@@ -4632,8 +4659,8 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
     }
     if (!owner.fg_requested) {
         owner.fg_requested=true;
-        log_startup("DLSS-FG enabling session=%p device=%p queue=%p; OpenXR color state=RENDER_TARGET\n",
-            owner.session,owner.graphics_device,owner.graphics_queue);
+        log_startup("%s enabling session=%p device=%p queue=%p; OpenXR color state=RENDER_TARGET\n",
+            native_quad_buffered?"Native quad presenter":"DLSS-FG",owner.session,owner.graphics_device,owner.graphics_queue);
         cheeky::fg::XrFns fn{};
         fn.time_instance=owner.instance;fn.time_to_qpc=d.time_to_qpc;fn.locate_space=d.locate_space;fn.retain_space=retain_frame_space;
         fn.get_refresh_rate=d.get_refresh_rate;
@@ -4646,7 +4673,8 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
         // The presenter's runtime frames carry the F8 menu's published layer.
         register_presenter_end_frame(owner.session,d.end_frame);fn.end_frame=presenter_end_frame_with_menu;
         auto candidate=std::make_shared<cheeky::fg::BufferedPresenter>();
-        if (owner.quad_output) candidate->quad_publish11 = [output=owner.quad_output](const auto& textures,
+        if (const auto output=std::dynamic_pointer_cast<cheeky::quad_publication::Output11>(owner.quad_output))
+            candidate->quad_publish11 = [output](const auto& textures,
                 const auto* stereo,XrSpace space,XrTime time,auto& views) {
                 cheeky::quad_publication::EyeInputs inputs{};
                 for(unsigned eye=0;eye<2;++eye){
@@ -4658,6 +4686,25 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
                 }
                 return output->write(inputs,stereo,space,time,views);
         };
+        if (const auto output=std::dynamic_pointer_cast<cheeky::quad_publication::Output12>(owner.quad_output))
+            candidate->quad_publish12 = [output,native_quad_buffered](const auto& images,const auto& native,const auto* stereo,
+                XrSpace space,XrTime time,auto& views) {
+                cheeky::quad_publication::Output12::Subimages subimages{};
+                cheeky::quad_publication::Output12::Formats targets{};
+                for(unsigned eye=0;eye<2;++eye){
+                    if(!images[eye]||!images[eye]->texture)return false;
+                    if(native_quad_buffered) {
+                        subimages[eye]=stereo[eye].subImage;
+                    } else {
+                        const auto desc=images[eye]->texture->GetDesc();
+                        const auto& layout=images[eye]->layout;
+                        subimages[eye].imageRect={{0,0},{int(layout.width?layout.width:desc.Width),
+                            int(layout.height?layout.height:desc.Height)}};
+                    }
+                    targets[eye]=cheeky::quad_publication::Output12::image_format(native[eye]);
+                }
+                return output->write(images,subimages,stereo,space,time,views,targets);
+            };
         if(owner.graphics_api==11&&native_shader11){
             // Same buffered pacing as DLSS-G; native D3D11 GPU stages, no bridge.
             candidate->quad_input=bool(owner.quad_capture);
@@ -4678,6 +4725,7 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
             return {};
         }
         candidate->native_nr_only=native_nr_only;
+        candidate->native_quad_buffered=native_quad_buffered;
         // D3D12 quad presents the composed eyes as stereo; only the D3D11
         // bridge sends raw quad planes.
         candidate->quad_input=bool(owner.quad_capture)&&owner.graphics_api==11;
@@ -4708,12 +4756,16 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
             if (candidate->quad_publish11) {
                 candidate->runtime_holds_context11.store(!native_nr_only,std::memory_order_release);
                 log_startup("QUAD-OUTPUT presenter=D3D12-bridge processing=%s multiplier=%u\n",
-                    native_nr_only?"Universal-DLSS5":"Universal-DLSS5+OptiFlow",native_nr_only?1u:2u);
+                    native_nr_only?"Universal-DLSS5":"FG",native_nr_only?1u:2u);
             }
+            if (candidate->quad_publish12)
+                log_startup("QUAD-OUTPUT presenter=DX12 processing=%s multiplier=%u\n",
+                    native_quad_buffered?"buffered-native":native_nr_only?"DLSS5":"FG",native_quad_buffered||native_nr_only?1u:2u);
             candidate->set_native_frame_pending(owner.native_waits_pending!=0||owner.native_frame_begun);
             owner.fg=std::move(candidate);
-            owner.fg_state=CheekyFgState::waiting_for_history;
-            log_startup("%s presenter initialized session=%p\n",native_nr_only?"Universal DLSS 5 native":"DLSS-FG",owner.session);
+            owner.fg_state=native_quad_buffered?CheekyFgState::off:CheekyFgState::waiting_for_history;
+            log_startup("%s presenter initialized session=%p\n",
+                native_quad_buffered?"Buffered native quad":native_nr_only?"Universal DLSS 5 native":"DLSS-FG",owner.session);
         } else {
             owner.fg_requested=false;
             owner.fg_state=CheekyFgState::presenter_failed;
@@ -4750,12 +4802,6 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
     // latched here, so one application frame keeps the same cadence throughout.
     CheekyFgControl control;
     const auto runtime=GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll");
-    unsigned live_quad_wide_percent{};
-    if (runtime && zero_caliber_publication_host()) {
-        const auto query = reinterpret_cast<CheekyFgStorageOptionsFn>(GetProcAddress(runtime,"CheekyFG_GetStorageOptionsV1"));
-        CheekyFgStorageOptions options;
-        if (query && query(&options)) live_quad_wide_percent = options.peripheral_percent;
-    }
     const auto get_control=runtime?reinterpret_cast<CheekyFgControlFn>(GetProcAddress(runtime,"CheekyFG_GetControl")):nullptr;
     const bool requested=get_control && get_control(&control) && control.enabled;
     CheekyNrUniversalOptionsV1 nr_options;
@@ -4780,13 +4826,19 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
     const bool use_native_nr=nr_requested&&!requested;
     const bool fg_requested_now=(requested && mode_allows_fg)||use_native_nr;
     std::shared_ptr<cheeky::fg::BufferedPresenter> finishing_quad;
+    bool quad_active{},native_quad_buffered{};
     {
         std::lock_guard lock(state_mutex);const auto found=sessions.find(session);
+        quad_active=found!=sessions.end()&&bool(found->second.quad_output);
+        native_quad_buffered=quad_active&&!requested&&!nr_requested&&!paused_for_uevr_mode&&mode_allows_fg&&
+            found->second.graphics_api==12&&found->second.runtime_order&&
+            instances.at(found->second.instance).runtime_name=="Pimax OpenXR";
         if(found!=sessions.end()&&found->second.fg){
             const auto& active=found->second.fg;std::lock_guard fg_lock(active->mx);
             const auto buffered=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(active);
             if((found->second.quad_capture||found->second.quad_output||(buffered&&buffered->native_nr_only))&&
-                (!fg_requested_now||(buffered&&buffered->native_nr_only!=use_native_nr)||
+                ((!fg_requested_now&&!native_quad_buffered)||(buffered&&(buffered->native_nr_only!=use_native_nr||
+                    buffered->native_quad_buffered!=native_quad_buffered))||
                     cheeky::fg::replace_presenter_for_configuration(fg_requested_now,active->configuration,control.configuration)))
                 finishing_quad=buffered;
         }
@@ -4794,6 +4846,12 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
     // Keep the old owner visible to the render thread until its pipelined
     // xrEndFrame finishes. Waiting while holding state_mutex would deadlock it.
     if(finishing_quad)finishing_quad->finish_application_frame();
+    unsigned live_quad_wide_percent{};
+    if (runtime && quad_active) {
+        const auto query = reinterpret_cast<CheekyFgStorageOptionsFn>(GetProcAddress(runtime,"CheekyFG_GetStorageOptionsV1"));
+        CheekyFgStorageOptions options;
+        if (query && query(&options)) live_quad_wide_percent = options.peripheral_percent;
+    }
     static bool warned_missing_mode_epoch{};
     if(get_uevr_mode && !get_uevr_mode_v2 && !warned_missing_mode_epoch){
         warned_missing_mode_epoch=true;
@@ -4803,12 +4861,14 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
         if (state) {
             if (owner.quad_output && live_quad_wide_percent)
                 owner.quad_output->requested_wide_percent.store(live_quad_wide_percent,std::memory_order_relaxed);
-            const bool allow_method = !owner.quad_output || cheeky_fg_image_only(shader_options.center_method,
-                shader_options.peripheral_method,shader_options.foveated!=0);
-            const bool quad_bridge = owner.quad_output && owner.graphics_api == 11 && nr_requested &&
-                (use_native_nr || (requested && allow_method));
-            retired=update_fg_at_frame_boundary(owner,dispatch,fg_requested_now,
-                native_shader11&&!use_native_nr&&allow_method,use_native_nr,quad_bridge);
+            const bool native_quad_fg = native_shader11 && !use_native_nr &&
+                (!owner.quad_output || cheeky_fg_image_only(shader_options.center_method,
+                    shader_options.peripheral_method,shader_options.foveated!=0));
+            // Vector and NGX methods use the same D3D12 bridge as stereo, then
+            // hand their finished eyes to the quad publisher.
+            const bool quad_bridge = owner.quad_output && owner.graphics_api==11 && !native_quad_fg;
+            retired=update_fg_at_frame_boundary(owner,dispatch,fg_requested_now||native_quad_buffered,
+                native_quad_fg,use_native_nr,quad_bridge,native_quad_buffered);
             if((paused_for_uevr_mode || (mode_epoch_valid && !mode_allows_fg)) && !fg_requested_now)
                 owner.fg_state=CheekyFgState::paused_rendering_mode;
         }
@@ -4870,7 +4930,7 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
                     replacing_source_presenter=true;
                 }
             }
-            if (state && fg_requested_now && owner.fg) {
+            if (state && (fg_requested_now||native_quad_buffered) && owner.fg) {
                 // A foveated-SR toggle changes both the capture layout and the
                 // guide history.  An in-place temporal reset stops the threads,
                 // but does NOT run BufferedPresenter::setup() again. The user
@@ -4884,7 +4944,8 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
                     active_configuration=owner.fg->configuration;
                 }
                 const auto active_buffered=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(owner.fg);
-                if ((active_buffered&&active_buffered->native_nr_only!=use_native_nr)||cheeky::fg::replace_presenter_for_configuration(
+                if ((active_buffered&&(active_buffered->native_nr_only!=use_native_nr||
+                    active_buffered->native_quad_buffered!=native_quad_buffered))||cheeky::fg::replace_presenter_for_configuration(
                         fg_requested_now,active_configuration,control.configuration)) {
                     log_startup("DLSS-FG source configuration changed 0x%llx -> 0x%llx: replacing presenter at xrWaitFrame (keeping FG enabled)\n",
                         static_cast<unsigned long long>(active_configuration),
@@ -4924,7 +4985,8 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
     if (presenter) {
         if(const auto native=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(presenter);native&&native->native_nr_only)
             native->native_nr_time_floor=std::max(native->native_nr_time_floor,native_time_floor);
-        presenter->configure(control.configuration);const auto r=presenter->wait_frame(info,state);
+        if(!native_quad_buffered)presenter->configure(control.configuration);
+        const auto r=presenter->wait_frame(info,state);
         if(trace_transition())log_startup("FG-TRANSITION xrWaitFrame presenter thread=%lu result=%d\n",GetCurrentThreadId(),int(r));
         // Another thread retired or reset this presenter while the application
         // waited in it. That is not a session failure: wait again against the
@@ -4997,6 +5059,8 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetStatus(CheekyFgStatus*
         status.compatible_session=1;
         status.state=owner.fg_state;
         if (!owner.fg) continue;
+        if(const auto buffered=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(owner.fg);
+            buffered&&buffered->native_quad_buffered)continue;
         std::lock_guard fg_lock(owner.fg->mx);
         status.active=1;status.state=owner.fg->state;
         if(owner.quad_capture){const auto buffered=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(owner.fg);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "quad_capture.hpp"
+#include "fg_transport.hpp"
 #include "../shared/quad_publication_settings.hpp"
 
 namespace cheeky::quad_publication {
@@ -34,22 +35,96 @@ inline ComPtr<IDXGIAdapter3> adapter_for(ID3D11Device* device) {
     return result;
 }
 
-// Output chains live for the XR session and are shared by FG and native frames.
-struct Output11 : quad_capture::Compositor11 {
-    explicit Output11(unsigned percent) : requested_wide_percent(percent) {}
-
+struct Output {
+    explicit Output(unsigned percent) : requested_wide_percent(percent) {}
+    virtual ~Output() = default;
+    virtual void close() = 0;
+    XrSession xr_session{};
     std::atomic<unsigned> requested_wide_percent;
-    unsigned applied_wide_percent{};
     PFN_xrLocateViews locate{};
     std::array<XrViewConfigurationView, 4> sizes{};
+    std::atomic<std::uint64_t> estimated_bytes{};
+    void (*log)(const char*, ...){};
+
+    XrResult locate_quad(const XrViewLocateInfo& request, XrViewState* state,
+                         std::array<XrView, 4>& views) const {
+        auto info = request;
+        info.viewConfigurationType = quad_capture::configuration;
+        for (auto& view : views) view.type = XR_TYPE_VIEW;
+        uint32_t count{};
+        const auto result = locate(xr_session, &info, state, unsigned(views.size()), &count, views.data());
+        return XR_SUCCEEDED(result) && count != views.size() ? XR_ERROR_RUNTIME_FAILURE : result;
+    }
+
+    XrResult locate_stereo(const XrViewLocateInfo* info, XrViewState* state,
+                           unsigned capacity, unsigned* count, XrView* views) const {
+        if (!info || !state || !count || (capacity && !views)) return XR_ERROR_VALIDATION_FAILURE;
+        *count = 2;
+        if (capacity == 1) return XR_ERROR_SIZE_INSUFFICIENT;
+        std::array<XrView, 4> quad{};
+        if (capacity >= 2) for (unsigned i = 0; i < 2; ++i) quad[i].next = views[i].next;
+        const auto result = locate_quad(*info, state, quad);
+        if (XR_SUCCEEDED(result) && capacity >= 2) std::copy_n(quad.begin(), 2, views);
+        return result;
+    }
+
+    using Crops = std::array<std::array<float, 4>, 4>;
+    bool projections(const XrCompositionLayerProjectionView* stereo, XrSpace space, XrTime time,
+                     Views& views, Crops& crops) const {
+        XrViewLocateInfo info{XR_TYPE_VIEW_LOCATE_INFO};
+        info.space = space;
+        info.displayTime = time;
+        XrViewState state{XR_TYPE_VIEW_STATE};
+        std::array<XrView, 4> quad{};
+        if (XR_FAILED(locate_quad(info, &state, quad)) ||
+            !(state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT)) return false;
+        for (unsigned i = 0; i < views.size(); ++i) {
+            const auto& eye = stereo[i % 2];
+            auto fov = quad[i].fov;
+            // The submitted pose and FOV describe the image the game rendered.
+            // Some games crop the wide projection more tightly than xrLocateViews.
+            fov.angleLeft = std::max(fov.angleLeft, eye.fov.angleLeft);
+            fov.angleRight = std::min(fov.angleRight, eye.fov.angleRight);
+            fov.angleUp = std::min(fov.angleUp, eye.fov.angleUp);
+            fov.angleDown = std::max(fov.angleDown, eye.fov.angleDown);
+            if (i >= 2) {
+                const auto& wide = views[i % 2].fov;
+                fov.angleLeft = std::max(fov.angleLeft, wide.angleLeft);
+                fov.angleRight = std::min(fov.angleRight, wide.angleRight);
+                fov.angleUp = std::min(fov.angleUp, wide.angleUp);
+                fov.angleDown = std::max(fov.angleDown, wide.angleDown);
+                if (fov.angleRight <= fov.angleLeft || fov.angleUp <= fov.angleDown)
+                    fov = quad_capture::inset_fov(wide);
+            }
+            const auto r = quad_capture::inset_rect(eye.fov, fov);
+            if (!std::all_of(r.begin(), r.end(), [](float v) { return std::isfinite(v); }) ||
+                r[0] < -.002f || r[1] < -.002f || r[2] <= 0 || r[3] <= 0 ||
+                r[0] + r[2] > 1.002f || r[1] + r[3] > 1.002f) return false;
+            crops[i] = r;
+            views[i] = eye;
+            views[i].next = nullptr;
+            views[i].fov = fov;
+        }
+        return true;
+    }
+
+    static unsigned dimension(int source_pixels, float span, unsigned scale, unsigned limit) {
+        const auto pixels = std::lround(double(source_pixels) * std::min(span, 1.f) * scale / 100.0);
+        return std::min(unsigned(std::max(1L, pixels)), limit);
+    }
+};
+
+// Output chains live for the XR session and are shared by FG and native frames.
+struct Output11 : Output, quad_capture::Compositor11 {
+    explicit Output11(unsigned percent) : Output(percent) {}
+    unsigned applied_wide_percent{};
     std::array<XrExtent2Di, 4> source_extents{};
     std::array<XrSwapchain, 4> retired_chains{};
     ComPtr<ID3D11Query> retirement_query;
     bool retirement_pending{};
+    bool hold_runtime_context{};
     unsigned failed_wide_percent{};
     ULONGLONG retry_resize_at{};
-    std::atomic<std::uint64_t> estimated_bytes{};
-    void (*log)(const char*, ...){};
     ComPtr<ID3D11DeviceContext1> context1;
     ComPtr<ID3DDeviceContextState> draw_state;
 
@@ -76,7 +151,7 @@ struct Output11 : quad_capture::Compositor11 {
         retirement_pending = std::any_of(retired_chains.begin(), retired_chains.end(), [](auto chain) { return chain != XR_NULL_HANDLE; });
     }
 
-    void close() {
+    void close() override {
         std::lock_guard gate(quad_capture::d3d11_dispatch_mutex);
         collect_retired(true);
         if (std::any_of(eyes.begin(), eyes.end(), [](const auto& eye) { return eye.chain != XR_NULL_HANDLE; })) {
@@ -97,34 +172,8 @@ struct Output11 : quad_capture::Compositor11 {
 
     ~Output11() { close(); }
 
-    XrResult locate_quad(const XrViewLocateInfo& request, XrViewState* state,
-                         std::array<XrView, 4>& views) const {
-        auto info = request;
-        info.viewConfigurationType = quad_capture::configuration;
-        for (auto& view : views) view.type = XR_TYPE_VIEW;
-        uint32_t count{};
-        const auto result = locate(session, &info, state, unsigned(views.size()), &count, views.data());
-        return XR_SUCCEEDED(result) && count != views.size() ? XR_ERROR_RUNTIME_FAILURE : result;
-    }
-
-    XrResult locate_stereo(const XrViewLocateInfo* info, XrViewState* state,
-                           unsigned capacity, unsigned* count, XrView* views) const {
-        if (!info || !state || !count || (capacity && !views)) return XR_ERROR_VALIDATION_FAILURE;
-        *count = 2;
-        if (capacity == 1) return XR_ERROR_SIZE_INSUFFICIENT;
-        std::array<XrView, 4> quad{};
-        if (capacity >= 2) for (unsigned i = 0; i < 2; ++i) quad[i].next = views[i].next;
-        const auto result = locate_quad(*info, state, quad);
-        if (XR_SUCCEEDED(result) && capacity >= 2) std::copy_n(quad.begin(), 2, views);
-        return result;
-    }
-
     bool ensure_outputs(const EyeInputs& inputs, const std::array<std::array<float, 4>, 4>& crops) {
         const auto percent = requested_wide_percent.load(std::memory_order_relaxed);
-        const auto dimension = [](int source_pixels, float span, unsigned scale, unsigned limit) {
-            const auto pixels = std::lround(double(source_pixels) * std::min(span, 1.f) * scale / 100.0);
-            return std::min(unsigned(std::max(1L, pixels)), limit);
-        };
         std::array<XrExtent2Di, 4> sources{};
         std::array<unsigned, 4> widths{}, heights{};
         bool needs_swap{}, can_draw = true, acquired{};
@@ -180,26 +229,10 @@ struct Output11 : quad_capture::Compositor11 {
                XrSpace space, XrTime time, Views& views) {
         std::lock_guard gate(quad_capture::d3d11_dispatch_mutex);
         collect_retired();
-        fg::D3D11Bridge::ContextGuard guard(multithread.Get());
-        XrViewLocateInfo info{XR_TYPE_VIEW_LOCATE_INFO};
-        info.space = space;
-        info.displayTime = time;
-        XrViewState state{XR_TYPE_VIEW_STATE};
-        std::array<XrView, 4> quad{};
-        if (XR_FAILED(locate_quad(info, &state, quad)) ||
-            !(state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT)) return false;
-        std::array<std::array<float, 4>, 4> rects{};
-        for (unsigned i = 0; i < views.size(); ++i) {
-            const unsigned eye = i % 2;
-            if (!valid(inputs[eye])) return false;
-            // Both output views describe the source image's pose. The runtime
-            // can reproject it, including on a generated frame with a midpoint pose.
-            rects[i] = quad_capture::inset_rect(stereo[eye].fov, quad[i].fov);
-            const auto& r = rects[i];
-            if (!std::all_of(r.begin(), r.end(), [](float v) { return std::isfinite(v); }) ||
-                r[0] < -.002f || r[1] < -.002f || r[2] <= 0 || r[3] <= 0 ||
-                r[0] + r[2] > 1.002f || r[1] + r[3] > 1.002f) return false;
-        }
+        std::optional<fg::D3D11Bridge::ContextGuard> runtime_guard;
+        if (hold_runtime_context) runtime_guard.emplace(multithread.Get());
+        Crops rects{};
+        if (!valid(inputs[0]) || !valid(inputs[1]) || !projections(stereo, space, time, views, rects)) return false;
         if (!ensure_outputs(inputs, rects)) return false;
         std::uint64_t bytes{};
         for (const auto& e : eyes) bytes += color_bytes(e.format, e.width, e.height, unsigned(e.images.size()));
@@ -222,6 +255,7 @@ struct Output11 : quad_capture::Compositor11 {
             if (e.index >= e.images.size()) { okay = false; break; }
         }
         if (okay) {
+            fg::D3D11Bridge::ContextGuard draw_guard(multithread.Get());
             struct DrawState {
                 ID3D11DeviceContext1* context;
                 ComPtr<ID3DDeviceContextState> previous;
@@ -236,9 +270,6 @@ struct Output11 : quad_capture::Compositor11 {
                     okay = false;
                     break;
                 }
-                views[i] = stereo[i % 2];
-                views[i].next = nullptr;
-                views[i].fov = quad[i].fov;
                 views[i].subImage = {e.chain, {{0, 0}, {int(e.width), int(e.height)}}, 0};
             }
             recorded_views.clear();

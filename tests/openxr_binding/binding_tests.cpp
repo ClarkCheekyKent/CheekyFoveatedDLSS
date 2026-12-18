@@ -1278,7 +1278,7 @@ int main(int argc,char** argv) {
             const std::string mode=argc<4?"gated":argv[3];
             fg_shader11_ngx_probe(argv[2],mode);return 0;}
         if(argc>1&&std::string(argv[1])=="--fg-pacing-sim") {pacing_sim::fg_pacing_simulation(argc>2?std::stod(argv[2]):12.,argc>3?argv[3]:nullptr,argc>4?argv[4]:nullptr);return 0;}
-        if(argc>1&&std::string(argv[1])=="--quad-capture") {quad_capture_validation();return 0;}
+        if(argc>1&&std::string(argv[1])=="--quad-capture") {quad_capture_validation();quad_capture_validation(true);return 0;}
         if(argc>1&&std::string(argv[1])=="--quad-d3d11") {quad_capture_d3d11_validation();return 0;}
         if(argc>1&&std::string(argv[1])=="--quad-publication11") {quad_publication_d3d11_validation();return 0;}
         if(argc>1&&std::string(argv[1])=="--quad-roles") {quad_role_mapping_validation();return 0;}

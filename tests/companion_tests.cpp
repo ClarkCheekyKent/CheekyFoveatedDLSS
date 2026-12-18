@@ -90,16 +90,24 @@ void run_companion_publication_test() {
         for (const auto& entry : rows) if (entry.key && key == entry.key) return entry;
         throw std::runtime_error("No row " + std::string(key));
     };
+    const auto& advanced = row(rows::headset(), "@quad_advanced");
     const auto& toggle = row(rows::headset(), "QuadPublication");
     const auto& headset_scale = row(rows::headset(), "FgPeripheralPercent.headset");
     const auto& fg_scale = row(rows::frame_gen(), "FgPeripheralPercent");
     auto values = settings_values(Settings{});
     values["FgEnabled"] = values["FgFoveated"] = 0;
-    require(!is_shown(toggle, values, true) && !is_shown(headset_scale, values, true),
-        "Other games hide the publication controls");
+    require(!is_shown(advanced, values, true) && !is_shown(toggle, values, true) && !is_shown(headset_scale, values, true),
+        "Publication controls require a selected game profile");
     values[fact::quad_publication_game] = 1;
+    require(is_shown(advanced, values, true) && !is_shown(toggle, values, true),
+        "The quad publication toggle is under Advanced");
+    values[advanced.key] = 1;
+    require(is_shown(toggle, values, true) && !is_on(values, toggle.key) &&
+        !is_shown(headset_scale, values, true) && !is_shown(fg_scale, values, true),
+        "Quad publication defaults to off");
+    values[toggle.key] = 1;
     require(is_on(values, toggle.key) && is_shown(headset_scale, values, true) && is_shown(fg_scale, values, true),
-        "Quad views default on and expose both scales with Frame Gen off");
+        "Opting in exposes both scales with Frame Gen off");
     headset_scale.write(values, 25);
     require(row_value(fg_scale, values) == 25, "Editing Headset updates the Frame Gen scale");
     values[fg_scale.key] = 75;
