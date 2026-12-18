@@ -115,7 +115,6 @@ inline constexpr Option nr_style[]{{0, L"Standard"}, {1, L"Natural"}, {2, L"Cine
 inline constexpr Option passes[]{{1, L"1"}, {2, L"2"}, {3, L"3"}};
 inline constexpr Option center_mode[]{{0, L"Fixed"}, {1, L"Eye tracking"}, {2, L"Simulated", false, [](const Values&) { return !foveated_dlss::debug_controls; }}};
 inline constexpr Option overlay[]{{0, L"Off"}, {1, L"Compact"}, {2, L"Detailed"}, {3, L"Full"}};
-inline constexpr Option afw[]{{0, L"Per eye (calibrated)"}, {2, L"Automatic"}, {1, L"Manual"}};
 inline constexpr Option pattern[]{{0, L"Figure eight (8 s)"}, {1, L"Slow sweep (20 s)"}, {2, L"Jump every 2 s"}, {3, L"Jump every 8 s"}, {4, L"Tracking loss"}, {5, L"Hold center"}};
 inline constexpr Option eye_identity[]{{0, L"Consensus"}, {1, L"Marker (Legacy)"}, {2, L"Manual"}};
 inline constexpr Option marker_method[]{{0, L"Automatic"}, {1, L"Standard corners"}, {2, L"Timing tolerant corners"}, {3, L"Full crop search"}};
@@ -158,9 +157,6 @@ inline void write_eye_identity(Values& v, int method) {
     v["ManualStereoMapping"] = method == 2;
     v["EyeMarkerCalibration"] = method == 1;
 }
-// Older files can have both on; Automatic then wins.
-inline int read_afw(const Values& v) { return is_on(v, "AfwAutomaticCoverage") ? 2 : is_on(v, "AfwManualCoverage"); }
-inline void write_afw(Values& v, int mode) { v["AfwManualCoverage"] = mode == 1; v["AfwAutomaticCoverage"] = mode == 2; }
 }
 
 namespace shown {
@@ -226,16 +222,14 @@ inline bool fixed(V v) { return value_of(v, "CenterMode") == 0 && !quad(v); }
 inline bool gaze(V v) { return value_of(v, "CenterMode") != 0 && !quad(v); }
 inline bool simulated(V v) { return value_of(v, "CenterMode") == 2 && !quad(v); }
 inline bool simulated_jump(V v) { return simulated(v) && (value_of(v, "SimulationPattern") == 2 || value_of(v, "SimulationPattern") == 3); }
-// With coverage for UEVR's AFW, that places the area instead of the stereo alignment.
+// Under UEVR's AFW the area always covers both eyes, placed from UEVR's
+// projections, instead of the stereo alignment.
 inline bool afw(V v) { return is_on(v, fact::afw) && !quad(v); }
-inline bool afw_automatic(V v) { return afw(v) && parts::read_afw(v) == 2; }
-inline bool afw_manual(V v) { return afw(v) && parts::read_afw(v) == 1; }
-inline bool afw_margin(V v) { return afw(v) && (parts::read_afw(v) != 0 || gaze(v)); }
-inline bool stereo_alignment(V v) { return !quad(v) && !afw_automatic(v) && !afw_manual(v); }
+inline bool stereo_alignment(V v) { return !quad(v) && !afw(v); }
 inline bool by_hand(V v) { return stereo_alignment(v) && !is_on(v, "AutoStereoAlignment"); }
-inline bool fixed_aligned(V v) { return fixed(v) && (afw_automatic(v) || (stereo_alignment(v) && is_on(v, "AutoStereoAlignment"))); }
-inline bool fixed_manual(V v) { return fixed(v) && (afw_manual(v) || by_hand(v)); }
-inline bool stereo_offset(V v) { return afw_manual(v) || (fixed(v) && by_hand(v)); }
+inline bool fixed_aligned(V v) { return fixed(v) && (afw(v) || (stereo_alignment(v) && is_on(v, "AutoStereoAlignment"))); }
+inline bool fixed_manual(V v) { return fixed(v) && by_hand(v); }
+inline bool stereo_offset(V v) { return fixed(v) && by_hand(v); }
 inline bool uevr_dx11(V v) { return is_on(v, fact::uevr) && is_on(v, fact::dx11); }
 inline bool quad_by_hand(V v) { return quad(v) && is_on(v, "ManualQuadViewAssignment"); }
 inline bool quad_automatic(V v) { return quad(v) && !is_on(v, "ManualQuadViewAssignment"); }
@@ -304,6 +298,9 @@ inline const std::vector<Row>& upscaling() {
         slider("TransitionWidth", L"Soft edge", 0, .3F, .005F, Unit::percent, L"", shown::not_quad),
         slider("Roundness", L"Roundness", 0, 1, .05F, Unit::percent, L"Looks only; no effect on speed.", shown::not_quad),
         with_view(needs_game(toggle("AlignmentBorder", L"Show red border", L"Outlines the focus area in the headset.", shown::not_quad))),
+        when(shown::afw, fold("@focus_advanced", L"Advanced")),
+        in("@focus_advanced", slider("AfwWarpMargin", L"AFW margin per edge", 0, .25F, .01F, Unit::percent,
+            L"Under UEVR's AFW the area covers both eyes. This adds room on each edge for the eye AFW warps from the other. Share of the whole image; more costs more GPU work.", shown::afw)),
         heading(L"Compatibility"),
         needs_game(toggle("D3D12LowerHook", L"Lower DLSS hook", L"DX12 only. Where Cheeky catches the game's DLSS calls. Turn it off if DLSS is not found. Restart the game after changing it.", shown::not_dx11)),
         needs_game(toggle("D3D12QuadComposeWait", L"Wait for quad-view composition", L"DX12 quad views only. Off: the game goes on before the four views are merged.", shown::not_dx11)),
@@ -446,10 +443,6 @@ inline const std::vector<Row>& headset() {
         slider("AlignedHeightOffset", L"Height offset", -1, 1, .01F, Unit::offset, L"", shown::fixed_aligned),
         slider("HeightOffset", L"Height offset", -1, 1, .01F, Unit::offset, L"", shown::fixed_manual),
         slider("XOffset", L"Stereo offset", -1, 1, .01F, Unit::offset, L"", shown::stereo_offset),
-        heading(L"AFW in UEVR"),
-        part(choice("AfwManualCoverage", L"Stereo coverage", choices::afw, L"Automatic makes the area cover what both eyes need while AFW draws one of them at a time. With eye tracking it is used when there is no signal.", shown::afw),
-            read_afw, write_afw),
-        slider("AfwWarpMargin", L"Extra margin per edge", 0, .25F, .01F, Unit::percent, L"Share of the whole image. More costs more GPU work.", shown::afw_margin),
         heading(L"Quad views"),
         toggle("QuadPublication", L"Allow quad-view publication if supported",
             L"Experimental for Zero Caliber 2 on Pimax OpenXR (DX11). Applies when VR starts. The Frame Gen periphery scale resizes wide views during play."),

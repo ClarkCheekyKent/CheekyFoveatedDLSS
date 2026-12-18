@@ -120,10 +120,9 @@ inline Settings afw_coverage_settings(Settings settings, const AfwStereoProjecti
     const float height = finite(settings.height, .7F, .2F, 1.F);
     settings.afw_gaze_width = width; settings.afw_gaze_height = height;
     settings.afw_warp_margin = finite(settings.afw_warp_margin, .05F, 0.F, .25F);
-    const float manual_x = settings.x_offset;
     settings.afw_mask = {};
     settings.x_offset = 0.F;
-    if (settings.afw_automatic_coverage && projection && projection->valid) {
+    if (projection && projection->valid) {
         const float margin = settings.afw_warp_margin;
         const float bias = .5F * finite(placement_height_offset(settings, true), 0.F, -1.F, 1.F);
         float left = 1.F, top = 1.F, right = 0.F, bottom = 0.F;
@@ -140,23 +139,8 @@ inline Settings afw_coverage_settings(Settings settings, const AfwStereoProjecti
         settings.width = right - left; settings.height = bottom - top;
         settings.x_offset = settings.width < 1.F ? std::clamp(2.F * left / (1.F - settings.width) - 1.F, -1.F, 1.F) : 0.F;
         settings.height_offset = settings.height < 1.F ? std::clamp(2.F * top / (1.F - settings.height) - 1.F, -1.F, 1.F) : 0.F;
-    } else if (!settings.afw_automatic_coverage && settings.afw_manual_coverage) {
-        const float margin = settings.afw_warp_margin;
-        const float x = finite(manual_x, 0.F, -1.F, 1.F);
-        const float y = finite(placement_height_offset(settings, false), 0.F, -1.F, 1.F);
-        for (unsigned eye = 0; eye < 2; ++eye) {
-            const float sign = eye == 0 ? -1.F : 1.F;
-            afw_mask_include(settings.afw_mask, {.5F + sign * x * (1.F - width) * .5F,
-                .5F + y * (1.F - height) * .5F, 1}, width, height, margin, projection, eye, settings.afw_source_eye);
-        }
-        settings.width = (std::min)(1.F, width + std::abs(x) * (1.F - width) + 2.F * margin);
-        // Clip padding at the image boundary; retain the union's true center.
-        const float top = (std::max)(0.F, (1.F - height) * (y + 1.F) * .5F - margin);
-        const float bottom = (std::min)(1.F, (1.F - height) * (y + 1.F) * .5F + height + margin);
-        settings.height = bottom - top;
-        settings.height_offset = settings.height < 1.F
-            ? std::clamp(2.F * top / (1.F - settings.height) - 1.F, -1.F, 1.F) : 0.F;
     } else {
+        // Without matching projections: the centered safety region.
         settings.width = (std::max)(width, .70F);
         settings.height = (std::max)(height, .70F);
         settings.height_offset = settings.center_mode == FoveationCenterMode::fixed
@@ -175,9 +159,8 @@ inline Settings afw_coverage_settings(Settings settings, const AfwStereoProjecti
     return settings;
 }
 inline Settings afw_experiment_settings(Settings settings, const AfwStereoProjection* projection = nullptr) noexcept {
-    // Loading AFW does not opt into bilateral coverage. Ordinary per-eye
-    // settings retain calibrated alignment unless a coverage mode is selected.
-    if (!settings.afw_manual_coverage && !settings.afw_automatic_coverage) return settings;
+    // One DLSS view alternates between the eyes, so the area always covers
+    // both; a per-eye placement would be right for only one of them.
     auto nr = settings;
     if (!settings.nr_use_sr_foveation) { nr.width = settings.nr_width; nr.height = settings.nr_height; }
     nr = afw_coverage_settings(nr, projection);

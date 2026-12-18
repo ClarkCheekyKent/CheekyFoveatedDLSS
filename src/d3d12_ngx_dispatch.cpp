@@ -133,7 +133,7 @@ AfwStereoProjection afw_stereo_projection() noexcept {
 }
 void note_afw_coverage(const Settings& settings, bool automatic_applied, bool gaze_applied) noexcept {
     std::lock_guard lock(afw_projection_mutex);
-    afw_coverage = {true, gaze_applied ? 3U : automatic_applied ? 2U : !settings.afw_automatic_coverage && settings.afw_manual_coverage ? 1U : 0U,
+    afw_coverage = {true, gaze_applied ? 3U : automatic_applied ? 2U : 0U,
         settings.width, settings.height, settings.x_offset, settings.height_offset, settings.center_supersampling};
 }
 AfwCoverageStatus afw_coverage_status() noexcept {

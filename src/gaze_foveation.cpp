@@ -554,7 +554,7 @@ bool calculate_afw_crop(const Settings& settings, DlssViewId view_id, IUnknown* 
         const auto offsets = foveation_offsets_from_geometry(crop, rw, rh);
         selected.x_offset = offsets.x; selected.height_offset = offsets.y;
         if (!settings.afw_nr_coverage)
-            note_afw_coverage(selected, settings.afw_automatic_coverage && afw_projection_matches_output(afw_stereo_projection(), ow, oh, ox, oy),
+            note_afw_coverage(selected, afw_projection_matches_output(afw_stereo_projection(), ow, oh, ox, oy),
                 diagnostics.using_gaze);
         if (resolved) *resolved = foveation_center_from_geometry(crop, rw, rh);
         return true;

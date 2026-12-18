@@ -5264,7 +5264,7 @@ NgxResult process_d3d12_evaluation_impl(
         projection.valid = afw_projection_matches_output(projection, get_ui(call.parameters, "OutWidth"), get_ui(call.parameters, "OutHeight"),
             get_ui(call.parameters, "DLSS.Output.Subrect.Base.X"), get_ui(call.parameters, "DLSS.Output.Subrect.Base.Y"));
         settings = afw_experiment_settings(settings, &projection);
-        note_afw_coverage(settings, settings.afw_automatic_coverage && projection.valid);
+        note_afw_coverage(settings, projection.valid);
     }
     if(settings.quad_view_mode&&!settings.nr_enabled)skip_dlss_nr_history(reinterpret_cast<std::uintptr_t>(call.handle));
     NrPipelineTimingScope pipeline_timing{call.command_list, settings};
@@ -5459,7 +5459,7 @@ NgxResult evaluate_d3d12_c_impl(
         projection.valid = afw_projection_matches_output(projection, get_ui(parameters, "OutWidth"), get_ui(parameters, "OutHeight"),
             get_ui(parameters, "DLSS.Output.Subrect.Base.X"), get_ui(parameters, "DLSS.Output.Subrect.Base.Y"));
         settings = afw_experiment_settings(settings, &projection);
-        note_afw_coverage(settings, settings.afw_automatic_coverage && projection.valid);
+        note_afw_coverage(settings, projection.valid);
     }
     if(settings.quad_view_mode&&!settings.nr_enabled)skip_dlss_nr_history(reinterpret_cast<std::uintptr_t>(handle));
     NrPipelineTimingScope pipeline_timing{command_list, settings};

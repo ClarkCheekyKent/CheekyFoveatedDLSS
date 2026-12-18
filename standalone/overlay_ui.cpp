@@ -193,6 +193,11 @@ void draw_sr(Settings& s, bool rr, bool quad) {
     ImGui::TextDisabled("Cosmetic only; no performance impact.");
     slider("Transition width", s.transition_width, 0.0F, .3F, "%.3f");
     ImGui::Checkbox("Show red alignment border", &s.alignment_border_enabled);
+    if (ImGui::TreeNode("Advanced##focus")) {
+        slider("AFW margin per edge", s.afw_warp_margin, 0.0F, .25F, "%.3f");
+        ImGui::TextDisabled("UEVR AFW only: room around the area that covers both eyes.");
+        ImGui::TreePop();
+    }
 }
 
 void draw_gaze(Settings& s, bool hidden) {
@@ -229,13 +234,6 @@ void draw_gaze(Settings& s, bool hidden) {
         ImGui::SetNextItemWidth(-1);
         if (ImGui::SliderInt("##quantization", &pixels, 1, 64, "%d px", ImGuiSliderFlags_AlwaysClamp)) s.gaze_quantization_pixels = static_cast<std::uint32_t>(pixels);
         }
-        ImGui::TreePop();
-    }
-    if (ImGui::TreeNode("AFW coverage")) {
-        ImGui::Checkbox("Automatic AFW coverage", &s.afw_automatic_coverage);
-        ImGui::Checkbox("Manual AFW coverage", &s.afw_manual_coverage);
-        if (s.afw_automatic_coverage || s.afw_manual_coverage)
-            slider("AFW warp margin", s.afw_warp_margin, 0.0F, .25F, "%.3f");
         ImGui::TreePop();
     }
 }

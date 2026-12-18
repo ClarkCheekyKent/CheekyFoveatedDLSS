@@ -104,7 +104,7 @@ std::string_view setting_group(std::string_view key) {
             "AutoStereoAlignment", "EyeCalibrationContinuous", "EyeIdentityGpu", "EyeMarkerCalibration", "EyeCalibrationMethod", "EyeCalibrationLearnedMethod", "EyeCalibrationLearnedSignature", "EyeCalibrationLearnedSessions", "AlignedHeightOffset", "ShowNextJumpTarget", "SimulationPattern",
             "ManualStereoMapping", "ManualStereoRightFirst", "ManualQuadViewAssignment", "ShowQuadViewNumbers", "IndependentOpenXRGaze",
             "GazeFallbackFixedOffset", "PreviewGazeFallback", "GazeSmoothingMs", "GazeHoldMs", "GazeQuantizationPixels",
-            "AfwManualCoverage", "AfwAutomaticCoverage", "AfwWarpMargin"})
+            "AfwWarpMargin"})
         if (key == gaze) return "gaze";
     return "sr";
 }
@@ -185,8 +185,6 @@ bool read_settings_file(const std::filesystem::path& path, Settings& s, std::str
     candidate.nr_processing_order = NrProcessingOrder::after_upscaling;
     candidate.nr_style = 0U; // Older files used the hardcoded Standard style.
     candidate.nr_universal = NrUniversalSettings{}; // Older files predate Universal DLSS 5.
-    candidate.afw_manual_coverage = false; // Older AFW builds used the centered safety region.
-    candidate.afw_automatic_coverage = false;
     candidate.afw_warp_margin = Settings{}.afw_warp_margin;
     std::string line; bool section = false, explicit_release_point = false, legacy_swap = false;
     while (std::getline(in, line)) {

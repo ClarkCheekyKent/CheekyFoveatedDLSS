@@ -116,8 +116,6 @@ struct Settings {
     float center_supersampling{1.0F};
     // AFW needs donors for both eye regions even when the source eye is known.
     // Coverage is opt-in. With both modes off, use calibrated per-eye settings.
-    bool afw_manual_coverage{false};
-    bool afw_automatic_coverage{false};
     float afw_warp_margin{0.05F};
     unsigned afw_source_eye{UINT32_MAX}; // Verified identity scoped to the original core evaluation.
     bool eye_independent_coverage{}; // Transient: never mirror a resolved AFW envelope by guessed view role.

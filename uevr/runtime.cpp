@@ -472,7 +472,6 @@ std::string snapshot_locked(State& s) {
         << ",\"projection_valid\":" << afw_projection.valid
         << ",\"projection_width\":" << afw_projection.output_width << ",\"projection_height\":" << afw_projection.output_height
         << ",\"coverage_observed\":" << afw_coverage.observed << ",\"coverage_mode\":" << afw_coverage.mode
-        << ",\"manual_coverage\":" << (afw_coverage.mode == 1U)
         << ",\"effective_width\":" << afw_coverage.width << ",\"effective_height\":" << afw_coverage.height
         << ",\"effective_x_offset\":" << afw_coverage.x_offset << ",\"effective_height_offset\":" << afw_coverage.height_offset
         << ",\"effective_center_scale\":" << afw_coverage.center_scale << '}'

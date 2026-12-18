@@ -72,27 +72,23 @@ Use the same installation steps above. Fixed AFW coverage uses UEVR's public ste
 ### Setup and controls
 
 1. Select AFW in UEVR and enable DLSS in the game.
-2. On the **Headset** page, leave the center on Fixed and choose **Automatic** under **AFW in UEVR > Stereo coverage**.
-3. Adjust width and height on the **Upscaling** page. The minimum is **0.2 (20%)** for SR and independent NR regions. Older saved values below 0.2 are clamped when loaded.
+2. On the **Headset** page, leave the center on Fixed.
+3. Adjust width, height and **AFW margin per edge** under **Focus area** on the **Upscaling** page. The minimum is **0.2 (20%)** for SR and independent NR regions. Older saved values below 0.2 are clamped when loaded.
 4. Use the red alignment border to inspect both eyes. Disable the border when finished.
 
-The coverage selector offers:
+Under AFW one DLSS view alternates between the eyes, so the focus area always covers both: Cheeky places each eye's requested region from UEVR's two eye projections and uses their union. Height offset adjusts their vertical position. Missing or mismatched projections use a centered region. A per-eye placement would be right for only one of the two eyes, so there is no coverage choice; older `AfwManualCoverage` and `AfwAutomaticCoverage` values are ignored.
 
-- **Automatic:** aligns the requested regions using both UEVR eye projections. Height offset adjusts their vertical position. Missing or mismatched projections use centered coverage.
-- **Manual:** uses mirrored horizontal offsets and a shared height offset.
-- **Per-eye (calibrated):** preserves the requested width, height and offsets and uses the calibrated eye mapping. This is the default when both AFW coverage flags are off.
-
-**Extra margin per edge** adds a fixed allowance around the requested regions. It is a fraction of the full image, so 0.05 adds 5% on each edge. Stereo coverage and this margin can enlarge the visible region beyond the requested width and height. Automatic depth adjustment is removed. Existing coverage preferences and manual margin values are preserved.
+**AFW margin per edge** adds room around that area for the eye AFW warps from the other. It is a fraction of the full image, so 0.05 adds 5% on each edge. Raise it if the edge of the sharp area shimmers during head motion; lower it to save GPU work. Coverage and margin can enlarge the visible region beyond the requested width and height.
 
 The same controls apply to foveated NR with SR disabled. NR supports Before/After upscaling, full-frame or foveated processing, working scale, and independent or SR-linked size and shape. Supply a compatible `nvngx_dlssnr.dll` as described above.
 
 ### Gaze and transitions
 
-Runtime gaze and simulated gaze use a fixed crop budget derived from the fovea dimensions, warp margin and stereo projection. Fresh gaze takes priority when smoothing trails outside that budget; widely separated eye samples or masks can be clipped to the budget. In gaze modes, **Stereo coverage** selects the fixed coverage used when tracking is unavailable. Each eye must provide a valid sample and matching projection. Brief tracking loss holds the last position before returning to fixed coverage; loss of focus stops live gaze immediately.
+Runtime gaze and simulated gaze use a fixed crop budget derived from the fovea dimensions, warp margin and stereo projection. Fresh gaze takes priority when smoothing trails outside that budget; widely separated eye samples or masks can be clipped to the budget. In gaze modes, the fixed coverage above is used when tracking is unavailable. Each eye must provide a valid sample and matching projection. Brief tracking loss holds the last position before returning to fixed coverage; loss of focus stops live gaze immediately.
 
 Gaze movement, smoothing and tracking loss change placement without resizing the allocation. Tracking loss moves the fixed gaze allocation toward the configured fallback position. Changing fovea dimensions or stereo projection can resize it. Small gaze movements retain temporal history. Jump simulations support **Show next jump target** without changing current coverage.
 
-Marker calibration remains available with AFW. Switching UEVR away from AFW restores ordinary stereo controls; explicitly selected AFW coverage returns when AFW is selected again. The resolution-protecting hooks remain installed while the AFW runtime is loaded.
+Marker calibration remains available with AFW. Switching UEVR away from AFW restores ordinary stereo controls; AFW coverage returns when AFW is selected again. The resolution-protecting hooks remain installed while the AFW runtime is loaded.
 
 ### Diagnostics and compatibility
 
