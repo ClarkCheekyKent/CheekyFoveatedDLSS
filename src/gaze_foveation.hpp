@@ -116,6 +116,10 @@ bool eye_identity_note_verdict(EyeIdentitySignal signal, std::uint64_t view, std
     int assigned, bool calibrated) noexcept;
 bool eye_identity_note_pair(EyeIdentitySignal signal, int left, int assigned_first, int assigned_second,
     bool calibrated) noexcept;
+// The checks of some group split about evenly (see EyeIdentityVote).
+bool eye_identity_vote_inconsistent(std::uint64_t now_ms) noexcept;
+// The signal disagreed with the assignment after since_ms (GetTickCount64).
+bool eye_identity_disagreed_since(EyeIdentitySignal signal, std::uint64_t since_ms) noexcept;
 // A DLSS evaluation that Cheeky does not reconstruct (its SR is off): keeps the
 // evaluation-order eye roles and the per-evaluation checks running.
 void eye_identity_observe_passthrough(DlssViewId view_id, const EyeIdentitySubrects& subrects,

@@ -27,7 +27,6 @@ The main controls and their defaults are:
 | Fovea width / height | `0.55` / `0.45` | Sets the normalized size of the DLSS-processed region. |
 | Automatic stereo alignment | On | Uses OpenXR or usable Streamline projection data to align each eye without manual X adjustment. |
 | Stereo X offset | `0.00` | Manual horizontal placement; shown when two views are detected, Fixed is selected, and automatic alignment is off. |
-| Invert stereo eye order | Off | Advanced override under Stereo mapping override for reversed packed eye order and manual stereo offsets. |
 | Height offset | `0.00` | Moves the region up (negative) or down (positive) in Fixed mode. |
 | Fallback Fixed Offset | `0.00` | Moves the tracking-loss position in a gaze mode. Use **Preview fallback** to see the region with a red border while you adjust it. |
 | Roundness | `0.00` | Blends the region shape from rectangular (`0`) to elliptical (`1`). This does not affect performance. |

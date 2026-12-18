@@ -100,7 +100,7 @@ std::string_view setting_group(std::string_view key) {
     if (key.starts_with("Fg")) return "fg";
     if (key.starts_with("Nr")) return "nr";
     if (key.starts_with("PerformanceOverlay")) return "overlay";
-    for (const auto gaze : {"XOffset", "HeightOffset", "InvertStereoXOffset", "CenterMode",
+    for (const auto gaze : {"XOffset", "HeightOffset", "CenterMode",
             "AutoStereoAlignment", "EyeCalibrationContinuous", "EyeIdentityGpu", "EyeMarkerCalibration", "EyeCalibrationMethod", "EyeCalibrationLearnedMethod", "EyeCalibrationLearnedSignature", "EyeCalibrationLearnedSessions", "AlignedHeightOffset", "ShowNextJumpTarget", "SimulationPattern",
             "ManualStereoMapping", "ManualStereoRightFirst", "ManualQuadViewAssignment", "ShowQuadViewNumbers", "IndependentOpenXRGaze",
             "GazeFallbackFixedOffset", "PreviewGazeFallback", "GazeSmoothingMs", "GazeHoldMs", "GazeQuantizationPixels",
@@ -111,7 +111,7 @@ std::string_view setting_group(std::string_view key) {
 bool debug_only_setting(std::string_view key) {
     for (const auto hidden : {"FgReleasePoint", "FgQueuePriority", "FgLimitGpuAhead", "FgDirectXrOutput", "FgNative11SkipIdentityCrop",
             "FgLatencyDiagnostics", "D3D12QuadComposeWait", "PreviewGazeFallback", "SimulationPattern", "ShowNextJumpTarget",
-            "GazeQuantizationPixels", "InvertStereoXOffset", "EyeIdentityGpu", "NrDepthConvention", "NrMotionScaleXMultiplier", "NrMotionScaleYMultiplier"})
+            "GazeQuantizationPixels", "EyeIdentityGpu", "NrDepthConvention", "NrMotionScaleXMultiplier", "NrMotionScaleYMultiplier"})
         if (key == hidden) return true;
     return false;
 }
@@ -188,7 +188,7 @@ bool read_settings_file(const std::filesystem::path& path, Settings& s, std::str
     candidate.afw_manual_coverage = false; // Older AFW builds used the centered safety region.
     candidate.afw_automatic_coverage = false;
     candidate.afw_warp_margin = Settings{}.afw_warp_margin;
-    std::string line; bool section = false, explicit_release_point = false;
+    std::string line; bool section = false, explicit_release_point = false, legacy_swap = false;
     while (std::getline(in, line)) {
         const auto text = trim(line);
         if (text.empty() || text.front() == ';' || text.front() == '#') continue;
@@ -200,6 +200,11 @@ bool read_settings_file(const std::filesystem::path& path, Settings& s, std::str
         if (key == "FgReleasePoint") explicit_release_point = true;
         if (key == "SchemaVersion") {
             if (value != "1") { error = "Unsupported settings schema"; return false; }
+        } else if (key == "InvertStereoXOffset") {
+            // Older files swapped the eyes here; Manual's right-first order
+            // replaces it, and writing the file drops the old key.
+            bool swap{}; if (!parse(value, swap)) { error = "Invalid setting: InvertStereoXOffset"; return false; }
+            legacy_swap = swap;
         } else {
             // Unknown future keys are ignored, but malformed known values reject
             // the file as a transaction instead of applying half a configuration.
@@ -215,6 +220,7 @@ bool read_settings_file(const std::filesystem::path& path, Settings& s, std::str
         }
     }
     if (in.bad()) { error = "Settings read failed"; return false; }
+    if (legacy_swap) candidate.manual_stereo_right_first = true;
     s = candidate; error.clear(); return true;
 }
 bool write_settings_file(const std::filesystem::path& path, const Settings& s, std::string& error) {

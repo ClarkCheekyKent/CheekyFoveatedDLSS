@@ -132,7 +132,6 @@ struct Settings {
     float height{0.45F};
     float x_offset{0.0F};
     float height_offset{0.0F};
-    bool invert_stereo_x_offset{false};
     bool auto_stereo_alignment{true};
     bool eye_calibration_continuous{false};
     // Eye identity GPU signals (depth disparity, thumbnails, motion vectors).
@@ -362,6 +361,27 @@ void clear_stereo_calibration() noexcept;
 std::uint64_t swap_stereo_eye_roles(std::uint64_t role_revision) noexcept;
 bool confirm_stereo_eye_roles(std::uint64_t role_revision) noexcept;
 [[nodiscard]] bool eye_identity_vote_allowed() noexcept;
+// -1: the vote has not decided the current roles; 0: it kept the evaluation
+// order; 1: it swapped it.
+int stereo_eye_vote_state() noexcept;
+// Manual eyes with "The right eye comes first": the first view in evaluation
+// order is the right eye. Off outside Manual.
+bool manual_right_eye_first(const Settings& settings) noexcept;
+// Where an evaluation's output went (DLSS.Output.Subrect.Base.X and the
+// subrect width). Two views drawn side by side into one target are the left
+// and right eye in that order, evaluation by evaluation: some games trade
+// their two DLSS handles between the eyes. When the checks own the mapping,
+// roles that contradict the order are swapped at once.
+struct StereoOutputPlace {
+    bool moved{};       // this view's output moved since its last evaluation
+    std::uint32_t from_x{}, to_x{};
+    bool swapped{};     // the eye roles were swapped to follow the outputs
+    std::uint64_t role_revision{};
+    int left_role{-1};  // the role whose output is on the left, -1 when the outputs do not tell
+    std::uint64_t current_roles{}; // eye role revision after this call
+};
+StereoOutputPlace note_stereo_view_output(std::uint64_t view_id, std::uint32_t output_x,
+    std::uint32_t output_width) noexcept;
 
 // Settings for the game's DLSS passes. With Universal DLSS 5 selected, NR
 // reads as disabled here; the OpenXR layer evaluates it instead.

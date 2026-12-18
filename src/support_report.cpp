@@ -103,7 +103,6 @@ std::string settings_text(const Settings& s) {
     out << "height=" << s.height << '\n';
     out << "x_offset=" << s.x_offset << '\n';
     out << "height_offset=" << s.height_offset << '\n';
-    out << "invert_stereo_x_offset=" << s.invert_stereo_x_offset << '\n';
     out << "auto_stereo_alignment=" << s.auto_stereo_alignment << '\n';
     out << "aligned_height_offset=" << s.aligned_height_offset << '\n';
     out << "roundness=" << s.roundness << '\n';

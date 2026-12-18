@@ -10,7 +10,9 @@ per-application options, both disabled by default:
 - `ManualStereoMapping`: selected by Stereo Eye Mapping > Mapping method > Manual;
   suspends marker calibration in the runtime while selected and permits the full-eye layout fallback when automatic
   routes cannot map distinct eye resources. `ManualStereoRightFirst` selects
-  right-first instead of left-first DLSS evaluation order. This assumes matching
+  right-first instead of left-first DLSS evaluation order for every eye consumer
+  (gaze, stereo offset, packed mapping, FG guides); only Manual uses it. An older
+  `InvertStereoXOffset=1` is read as right-first and not written again. This assumes matching
   source/XR coordinates, with no crop, flip or projection change; dimensions alone
   do not verify the assumption. Check the red alignment border in both eyes,
   including the edges. Changes apply immediately. Foreign-session calibration

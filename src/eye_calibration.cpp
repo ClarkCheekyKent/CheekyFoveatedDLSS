@@ -2146,7 +2146,7 @@ const char* eye_calibration_status(const EyeCalibrationStats& stats) noexcept {
     if (!stats.enabled) {
         const auto settings = current_settings();
         if (settings.manual_stereo_mapping || settings.eye_marker_calibration) return "Disabled";
-        const int vote = eye_identity_vote_status.load(std::memory_order_relaxed);
+        const int vote = stereo_eye_vote_state();
         return vote == 1 ? "Eye identity checks: eyes swapped" : vote == 0 ? "Eye identity checks: eyes confirmed" :
             "Eye identity checks: deciding";
     }

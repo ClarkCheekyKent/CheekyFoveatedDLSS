@@ -51,10 +51,13 @@ std::uint64_t eye_identity_now_us() noexcept {
     return eye_identity_us(static_cast<std::uint64_t>(value.QuadPart));
 }
 
+// The physical eye an assignment stands for, which the checks measure. Every
+// assignment's eye_index is physical (Manual's right-first order included).
 int eye_identity_assigned_eye(const StereoEyeAssignment& assignment) noexcept {
     return assignment.assigned && assignment.eye_index < 2U && !assignment.shared_source
         ? static_cast<int>(assignment.eye_index) : -1;
 }
+
 
 // Called with eye_identity_mutex held. A new mapping starts a burst and
 // restarts the vote; a disagreement from a check that can start one does too.
@@ -64,7 +67,6 @@ void note_eye_identity_mapping_locked(const StereoEyeAssignment& assignment, std
     const auto key = assignment.mapping_revision * 0x9E3779B97F4A7C15ULL ^ assignment.role_revision;
     if (eye_identity_ledger.note_mapping(key, now_ms)) {
         eye_identity_burst.trigger(EyeIdentityBurstReason::remapped, now_ms);
-        if (!assignment.voted) eye_identity_vote_status.store(-1, std::memory_order_relaxed);
     }
 }
 void note_eye_identity_burst_locked(std::uint64_t now_ms) noexcept {
@@ -108,7 +110,6 @@ void apply_eye_identity_vote(std::uint64_t now_ms) noexcept {
         const auto revision = swap_stereo_eye_roles(role_revision);
         if (!revision) return;
         eye_identity_burst.swapped(now_ms);
-        eye_identity_vote_status.store(1, std::memory_order_relaxed);
         std::lock_guard lock(eye_identity_mutex);
         vote_last_swap_ms = now_ms;
         ++vote_swaps;
@@ -118,7 +119,6 @@ void apply_eye_identity_vote(std::uint64_t now_ms) noexcept {
         return;
     }
     if (confirm_stereo_eye_roles(role_revision)) {
-        eye_identity_vote_status.store(0, std::memory_order_relaxed);
         std::lock_guard lock(eye_identity_mutex);
         ++vote_confirms;
         if (vote_confirms <= 8U || vote_confirms % 100U == 0U)
@@ -149,7 +149,7 @@ std::uint64_t eye_identity_key(DlssViewId view_id) noexcept {
     return 0U;
 }
 
-void observe_eye_identity(DlssViewId view_id, const StereoEyeAssignment& assignment) noexcept {
+void observe_eye_identity(DlssViewId view_id, const StereoEyeAssignment& given) noexcept {
     if (view_id == 0U) return;
     const auto key = eye_identity_key(view_id);
     if (key == 0U) return;
@@ -157,6 +157,40 @@ void observe_eye_identity(DlssViewId view_id, const StereoEyeAssignment& assignm
     const bool streamline = context.view == view_id && context.frame != 0U;
     const bool inputs = active_eye_identity_inputs.view == view_id;
     const auto now_ms = GetTickCount64();
+    auto assignment = given;
+    // Where this evaluation's output went. Some games trade their two DLSS
+    // handles between the eyes; side by side outputs then move the eye roles
+    // at once, and evidence from before the move no longer counts.
+    if (inputs && active_eye_identity_inputs.subrects.valid && !assignment.quad_assigned) {
+        const auto place = note_stereo_view_output(view_id, active_eye_identity_inputs.subrects.output_x,
+            active_eye_identity_inputs.subrects.output_width);
+        if (place.moved || place.swapped) {
+            static std::uint64_t logged{};
+            if (++logged <= 32U || logged % 100U == 0U)
+                trace_event("EYEID output moved view=%llu x=%u->%u roles_swapped=%d roles=%llu",
+                    static_cast<unsigned long long>(view_id), place.from_x, place.to_x, place.swapped ? 1 : 0,
+                    static_cast<unsigned long long>(place.role_revision));
+            eye_identity_burst.trigger(EyeIdentityBurstReason::size_changed, now_ms);
+            {
+                std::lock_guard lock(eye_identity_mutex);
+                eye_identity_ledger.vote().restart(now_ms);
+            }
+            if (place.swapped) assignment = stereo_eye_assignment(view_id);
+        }
+        // Once per eye role change: whether the output order decides the eyes.
+        static std::uint64_t reported_roles{};
+        static int reported_left{-2};
+        if (place.current_roles && (place.current_roles != reported_roles || place.left_role != reported_left)) {
+            static std::uint64_t reports{};
+            if (++reports <= 64U || reports % 100U == 0U)
+                trace_event("EYEID output order view=%llu x=%u width=%u left_role=%d roles=%llu",
+                    static_cast<unsigned long long>(view_id), active_eye_identity_inputs.subrects.output_x,
+                    active_eye_identity_inputs.subrects.output_width, place.left_role,
+                    static_cast<unsigned long long>(place.current_roles));
+            reported_roles = place.current_roles;
+            reported_left = place.left_role;
+        }
+    }
     const auto now_us = eye_identity_now_us();
     const int assigned = eye_identity_assigned_eye(assignment);
     const bool calibrated = assignment.calibrated;
@@ -728,6 +762,10 @@ bool calculate_coordinated_crop(
         if (resolved_center) *resolved_center = coordinated_crop_override->has_center
             ? coordinated_crop_override->center
             : foveation_center_from_geometry(crop, render_width, render_height);
+        // The crop was placed earlier (DLSS-NR), before this evaluation's
+        // inputs were known; the checks see them only here. Each check counts
+        // an evaluation once, so a second call does not count twice.
+        observe_eye_identity(view_id, stereo_eye_assignment(view_id));
         return true;
     }
     last_placement_tick.store(GetTickCount64(), std::memory_order_relaxed);
@@ -979,7 +1017,6 @@ bool calculate_coordinated_crop(
         packed_input.output_origin_y = output_origin_y;
         packed_input.output_width = output_width;
         packed_input.output_height = output_height;
-        packed_input.invert_eye_order = settings.invert_stereo_x_offset;
         for (std::uint32_t index{}; index < 2U; ++index) {
             const auto& source = snapshot.views[index];
             packed_input.views[index] = {
@@ -1025,7 +1062,7 @@ bool calculate_coordinated_crop(
             if (distinct_swapchains && snapshot.views[0].swapchain_identity &&
                 snapshot.views[1].swapchain_identity &&
                 snapshot.views[0].resource_identity != snapshot.views[1].resource_identity) {
-                matched_index = eye_assignment.eye_index ^ (settings.manual_stereo_right_first ? 1U : 0U);
+                matched_index = eye_assignment.eye_index; // right-first is applied to the eye already
                 match_count = 1U;
                 layout_stereo_match = true;
             }
@@ -1444,12 +1481,14 @@ std::string eye_identity_shadow_summary() {
         char line[400]{};
         std::snprintf(line, sizeof(line),
             "vote mode=%s decision=%s image=%.1f scene=%.1f camera=%.1f layout=%.1f order=%.1f total=%.1f "
-            "swaps=%llu confirms=%llu would_swap=%llu settle_skipped=%llu",
+            "swaps=%llu confirms=%llu would_swap=%llu settle_skipped=%llu inconsistent=%d image_swap_share=%.2f "
+            "scene_swap_share=%.2f camera_swap_share=%.2f layout_swap_share=%.2f order_swap_share=%.2f",
             acting ? "checks" : "markers", vote_last_decision == 1 ? "swap" : vote_last_decision == 0 ? "keep" : "none",
             scores.group[0], scores.group[1], scores.group[2], scores.group[3], scores.group[4], scores.total,
             static_cast<unsigned long long>(vote_swaps), static_cast<unsigned long long>(vote_confirms),
             static_cast<unsigned long long>(vote_would_swap),
-            static_cast<unsigned long long>(eye_identity_ledger.settle_skipped()));
+            static_cast<unsigned long long>(eye_identity_ledger.settle_skipped()), scores.inconsistent ? 1 : 0,
+            scores.swap_share[0], scores.swap_share[1], scores.swap_share[2], scores.swap_share[3], scores.swap_share[4]);
         summary += "\n";
         summary += line;
     }
@@ -1485,6 +1524,16 @@ bool eye_identity_note_verdict(const EyeIdentitySignal signal, const std::uint64
     }
     apply_eye_identity_vote(now_ms);
     return disagreement;
+}
+
+bool eye_identity_vote_inconsistent(const std::uint64_t now_ms) noexcept {
+    std::lock_guard lock(eye_identity_mutex);
+    return eye_identity_ledger.vote().scores(now_ms).inconsistent;
+}
+
+bool eye_identity_disagreed_since(const EyeIdentitySignal signal, const std::uint64_t since_ms) noexcept {
+    std::lock_guard lock(eye_identity_mutex);
+    return eye_identity_ledger.disagreed_since(signal, since_ms);
 }
 
 bool eye_identity_note_pair(const EyeIdentitySignal signal, const int left, const int assigned_first,

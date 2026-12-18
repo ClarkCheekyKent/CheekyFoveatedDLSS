@@ -166,8 +166,7 @@ void draw_api_diagnostics(
         ));
         for (std::size_t index{}; index < views.size(); ++index) {
             const auto& view = views[index];
-            const bool negative = view.second_eye !=
-                settings.invert_stereo_x_offset;
+            const bool negative = view.second_eye;
             const auto effective_x = assigned_views < 2U ||
                     !view.has_eye_assignment
                 ? 0.0F
@@ -672,12 +671,12 @@ void draw_eye_identity_table() {
                 summary_field(line, "swaps"), summary_field(line, "confirms"), summary_field(line, "would_swap"),
                 summary_field(line, "settle_skipped"));
         } else if (line.rfind("burst ", 0) == 0) {
-            ImGui::Text("Bursts %.0f (%.0f cycles%s), settled %.0f in %.0f ms avg / %.0f max / %.0f last, ran out %.0f",
+            ImGui::Text("Bursts %.0f (%.0f cycles%s), settled %.0f in %.0f ms avg / %.0f max / %.0f last, ran out %.0f, checks split %.0f",
                 summary_field(line, "count"), summary_field(line, "cycles"), summary_field(line, "active") > 0 ? ", running" : "",
                 summary_field(line, "settled"), summary_field(line, "settle_ms_avg"), summary_field(line, "settle_ms_max"),
-                summary_field(line, "settle_ms_last"), summary_field(line, "timeouts"));
+                summary_field(line, "settle_ms_last"), summary_field(line, "timeouts"), summary_field(line, "inconsistent"));
             ImGui::Text("Start to swap %.0f ms avg / %.0f max / %.0f last; started by disagreement %.0f, new DLSS %.0f, "
-                "released %.0f, size %.0f, new mapping %.0f", summary_field(line, "swap_ms_avg"),
+                "released %.0f, size or place %.0f, new mapping %.0f", summary_field(line, "swap_ms_avg"),
                 summary_field(line, "swap_ms_max"), summary_field(line, "swap_ms_last"),
                 summary_field(line, "trigger_disagreement"), summary_field(line, "trigger_created"),
                 summary_field(line, "trigger_released"), summary_field(line, "trigger_size"), summary_field(line, "trigger_remap"));
@@ -922,10 +921,6 @@ void load_settings_from_reshade() noexcept {
         nullptr, config_section, "HeightOffset", settings.height_offset
     ));
     static_cast<void>(reshade::get_config_value(
-        nullptr, config_section, "InvertStereoXOffset",
-        settings.invert_stereo_x_offset
-    ));
-    static_cast<void>(reshade::get_config_value(
         nullptr, config_section, "Roundness", settings.roundness
     ));
     static_cast<void>(reshade::get_config_value(
@@ -968,6 +963,9 @@ void load_settings_from_reshade() noexcept {
         nullptr, config_section, "SimulationPattern", settings.simulation_pattern));
     reshade::get_config_value(nullptr, config_section, "ManualStereoMapping", settings.manual_stereo_mapping);
     reshade::get_config_value(nullptr, config_section, "ManualStereoRightFirst", settings.manual_stereo_right_first);
+    // Older files swapped the eyes with InvertStereoXOffset; Manual's right-first order replaces it.
+    if (bool legacy_swap{}; reshade::get_config_value(nullptr, config_section, "InvertStereoXOffset", legacy_swap) && legacy_swap)
+        settings.manual_stereo_right_first = true;
     reshade::get_config_value(nullptr,config_section,"ManualQuadViewAssignment",settings.quad_manual_assignment);
     reshade::get_config_value(nullptr,config_section,"ShowQuadViewNumbers",settings.quad_show_numbers);
     reshade::get_config_value(nullptr,config_section,"QuadSavedSourceCount",settings.quad_saved_source_count);
@@ -1131,10 +1129,9 @@ void save_settings_to_reshade(const Settings& settings) noexcept {
     reshade::set_config_value(
         nullptr, config_section, "HeightOffset", settings.height_offset
     );
-    reshade::set_config_value(
-        nullptr, config_section, "InvertStereoXOffset",
-        settings.invert_stereo_x_offset
-    );
+    // ReShade cannot delete a key: clear the migrated one so it is not applied again.
+    if (bool legacy_swap{}; reshade::get_config_value(nullptr, config_section, "InvertStereoXOffset", legacy_swap) && legacy_swap)
+        reshade::set_config_value(nullptr, config_section, "InvertStereoXOffset", false);
     reshade::set_config_value(
         nullptr, config_section, "Roundness", settings.roundness
     );
@@ -1479,11 +1476,6 @@ void draw_sr_controls(Settings& settings, bool& changed) {
             ImGuiSliderFlags_AlwaysClamp
         );
     }
-    if (!settings.auto_stereo_alignment && has_multiple_stereo_views() && ImGui::TreeNode("Stereo mapping override")) {
-        changed |= ImGui::Checkbox("Invert stereo eye order", &settings.invert_stereo_x_offset);
-        ImGui::TextDisabled("For packed layouts with reversed eye order; normally leave off.");
-        ImGui::TreePop();
-    }
     if (settings.center_mode == FoveationCenterMode::fixed) {
         changed |= ImGui::SliderFloat("Height offset",
             settings.auto_stereo_alignment ? &settings.aligned_height_offset : &settings.height_offset,
@@ -1582,7 +1574,6 @@ void draw_sr_controls(Settings& settings, bool& changed) {
         settings.height = defaults.height;
         settings.x_offset = defaults.x_offset;
         settings.height_offset = defaults.height_offset;
-        settings.invert_stereo_x_offset = defaults.invert_stereo_x_offset;
         settings.roundness = defaults.roundness;
         settings.transition_width = defaults.transition_width;
         settings.alignment_border_enabled = defaults.alignment_border_enabled;

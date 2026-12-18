@@ -446,21 +446,22 @@ inline void eye_identity(Group& g, std::string_view summary) {
                 summary_field(line, "image"), summary_field(line, "scene"), summary_field(line, "camera"),
                 summary_field(line, "layout"), summary_field(line, "order"), summary_field(line, "total")));
             g.add("  Swaps / kept", print("%.0f / %.0f", summary_field(line, "swaps"), summary_field(line, "confirms")));
+            if (summary_field(line, "inconsistent") > 0) g.add("  Checks split", "A group is split; it cannot swap the eyes");
             if (summary_field(line, "would_swap") > 0) g.add("  Would have swapped", print("%.0f", summary_field(line, "would_swap")));
             g.add("  Not counted while settling", print("%.0f", summary_field(line, "settle_skipped")));
             continue;
         }
         if (name == "burst") {
             title();
-            g.add("  Fast checks (bursts)", print("%.0f, %.0f cycles%s\nSettled %.0f, ran out %.0f",
+            g.add("  Fast checks (bursts)", print("%.0f, %.0f cycles%s\nSettled %.0f, ran out %.0f, checks split %.0f",
                 summary_field(line, "count"), summary_field(line, "cycles"), summary_field(line, "active") > 0 ? ", running now" : "",
-                summary_field(line, "settled"), summary_field(line, "timeouts")));
+                summary_field(line, "settled"), summary_field(line, "timeouts"), summary_field(line, "inconsistent")));
             g.add("  Time to settle", print("%.0f ms avg, %.0f max, %.0f last", summary_field(line, "settle_ms_avg"),
                 summary_field(line, "settle_ms_max"), summary_field(line, "settle_ms_last")));
             if (summary_field(line, "swap_ms_last") >= 0 && summary_field(line, "swap_ms_max") > 0)
                 g.add("  Start to swap", print("%.0f ms avg, %.0f max, %.0f last", summary_field(line, "swap_ms_avg"),
                     summary_field(line, "swap_ms_max"), summary_field(line, "swap_ms_last")));
-            g.add("  Started by", print("Disagreement %.0f, new DLSS %.0f\nDLSS released %.0f, size %.0f, new mapping %.0f",
+            g.add("  Started by", print("Disagreement %.0f, new DLSS %.0f\nDLSS released %.0f, size or place %.0f, new mapping %.0f",
                 summary_field(line, "trigger_disagreement"), summary_field(line, "trigger_created"),
                 summary_field(line, "trigger_released"), summary_field(line, "trigger_size"), summary_field(line, "trigger_remap")));
             continue;

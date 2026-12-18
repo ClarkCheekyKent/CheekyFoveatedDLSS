@@ -47,7 +47,6 @@ struct PackedStereoMappingInput {
     std::uint32_t output_origin_y{};
     std::uint32_t output_width{};
     std::uint32_t output_height{};
-    bool invert_eye_order{};
 };
 
 [[nodiscard]] std::uint32_t select_packed_stereo_gaze_view(

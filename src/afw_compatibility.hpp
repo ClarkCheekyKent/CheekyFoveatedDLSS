@@ -169,7 +169,7 @@ inline Settings afw_coverage_settings(Settings settings, const AfwStereoProjecti
     if (afw_has_source_projection(settings, projection)) afw_settings_from_mask(settings, *projection);
     settings.aligned_height_offset = 0.F;
     settings.eye_independent_coverage = true;
-    settings.auto_stereo_alignment = settings.invert_stereo_x_offset = false;
+    settings.auto_stereo_alignment = false;
     settings.center_supersampling = finite(settings.center_supersampling, 1.F, 1.F, 2.F);
     settings.next_jump_visible = false;
     return settings;

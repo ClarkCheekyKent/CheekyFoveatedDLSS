@@ -95,7 +95,7 @@ std::uint32_t select_packed_stereo_gaze_view(
         input.output_origin_y == static_cast<std::uint32_t>(dlss_eye.rect_y);
     if (!local_origin && !packed_origin) return unmapped_gaze_view;
 
-    return input.dlss_eye_index ^ (input.invert_eye_order ? 1U : 0U);
+    return input.dlss_eye_index;
 }
 
 GazeTemporalPolicyResult update_gaze_temporal_policy(

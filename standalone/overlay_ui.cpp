@@ -206,11 +206,6 @@ void draw_gaze(Settings& s, bool hidden) {
     if (s.center_mode == FoveationCenterMode::fixed) {
         slider("Height offset", s.auto_stereo_alignment ? s.aligned_height_offset : s.height_offset, -1.0F, 1.0F);
     }
-    if (debug_controls && !hidden && !s.auto_stereo_alignment && ImGui::TreeNode("Stereo mapping override")) {
-        ImGui::Checkbox("Invert stereo eye order", &s.invert_stereo_x_offset);
-        ImGui::TextWrapped("For packed layouts with reversed eye order; normally leave off.");
-        ImGui::TreePop();
-    }
     if (ImGui::TreeNode("OpenXR input compatibility")) {
         ImGui::Checkbox("Independent OpenXR gaze (restart application required)", &s.independent_openxr_gaze);
         ImGui::TextWrapped("For hosts without OpenXR input only. After 90 frames, lets the layer attach gaze actions. A host that initializes input later cannot attach its own actions until restart.");

@@ -13,7 +13,14 @@ apart:
   **Keep checking**, the learned method and the recalibrate buttons shown.
 - **Manual** (`ManualStereoMapping=1`, which wins over the marker key): the
   first evaluated view is the left eye, or the right with **The right eye comes
-  first**; neither markers nor checks run.
+  first** (`ManualStereoRightFirst=1`); markers do not run and the checks only
+  report. The right-first order applies everywhere an eye is used: gaze, the
+  stereo offset, the packed side-by-side mapping and the frame generation
+  guides. Consensus and Marker ignore it.
+
+Older settings files may hold `InvertStereoXOffset=1`, a separate switch that
+swapped the eyes for every method. It is read once as `ManualStereoRightFirst=1`
+and no longer written.
 
 With markers selected, Cheeky follows marked DLSS outputs to the physical eyes submitted to OpenVR,
 OpenXR or LibOVR. The sharp region can then follow the correct eye when videos, menus or

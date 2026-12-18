@@ -511,10 +511,18 @@ public:
     static constexpr std::uint64_t window_ms = 2000U;
     static constexpr float group_cap = 4.F, group_clear = 1.F, total_clear = 3.F, image_veto = 1.5F;
     static constexpr float learn_clear = 2.F, learn_prior = 20.F;
+    // A group pushes a swap only when this share of its recent verdicts says
+    // swap: in some games a check splits about evenly, and its average must
+    // not move the eyes. A group with at least min_split verdicts between the
+    // two shares is inconsistent.
+    static constexpr float consistent_share = 0.85F;
+    static constexpr unsigned min_split = 4U;
     struct Scores {
         std::array<float, eye_identity_group_count> group{};
+        std::array<float, eye_identity_group_count> swap_share{};
         float total{};
         unsigned swap_groups{}, keep_groups{};
+        bool inconsistent{};
     };
 
     void add(EyeIdentitySignal signal, EyeIdentityVerdict verdict, std::uint64_t now_ms) noexcept {
@@ -547,15 +555,23 @@ public:
     }
     Scores scores(std::uint64_t now_ms) const noexcept {
         Scores s{};
+        std::array<unsigned, eye_identity_group_count> swaps{}, keeps{};
         for (unsigned i = 0; i < eye_identity_signal_count; ++i) {
             const auto signal = static_cast<EyeIdentitySignal>(i);
-            s.group[static_cast<unsigned>(eye_identity_signal_group(signal))] += contribution(signal, now_ms);
+            const auto g = static_cast<unsigned>(eye_identity_signal_group(signal));
+            s.group[g] += contribution(signal, now_ms);
+            if (weight(signal) > 0.F) count(signal, now_ms, swaps[g], keeps[g]);
         }
-        for (auto& g : s.group) {
+        for (unsigned i = 0; i < eye_identity_group_count; ++i) {
+            auto& g = s.group[i];
             g = std::clamp(g, -group_cap, group_cap);
             s.total += g;
-            if (g >= group_clear) ++s.swap_groups;
+            const unsigned n = swaps[i] + keeps[i];
+            s.swap_share[i] = n ? static_cast<float>(swaps[i]) / static_cast<float>(n) : 0.F;
+            if (g >= group_clear && s.swap_share[i] >= consistent_share) ++s.swap_groups;
             if (g <= -group_clear) ++s.keep_groups;
+            if (n >= min_split && s.swap_share[i] > 1.F - consistent_share && s.swap_share[i] < consistent_share)
+                s.inconsistent = true;
         }
         return s;
     }
@@ -574,14 +590,17 @@ private:
     struct Entry { std::uint64_t ms{}; bool swap{}; };
     struct Recent { std::array<Entry, 16> entries{}; unsigned next{}, count{}; };
     struct Learned { std::uint64_t compared{}, wrong{}; };
-    float contribution(EyeIdentitySignal signal, std::uint64_t now_ms) const noexcept {
+    void count(EyeIdentitySignal signal, std::uint64_t now_ms, unsigned& swap, unsigned& keep) const noexcept {
         const auto& r = recent_[static_cast<unsigned>(signal)];
-        unsigned swap{}, keep{};
         for (unsigned i = 0; i < r.count; ++i) {
             const auto& e = r.entries[i];
             if (e.ms < window_start_ || e.ms > now_ms || now_ms - e.ms > window_ms) continue;
             ++(e.swap ? swap : keep);
         }
+    }
+    float contribution(EyeIdentitySignal signal, std::uint64_t now_ms) const noexcept {
+        unsigned swap{}, keep{};
+        count(signal, now_ms, swap, keep);
         if (!swap && !keep) return 0.F;
         return weight(signal) * (static_cast<float>(swap) - static_cast<float>(keep)) /
             static_cast<float>((std::max)(swap + keep, 2U));
@@ -645,6 +664,15 @@ public:
         const auto ms = now_ms - started_ms_;
         ++settled_; settle_total_ms_ += ms; settle_last_ms_ = ms; settle_max_ms_ = (std::max)(settle_max_ms_, ms);
     }
+    // The checks split, so more cycles will not settle it: end the burst.
+    void inconsistent(std::uint64_t now_ms) noexcept {
+        std::lock_guard lock(mutex_);
+        expire_locked(now_ms);
+        if (!active_) return;
+        active_ = false;
+        ++inconsistent_;
+        timeout_ms_ = now_ms; // like a timeout: disagreements do not restart it at once
+    }
     // The vote swapped the eyes; the burst goes on until that settles.
     void swapped(std::uint64_t now_ms) noexcept {
         std::lock_guard lock(mutex_);
@@ -660,7 +688,7 @@ public:
         active_ = false;
         started_ms_ = timeout_ms_ = 0U;
         clean_ = 0U;
-        bursts_ = cycles_ = settled_ = timeouts_ = swaps_ = 0U;
+        bursts_ = cycles_ = settled_ = timeouts_ = swaps_ = inconsistent_ = 0U;
         settle_total_ms_ = settle_last_ms_ = settle_max_ms_ = swap_total_ms_ = swap_last_ms_ = swap_max_ms_ = 0U;
         reasons_ = {};
     }
@@ -674,7 +702,7 @@ public:
         std::snprintf(line, sizeof(line),
             "burst count=%llu active=%u cycles=%llu settled=%llu timeouts=%llu settle_ms_avg=%.0f settle_ms_max=%llu "
             "settle_ms_last=%llu swap_ms_avg=%.0f swap_ms_max=%llu swap_ms_last=%llu trigger_disagreement=%llu "
-            "trigger_created=%llu trigger_released=%llu trigger_size=%llu trigger_remap=%llu",
+            "trigger_created=%llu trigger_released=%llu trigger_size=%llu trigger_remap=%llu inconsistent=%llu",
             static_cast<unsigned long long>(bursts_), active_ ? 1U : 0U, static_cast<unsigned long long>(cycles_),
             static_cast<unsigned long long>(settled_), static_cast<unsigned long long>(timeouts_),
             average(settle_total_ms_, settled_), static_cast<unsigned long long>(settle_max_ms_),
@@ -682,7 +710,7 @@ public:
             static_cast<unsigned long long>(swap_max_ms_), static_cast<unsigned long long>(swap_last_ms_),
             static_cast<unsigned long long>(reasons_[0]), static_cast<unsigned long long>(reasons_[1]),
             static_cast<unsigned long long>(reasons_[2]), static_cast<unsigned long long>(reasons_[3]),
-            static_cast<unsigned long long>(reasons_[4]));
+            static_cast<unsigned long long>(reasons_[4]), static_cast<unsigned long long>(inconsistent_));
         return line;
     }
 
@@ -697,16 +725,13 @@ private:
     bool active_{};
     std::uint64_t started_ms_{}, timeout_ms_{};
     unsigned clean_{};
-    std::uint64_t bursts_{}, cycles_{}, settled_{}, timeouts_{}, swaps_{};
+    std::uint64_t bursts_{}, cycles_{}, settled_{}, timeouts_{}, swaps_{}, inconsistent_{};
     std::uint64_t settle_total_ms_{}, settle_last_ms_{}, settle_max_ms_{};
     std::uint64_t swap_total_ms_{}, swap_last_ms_{}, swap_max_ms_{};
     std::array<std::uint64_t, static_cast<unsigned>(EyeIdentityBurstReason::count)> reasons_{};
     std::atomic<std::uint64_t> marker_requests_{};
 };
 inline EyeIdentityBurst eye_identity_burst;
-// What the vote last did with the current roles: -1 deciding, 0 kept the
-// evaluation order, 1 swapped it. For status text only.
-inline std::atomic<int> eye_identity_vote_status{-1};
 
 struct EyeIdentitySignalCounts {
     std::uint64_t agree{}, disagree{}, abstain{}, unassigned{};
@@ -781,6 +806,10 @@ public:
     EyeIdentityVote& vote() noexcept { return vote_; }
     const EyeIdentityVote& vote() const noexcept { return vote_; }
     std::uint64_t settle_skipped() const noexcept { return settle_skipped_; }
+    // A disagreement from the signal after since_ms.
+    bool disagreed_since(EyeIdentitySignal signal, std::uint64_t since_ms) const noexcept {
+        return last_disagree_ms_[static_cast<unsigned>(signal)] > since_ms;
+    }
     // Latest submitted XR FOVs, used by the projection signals.
     void set_xr_projections(const std::array<GazeProjection, 2>& xr, std::uint64_t now_ms) noexcept {
         xr_ = xr; xr_ms_ = now_ms;
@@ -1000,6 +1029,7 @@ private:
             return false;
         }
         vote_.add(signal, verdict, now_ms_);
+        if (verdict == EyeIdentityVerdict::disagree) last_disagree_ms_[static_cast<unsigned>(signal)] = now_ms_;
         if (verdict == EyeIdentityVerdict::disagree && eye_identity_signal_group(signal) != EyeIdentityGroup::order &&
             eye_identity_prior_error(signal) < 0.5F) burst_request_ = true;
         auto& c = counts_[static_cast<unsigned>(signal)];
@@ -1020,6 +1050,7 @@ private:
         }
         *slot = {o.view, o.frame, o.now_ms, o.pose, o.assigned_eye, o.calibrated};
     }
+    std::array<std::uint64_t, eye_identity_signal_count> last_disagree_ms_{};
     std::array<GazeProjection, 2> xr_{};
     std::uint64_t xr_ms_{};
     std::array<Recent, 8> recent_{};

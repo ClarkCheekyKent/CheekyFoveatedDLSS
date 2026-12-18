@@ -1935,7 +1935,7 @@ constexpr DlssViewId universal_view_base = 0x43554E5200000000ULL; // "CUNR", nev
 
 // Static SR placement in eye UV, mirrored for the second eye as SR does.
 FoveationCenter universal_static_center(const Settings& settings, std::uint32_t eye) noexcept {
-    const float sx = (eye == 1U) != settings.invert_stereo_x_offset ? -settings.x_offset : settings.x_offset;
+    const float sx = eye == 1U ? -settings.x_offset : settings.x_offset;
     return {.5F + .5F * sx * (1.0F - settings.width),
         .5F + .5F * placement_height_offset(settings, false) * (1.0F - settings.height)};
 }

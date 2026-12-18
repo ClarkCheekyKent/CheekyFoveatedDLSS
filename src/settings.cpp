@@ -42,7 +42,6 @@ std::atomic<std::uint32_t> width_bits{0x3F0CCCCDU};
 std::atomic<std::uint32_t> height_bits{0x3EE66666U};
 std::atomic<std::uint32_t> x_offset_bits{0U};
 std::atomic<std::uint32_t> height_offset_bits{0xBEE66666U};
-std::atomic<bool> invert_stereo_x_offset{false};
 std::atomic<bool> auto_stereo_alignment{true};
 std::atomic<bool> eye_calibration_continuous{false};
 std::atomic<bool> eye_identity_gpu{true};
@@ -142,6 +141,8 @@ struct StereoView {
     unsigned graphics_api{};
     std::uint32_t evaluation_input_width{}, evaluation_input_height{};
     std::uint32_t evaluation_output_width{}, evaluation_output_height{};
+    std::uint32_t output_x{}, output_place_width{};
+    bool has_output_place{};
 };
 
 std::mutex stereo_views_mutex;
@@ -162,10 +163,39 @@ std::uint64_t stereo_mapping_revision{1};
 // decision holds for one revision.
 std::uint64_t eye_role_revision{1};
 std::uint64_t voted_role_revision{};
+// The vote swapped the evaluation-order roles. Markers and manual eyes work
+// from the evaluation order, so the swap is undone before they take over.
+bool roles_swapped_by_vote{};
 void set_eye_role_locked(unsigned index, std::uint64_t view_id) {
     if (eye_roles[index].view_id == view_id) return;
     eye_roles[index].view_id = view_id;
     ++eye_role_revision;
+    roles_swapped_by_vote = false; // new views: the evaluation order starts over
+}
+// Manual with the right eye first: role 0 is the right eye. Every consumer
+// reads the eye from second_eye or StereoEyeAssignment::eye_index, which are
+// physical eyes; only the roles keep the evaluation order.
+bool right_first_locked() {
+    return manual_stereo_mapping.load(std::memory_order_acquire) &&
+        manual_stereo_right_first.load(std::memory_order_acquire);
+}
+void swap_eye_roles_locked() {
+    std::swap(eye_roles[0], eye_roles[1]);
+    const bool right_first = right_first_locked();
+    for (auto& view : stereo_views) {
+        if (view.view_id == eye_roles[0].view_id) view.second_eye = right_first;
+        if (view.view_id == eye_roles[1].view_id) view.second_eye = !right_first;
+    }
+    ++eye_role_revision;
+    ++stereo_mapping_revision;
+}
+void undo_voted_roles_locked() {
+    if (!roles_swapped_by_vote || (!eye_marker_calibration.load(std::memory_order_acquire) &&
+        !manual_stereo_mapping.load(std::memory_order_acquire))) return;
+    roles_swapped_by_vote = false;
+    voted_role_revision = 0U;
+    if (eye_roles[0].view_id && eye_roles[1].view_id && eye_roles[0].view_id != eye_roles[1].view_id)
+        swap_eye_roles_locked();
 }
 struct Calibration {
     std::uint64_t left{}, right{}, sequence{}, session_generation{};
@@ -241,8 +271,6 @@ Settings configured_settings() noexcept {
     settings.height = load_float(height_bits);
     settings.x_offset = load_float(x_offset_bits);
     settings.height_offset = load_float(height_offset_bits);
-    settings.invert_stereo_x_offset =
-        invert_stereo_x_offset.load(std::memory_order_acquire);
     settings.roundness = load_float(roundness_bits);
     settings.transition_width = load_float(transition_bits);
     settings.alignment_border_enabled =
@@ -437,10 +465,6 @@ void update_settings(const Settings& settings) noexcept {
         height_offset_bits,
         std::clamp(settings.height_offset, -1.0F, 1.0F)
     );
-    invert_stereo_x_offset.store(
-        settings.invert_stereo_x_offset,
-        std::memory_order_release
-    );
     store_float(roundness_bits, std::clamp(settings.roundness, 0.0F, 1.0F));
     store_float(
         transition_bits,
@@ -631,6 +655,7 @@ StereoEyeAssignment stereo_eye_assignment(
                 result.calibration_session=quad.session_generation;}
             break;}
         return result;}
+    undo_voted_roles_locked();
     const auto corrected = calibrated_assignment(view_id);
     if (corrected.assigned) return corrected;
     StereoEyeAssignment fallback;fallback.mapping_revision=stereo_mapping_revision;
@@ -638,7 +663,7 @@ StereoEyeAssignment stereo_eye_assignment(
     if (eye_roles[0].view_id == 0U || eye_roles[1].view_id == 0U) return fallback;
     for (std::uint32_t index{}; index < 2U; ++index) {
         if (eye_roles[index].view_id == view_id) {
-            fallback.eye_index=index;fallback.assigned=true;
+            fallback.eye_index=index^(right_first_locked()?1U:0U);fallback.assigned=true;
             fallback.voted=voted_role_revision==eye_role_revision;
             return fallback;
         }
@@ -731,20 +756,73 @@ bool eye_identity_vote_allowed() noexcept {
     return !eye_marker_calibration.load(std::memory_order_acquire) &&
         !manual_stereo_mapping.load(std::memory_order_acquire) && !quad_view_snapshot().active;
 }
+int left_role_from_outputs_locked();
 std::uint64_t swap_stereo_eye_roles(std::uint64_t role_revision) noexcept {
     if (!eye_identity_vote_allowed()) return 0U;
     std::lock_guard lock(stereo_views_mutex);
     if (calibration_live() || role_revision != eye_role_revision || !eye_roles[0].view_id || !eye_roles[1].view_id ||
         eye_roles[0].view_id == eye_roles[1].view_id) return 0U;
-    std::swap(eye_roles[0], eye_roles[1]);
-    for (auto& view : stereo_views) {
-        if (view.view_id == eye_roles[0].view_id) view.second_eye = false;
-        if (view.view_id == eye_roles[1].view_id) view.second_eye = true;
-    }
-    ++eye_role_revision;
-    ++stereo_mapping_revision;
+    if (left_role_from_outputs_locked() >= 0) return 0U; // the output order decides
+    swap_eye_roles_locked();
+    roles_swapped_by_vote = !roles_swapped_by_vote;
     voted_role_revision = eye_role_revision;
     return eye_role_revision;
+}
+// Both eye roles' last outputs sit side by side in one target: the order of
+// their X positions says which is left. Returns the role index drawn on the
+// left, or -1 when the outputs do not tell.
+int left_role_from_outputs_locked() {
+    if (!eye_roles[0].view_id || !eye_roles[1].view_id || eye_roles[0].view_id == eye_roles[1].view_id) return -1;
+    const StereoView* views[2]{};
+    for (const auto& view : stereo_views)
+        for (unsigned i = 0; i < 2U; ++i)
+            if (view.view_id == eye_roles[i].view_id) views[i] = &view;
+    if (!views[0] || !views[1] || !views[0]->has_output_place || !views[1]->has_output_place) return -1;
+    const auto width = views[0]->output_place_width;
+    if (!width || views[1]->output_place_width != width) return -1;
+    const auto a = views[0]->output_x, b = views[1]->output_x;
+    // The two outputs must not start at the same place (one image per eye
+    // texture) and must be at least half a subrect apart.
+    const auto gap = a > b ? a - b : b - a;
+    if (2ULL * gap < width) return -1;
+    return a < b ? 0 : 1;
+}
+StereoOutputPlace note_stereo_view_output(const std::uint64_t view_id, const std::uint32_t output_x,
+    const std::uint32_t output_width) noexcept {
+    StereoOutputPlace result{};
+    if (!view_id || !output_width) return result;
+    const bool checks_own_mapping = eye_identity_vote_allowed();
+    std::lock_guard lock(stereo_views_mutex);
+    for (auto& view : stereo_views) {
+        if (view.view_id != view_id) continue;
+        result.moved = view.has_output_place && view.output_x != output_x;
+        result.from_x = view.output_x;
+        result.to_x = output_x;
+        view.output_x = output_x;
+        view.output_place_width = output_width;
+        view.has_output_place = true;
+        break;
+    }
+    result.left_role = left_role_from_outputs_locked();
+    result.current_roles = eye_role_revision;
+    if (!checks_own_mapping || calibration_live()) return result;
+    // The checks own the mapping only outside Manual: role 0 is the left eye.
+    if (result.left_role != 1) return result;
+    swap_eye_roles_locked();
+    roles_swapped_by_vote = !roles_swapped_by_vote;
+    voted_role_revision = eye_role_revision;
+    result.swapped = true;
+    result.role_revision = result.current_roles = eye_role_revision;
+    result.left_role = 0;
+    return result;
+}
+bool manual_right_eye_first(const Settings& settings) noexcept {
+    return settings.manual_stereo_mapping && settings.manual_stereo_right_first;
+}
+int stereo_eye_vote_state() noexcept {
+    std::lock_guard lock(stereo_views_mutex);
+    if (!eye_roles[0].view_id || !eye_roles[1].view_id || voted_role_revision != eye_role_revision) return -1;
+    return roles_swapped_by_vote ? 1 : 0;
 }
 bool confirm_stereo_eye_roles(std::uint64_t role_revision) noexcept {
     if (!eye_identity_vote_allowed()) return false;
@@ -876,7 +954,7 @@ Settings settings_for_view(
         matched_view->has_eye_assignment = corrected.assigned;
         matched_view->second_eye = corrected.eye_index == 1;
         result.x_offset = corrected.assigned && !corrected.shared_source
-            ? ((matched_view->second_eye != settings.invert_stereo_x_offset) ? -settings.x_offset : settings.x_offset)
+            ? (matched_view->second_eye ? -settings.x_offset : settings.x_offset)
             : 0.0F;
         return result;
     }
@@ -906,7 +984,7 @@ Settings settings_for_view(
                 set_eye_role_locked(eye, pair[eye]->view_id);
             for (auto& view : stereo_views) {
                 view.has_eye_assignment = &view == pair[0] || &view == pair[1];
-                view.second_eye = &view == pair[1];
+                view.second_eye = (&view == pair[1]) != manual_right_eye_first(settings);
             }
             if (!matched_view->has_eye_assignment) {
                 result.x_offset = 0.0F;
@@ -940,16 +1018,14 @@ Settings settings_for_view(
         set_eye_role_locked(static_cast<unsigned>(role_index), view_id);
     }
     eye_roles[role_index].last_evaluation = sequence;
-    matched_view->second_eye = role_index == 1U;
+    matched_view->second_eye = (role_index == 1U) != manual_right_eye_first(settings);
     matched_view->has_eye_assignment = true;
 
     if (eye_roles[0].view_id == 0U || eye_roles[1].view_id == 0U) {
         result.x_offset = 0.0F;
         return result;
     }
-    const bool negative = matched_view->second_eye !=
-        settings.invert_stereo_x_offset;
-    result.x_offset = negative ? -settings.x_offset : settings.x_offset;
+    result.x_offset = matched_view->second_eye ? -settings.x_offset : settings.x_offset;
     return result;
 }
 

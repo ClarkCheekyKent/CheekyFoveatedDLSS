@@ -254,7 +254,7 @@ void fg_publish_shader11(ID3D11DeviceContext* context,const NgxHandle* handle,co
     const auto assignment=stereo_eye_assignment(view_id);
     // Native shader FG requires a calibrated physical eye and source crop.
     const float signed_sr_x=assignment.assigned&&!assignment.shared_source
-        ? ((bool(assignment.eye_index==1)!=settings.invert_stereo_x_offset) ? -settings.x_offset : settings.x_offset)
+        ? (assignment.eye_index==1 ? -settings.x_offset : settings.x_offset)
         : 0.f;
     const auto sr=fg_sr_prepared_for(view_id,w,h);
     const float base_u=sr.valid ? sr.center_u : fg_fallback_center(settings.width,signed_sr_x);
@@ -445,7 +445,7 @@ void fg_publish_ngx(ID3D12GraphicsCommandList* cmd,const NgxHandle* handle,
         assignment.voted&&assignment.eye_index<2 ? assignment.eye_index : FgGuideIdentity::unknown,
         assignment.mapping_revision};
     const float signed_sr_x=assignment.assigned&&!assignment.shared_source
-        ? ((bool(assignment.eye_index==1)!=settings.invert_stereo_x_offset) ? -settings.x_offset : settings.x_offset)
+        ? (assignment.eye_index==1 ? -settings.x_offset : settings.x_offset)
         : 0.f;
     const auto sr=fg_sr_prepared_for(view_id,w,h);
     const float base_u=sr.valid ? sr.center_u : fg_fallback_center(settings.width,signed_sr_x);
@@ -714,7 +714,7 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetColorOptionsV1(CheekyF
             g.focus_width=f.foveated?(f.match_sr_region?s.width:f.width):1.f;
             g.focus_height=f.foveated?(f.match_sr_region?s.height:f.height):1.f;
             g.focus_feather=f.match_sr_region?s.transition_width:f.feather;
-            const float sx=(bool(eye==1)!=s.invert_stereo_x_offset)?-s.x_offset:s.x_offset;
+            const float sx=eye==1?-s.x_offset:s.x_offset;
             g.focus_x=fg_fallback_center(s.width,sx)-.5f+(f.match_sr_region?0.f:f.x);
             g.focus_y=fg_fallback_center(s.height,placement_height_offset(s,false))-.5f+(f.match_sr_region?0.f:f.y);
         }
@@ -753,7 +753,7 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyOpenXR_GetBorderOptionsV1(Ch
     out->height[1]=s.nr_use_sr_foveation?s.height:s.nr_height;
     if (warp) out->width[1] = out->height[1] = s.nr_layout.core;
     for(unsigned eye=0;eye<2;++eye){
-        const float sx=(bool(eye==1)!=s.invert_stereo_x_offset)?-s.x_offset:s.x_offset;
+        const float sx=eye==1?-s.x_offset:s.x_offset;
         out->center_u[eye]=fg_fallback_center(s.width,sx);
         out->center_v[eye]=fg_fallback_center(s.height,placement_height_offset(s,false));
     }

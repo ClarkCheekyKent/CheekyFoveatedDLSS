@@ -724,9 +724,8 @@ void finalize_body_locked() {
                     disparity.near_tiles, left, shared ? 1 : 0, cycle.assigned_a);
         }
         if (shared) eye_identity_note_shared_camera();
-        else disagreed |= eye_identity_note_pair(EyeIdentitySignal::depth_disparity, left, cycle.assigned_a,
-            cycle.assigned_b, calibrated);
-        decided |= left >= 0;
+        else eye_identity_note_pair(EyeIdentitySignal::depth_disparity, left, cycle.assigned_a, cycle.assigned_b,
+            calibrated);
     }
     if (cycle.recorded[region_grad_a] && cycle.recorded[region_grad_b]) {
         int left = -1;
@@ -782,9 +781,15 @@ void finalize_body_locked() {
                 calibrated);
         }
     }
-    // The motion vector vote holds for either eye assignment, so only depth
-    // and image match make a cycle count for ending a burst.
-    eye_identity_burst.cycle_finished(decided, disagreed, GetTickCount64());
+    // A burst ends on image match with no atlas disagreement since the last
+    // cycle. Depth is left out: in some games it is too noisy to ever settle;
+    // the motion vector vote holds for either eye assignment.
+    static std::uint64_t previous_finish_ms{};
+    const auto now = GetTickCount64();
+    disagreed |= eye_identity_disagreed_since(EyeIdentitySignal::atlas_subrect, previous_finish_ms);
+    previous_finish_ms = now;
+    if (eye_identity_vote_inconsistent(now)) eye_identity_burst.inconsistent(now);
+    else eye_identity_burst.cycle_finished(decided, disagreed, now);
 }
 
 void read_job_locked(Job& job) {
