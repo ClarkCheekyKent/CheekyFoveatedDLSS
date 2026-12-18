@@ -1,0 +1,732 @@
+#include "eye_identity_gpu.hpp"
+
+#include "d3d_shaders.hpp"
+#include "eye_identity_ledger.hpp"
+#include "gaze_foveation.hpp"
+#include "runtime.hpp"
+#include "settings.hpp"
+
+#include <Windows.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+namespace cheeky::foveated_dlss {
+using Microsoft::WRL::ComPtr;
+namespace {
+// Private data follows the native list through forwarding wrappers.
+constexpr GUID eyeid_list_token_guid{0x7c3f61a2, 0x15d4, 0x4e0b, {0x9b, 0x2e, 0x5a, 0x80, 0x3c, 0x6d, 0x11, 0xf7}};
+
+enum Slot : unsigned { slot_depth_a, slot_depth_b, slot_grad_a, slot_grad_b, slot_luma_a, slot_luma_b,
+    slot_mv_a, slot_mv_b, slot_sub_0, slot_sub_1, slot_count };
+enum Block : unsigned { block_depth_a, block_depth_b, block_disparity, block_grad_a, block_grad_b, block_luma_a,
+    block_luma_b, block_mv_a, block_mv_b, block_vote, block_sub_0, block_sub_1, block_count };
+enum Pipe : unsigned { pipe_depth, pipe_disparity, pipe_gradient, pipe_luma, pipe_mv_sample, pipe_mv_vote, pipe_count };
+// Readback regions: disparity, gradient A/B/eye 0/eye 1, votes.
+enum Region : unsigned { region_disparity, region_grad_a, region_grad_b, region_sub_0, region_sub_1, region_votes,
+    region_count };
+
+constexpr unsigned descriptors_per_block = 8U; // t0, t1, u0..u5
+constexpr unsigned max_tiles = (eye_identity_depth_width / 16U) * (eye_identity_depth_width / 8U);
+constexpr UINT64 depth_bytes = UINT64{eye_identity_depth_width} * eye_identity_depth_width * 4U;
+constexpr UINT64 disparity_bytes = (2ULL + UINT64{max_tiles} * eye_identity_disparity_stride) * 4U;
+constexpr UINT64 grad_bytes = UINT64{eye_identity_gradient_width} * eye_identity_gradient_width * 4U;
+constexpr UINT64 samples_bytes = UINT64{eye_identity_vote_points} * 16U;
+constexpr UINT64 votes_bytes = (UINT64{eye_identity_vote_points} + 4U) * 4U;
+constexpr UINT64 align256(UINT64 v) noexcept { return (v + 255U) & ~UINT64{255U}; }
+constexpr std::array<UINT64, region_count> region_offset{0U, align256(disparity_bytes),
+    align256(disparity_bytes) + grad_bytes, align256(disparity_bytes) + 2U * grad_bytes,
+    align256(disparity_bytes) + 3U * grad_bytes, align256(disparity_bytes) + 4U * grad_bytes};
+constexpr UINT64 readback_bytes = align256(disparity_bytes) + 4U * grad_bytes + votes_bytes;
+
+struct Capture {
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Fence> fence;
+    UINT64 value{};
+};
+
+struct Device12 {
+    ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12RootSignature> root;
+    std::array<ComPtr<ID3D12PipelineState>, pipe_count> pipes;
+    ComPtr<ID3D12DescriptorHeap> heap;
+    UINT increment{};
+    std::array<ComPtr<ID3D12Resource>, 2> depth, samples, luma;
+    std::array<unsigned, 2> luma_width{}, luma_height{};
+    std::array<ComPtr<ID3D12Resource>, 4> grad;
+    ComPtr<ID3D12Resource> disparity, votes, stamps, readback;
+    std::array<Capture, 2> captures;
+    bool ok{};
+};
+
+struct Job {
+    ComPtr<ID3D12GraphicsCommandList> list;
+    std::uint64_t token{};
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12Fence> fence;
+    UINT64 value{};
+    Device12* device{};
+    Region region{};
+    std::uint64_t cycle{}, created_ms{}, submitted_ms{};
+};
+
+struct Cycle {
+    std::uint64_t id{}, started_ms{};
+    Device12* device{};
+    DlssViewId view_a{}, view_b{};
+    int assigned_a{-1}, assigned_b{-1};
+    bool calibrated{}, finalized{true};
+    unsigned depth_height{}, tiles{};
+    std::array<unsigned, 4> grad_height{};
+    std::array<unsigned, 2> out_width{}, out_height{};
+    std::array<bool, region_count> recorded{}, done{};
+    std::vector<float> disparity;
+    std::array<std::vector<float>, 4> grads;
+    std::vector<std::uint32_t> votes;
+};
+
+std::mutex mutex;
+std::vector<std::unique_ptr<Device12>> devices;
+std::vector<Job> jobs;
+EyeIdentityGpuSchedule schedule;
+Cycle cycle;
+std::uint64_t next_token{};
+
+std::uint64_t list_token(ID3D12CommandList* list, bool create) noexcept {
+    std::uint64_t token{};
+    UINT size = sizeof(token);
+    if (SUCCEEDED(list->GetPrivateData(eyeid_list_token_guid, &size, &token)) && size == sizeof(token) && token)
+        return token;
+    if (!create) return 0U;
+    token = ++next_token;
+    return SUCCEEDED(list->SetPrivateData(eyeid_list_token_guid, sizeof(token), &token)) ? token : 0U;
+}
+
+bool make_buffer(ID3D12Device* device, UINT64 bytes, D3D12_HEAP_TYPE type, ComPtr<ID3D12Resource>& out) noexcept {
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = type;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1U;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = bytes;
+    desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1U;
+    desc.SampleDesc.Count = 1U;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    desc.Flags = type == D3D12_HEAP_TYPE_DEFAULT ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
+    // Default buffers start in COMMON and are promoted to UAV on first use.
+    return SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+        type == D3D12_HEAP_TYPE_READBACK ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COMMON,
+        nullptr, IID_PPV_ARGS(&out)));
+}
+
+bool make_luma(Device12& d, unsigned index, unsigned width, unsigned height) noexcept {
+    if (d.luma[index] && d.luma_width[index] == width && d.luma_height[index] == height) return true;
+    d.luma[index].Reset();
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1U;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = width; desc.Height = height;
+    desc.DepthOrArraySize = desc.MipLevels = 1U;
+    desc.SampleDesc.Count = 1U;
+    desc.Format = DXGI_FORMAT_R32_FLOAT;
+    // Simultaneous access lets the texture be promoted to UAV and decay like a
+    // buffer, so it never needs a tracked transition across command lists.
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+    if (FAILED(d.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
+            nullptr, IID_PPV_ARGS(&d.luma[index])))) return false;
+    d.luma_width[index] = width; d.luma_height[index] = height;
+    return true;
+}
+
+Device12* device_for(ID3D12Device* device) noexcept {
+    for (auto& d : devices) if (d->device.Get() == device) return d->ok ? d.get() : nullptr;
+    if (devices.size() >= 4U) return nullptr;
+    auto created = std::make_unique<Device12>();
+    auto& d = *created;
+    d.device = device;
+    devices.push_back(std::move(created));
+    D3D12_DESCRIPTOR_RANGE ranges[2]{};
+    ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[0].NumDescriptors = 2U;
+    ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+    ranges[1].NumDescriptors = 6U;
+    ranges[1].OffsetInDescriptorsFromTableStart = 2U;
+    D3D12_ROOT_PARAMETER params[2]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[0].DescriptorTable = {2U, ranges};
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[1].Constants = {0U, 0U, 16U};
+    D3D12_ROOT_SIGNATURE_DESC rd{};
+    rd.NumParameters = 2U; rd.pParameters = params;
+    ComPtr<ID3DBlob> blob, errors;
+    if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors)) ||
+        FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&d.root))))
+        return nullptr;
+    const std::array<d3d_shaders::ShaderBytecode, pipe_count> code{d3d_shaders::eyeid_depth,
+        d3d_shaders::eyeid_disparity, d3d_shaders::eyeid_gradient, d3d_shaders::eyeid_luma,
+        d3d_shaders::eyeid_mv_sample, d3d_shaders::eyeid_mv_vote};
+    for (unsigned i = 0; i < pipe_count; ++i) {
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+        pd.pRootSignature = d.root.Get();
+        pd.CS = {code[i].data, code[i].size};
+        if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&d.pipes[i])))) return nullptr;
+    }
+    D3D12_DESCRIPTOR_HEAP_DESC hd{};
+    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    hd.NumDescriptors = block_count * descriptors_per_block;
+    hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&d.heap)))) return nullptr;
+    d.increment = device->GetDescriptorHandleIncrementSize(hd.Type);
+    bool ok = make_buffer(device, depth_bytes, D3D12_HEAP_TYPE_DEFAULT, d.depth[0]) &&
+        make_buffer(device, depth_bytes, D3D12_HEAP_TYPE_DEFAULT, d.depth[1]) &&
+        make_buffer(device, samples_bytes, D3D12_HEAP_TYPE_DEFAULT, d.samples[0]) &&
+        make_buffer(device, samples_bytes, D3D12_HEAP_TYPE_DEFAULT, d.samples[1]) &&
+        make_buffer(device, disparity_bytes, D3D12_HEAP_TYPE_DEFAULT, d.disparity) &&
+        make_buffer(device, votes_bytes, D3D12_HEAP_TYPE_DEFAULT, d.votes) &&
+        make_buffer(device, 64U, D3D12_HEAP_TYPE_DEFAULT, d.stamps) &&
+        make_buffer(device, readback_bytes, D3D12_HEAP_TYPE_READBACK, d.readback);
+    for (auto& g : d.grad) ok = ok && make_buffer(device, grad_bytes, D3D12_HEAP_TYPE_DEFAULT, g);
+    if (!ok) return nullptr;
+    d.ok = true;
+    trace_event("EYEID GPU D3D12 ready device=%p", device);
+    return &d;
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE descriptor(Device12& d, Block block, unsigned index) noexcept {
+    auto handle = d.heap->GetCPUDescriptorHandleForHeapStart();
+    handle.ptr += static_cast<SIZE_T>(block * descriptors_per_block + index) * d.increment;
+    return handle;
+}
+
+DXGI_FORMAT depth_srv_format(DXGI_FORMAT format) noexcept {
+    switch (format) {
+    case DXGI_FORMAT_R32_TYPELESS: case DXGI_FORMAT_R32_FLOAT: return DXGI_FORMAT_R32_FLOAT;
+    case DXGI_FORMAT_R16_TYPELESS: case DXGI_FORMAT_R16_UNORM: return DXGI_FORMAT_R16_UNORM;
+    case DXGI_FORMAT_R24G8_TYPELESS: return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+    case DXGI_FORMAT_R32G8X24_TYPELESS: return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+    default: return DXGI_FORMAT_UNKNOWN;
+    }
+}
+DXGI_FORMAT color_srv_format(DXGI_FORMAT format) noexcept {
+    switch (format) {
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS: return DXGI_FORMAT_R8G8B8A8_UNORM;
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS: return DXGI_FORMAT_B8G8R8A8_UNORM;
+    case DXGI_FORMAT_B8G8R8X8_TYPELESS: return DXGI_FORMAT_B8G8R8X8_UNORM;
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+    case DXGI_FORMAT_R32G32B32A32_TYPELESS: return DXGI_FORMAT_R32G32B32A32_FLOAT;
+    case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8X8_UNORM: case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+    case DXGI_FORMAT_R10G10B10A2_UNORM: case DXGI_FORMAT_R11G11B10_FLOAT:
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R16G16B16A16_UNORM:
+    case DXGI_FORMAT_R32G32B32A32_FLOAT:
+        return format;
+    default: return DXGI_FORMAT_UNKNOWN;
+    }
+}
+DXGI_FORMAT motion_srv_format(DXGI_FORMAT format) noexcept {
+    switch (format) {
+    case DXGI_FORMAT_R16G16_TYPELESS: return DXGI_FORMAT_R16G16_FLOAT;
+    case DXGI_FORMAT_R32G32_TYPELESS: return DXGI_FORMAT_R32G32_FLOAT;
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+    case DXGI_FORMAT_R32G32B32A32_TYPELESS: return DXGI_FORMAT_R32G32B32A32_FLOAT;
+    case DXGI_FORMAT_R16G16_FLOAT: case DXGI_FORMAT_R32G32_FLOAT: case DXGI_FORMAT_R16G16B16A16_FLOAT:
+    case DXGI_FORMAT_R32G32B32A32_FLOAT: case DXGI_FORMAT_R16G16_SNORM: case DXGI_FORMAT_R16G16_UNORM:
+        return format;
+    default: return DXGI_FORMAT_UNKNOWN;
+    }
+}
+
+bool usable_texture(ID3D12Resource* r, unsigned x, unsigned y, unsigned w, unsigned h) noexcept {
+    if (!r || !w || !h) return false;
+    const auto desc = r->GetDesc();
+    return desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1U &&
+        !(desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) && x <= desc.Width && w <= desc.Width - x &&
+        y <= desc.Height && h <= desc.Height - y;
+}
+
+void write_srv(Device12& d, Block block, unsigned index, ID3D12Resource* resource, DXGI_FORMAT format,
+    unsigned slice = 0U) noexcept {
+    D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format = resource ? format : DXGI_FORMAT_R32_FLOAT;
+    sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+    sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    sd.Texture2DArray.MipLevels = 1U;
+    sd.Texture2DArray.FirstArraySlice = slice;
+    sd.Texture2DArray.ArraySize = 1U;
+    d.device->CreateShaderResourceView(resource, &sd, descriptor(d, block, index));
+}
+void write_uav_buffer(Device12& d, Block block, unsigned u, ID3D12Resource* buffer, UINT elements, UINT stride) noexcept {
+    D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
+    ud.Format = DXGI_FORMAT_UNKNOWN;
+    ud.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+    ud.Buffer.NumElements = elements;
+    ud.Buffer.StructureByteStride = stride;
+    d.device->CreateUnorderedAccessView(buffer, nullptr, &ud, descriptor(d, block, 2U + u));
+}
+void write_uav_texture(Device12& d, Block block, unsigned u, ID3D12Resource* texture) noexcept {
+    D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
+    ud.Format = DXGI_FORMAT_R32_FLOAT;
+    ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    d.device->CreateUnorderedAccessView(texture, nullptr, &ud, descriptor(d, block, 2U + u));
+}
+// Every descriptor of a block is written, unused ones as null views.
+void clear_block(Device12& d, Block block) noexcept {
+    write_srv(d, block, 0U, nullptr, DXGI_FORMAT_R32_FLOAT);
+    write_srv(d, block, 1U, nullptr, DXGI_FORMAT_R32_FLOAT);
+    for (unsigned u = 0; u < 6U; ++u) write_uav_buffer(d, block, u, nullptr, 1U, 4U);
+}
+void write_stamps(Device12& d, Block block) noexcept { write_uav_buffer(d, block, 1U, d.stamps.Get(), 16U, 4U); }
+
+void bind(ID3D12GraphicsCommandList* list, Device12& d, Pipe pipe, Block block, const void* constants,
+    UINT dwords) noexcept {
+    ID3D12DescriptorHeap* heaps[]{d.heap.Get()};
+    list->SetDescriptorHeaps(1U, heaps);
+    list->SetComputeRootSignature(d.root.Get());
+    list->SetPipelineState(d.pipes[pipe].Get());
+    auto gpu = d.heap->GetGPUDescriptorHandleForHeapStart();
+    gpu.ptr += static_cast<UINT64>(block * descriptors_per_block) * d.increment;
+    list->SetComputeRootDescriptorTable(0U, gpu);
+    list->SetComputeRoot32BitConstants(1U, dwords, constants, 0U);
+}
+void transition(ID3D12GraphicsCommandList* list, ID3D12Resource* r, D3D12_RESOURCE_STATES before,
+    D3D12_RESOURCE_STATES after) noexcept {
+    if (before == after) return;
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition = {r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after};
+    list->ResourceBarrier(1U, &b);
+}
+void uav_barrier(ID3D12GraphicsCommandList* list) noexcept {
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    list->ResourceBarrier(1U, &b);
+}
+void copy_out(ID3D12GraphicsCommandList* list, Device12& d, ID3D12Resource* source, Region region, UINT64 bytes) noexcept {
+    uav_barrier(list);
+    transition(list, source, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyBufferRegion(d.readback.Get(), region_offset[region], source, 0U, bytes);
+    transition(list, source, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+}
+void add_job(ID3D12GraphicsCommandList* list, Device12& d, Region region, std::uint64_t now) noexcept {
+    Job job{};
+    job.list = list;
+    job.token = list_token(list, true);
+    job.device = &d;
+    job.region = region;
+    job.cycle = cycle.id;
+    job.created_ms = now;
+    jobs.push_back(std::move(job));
+    cycle.recorded[region] = true;
+}
+
+std::uint32_t stamp() noexcept { return static_cast<std::uint32_t>(cycle.id); }
+
+void record_depth(ID3D12GraphicsCommandList* list, Device12& d, const EyeIdentityGpuEvaluation12& e, unsigned index,
+    std::uint64_t now) noexcept {
+    const auto format = e.depth ? depth_srv_format(e.depth->GetDesc().Format) : DXGI_FORMAT_UNKNOWN;
+    const auto height = eye_identity_thumb_height(e.render_width, e.render_height, eye_identity_depth_width, 8U);
+    if (format == DXGI_FORMAT_UNKNOWN || !height || !usable_texture(e.depth, e.depth_x, e.depth_y, e.render_width, e.render_height))
+        return;
+    if (index == 0U) cycle.depth_height = height;
+    else if (cycle.depth_height != height) return;
+    const auto block = index ? block_depth_b : block_depth_a;
+    clear_block(d, block);
+    write_srv(d, block, 0U, e.depth, format);
+    write_uav_buffer(d, block, 0U, d.depth[index].Get(), eye_identity_depth_width * eye_identity_depth_width, 4U);
+    write_stamps(d, block);
+    const std::uint32_t constants[12]{e.depth_x, e.depth_y, e.render_width, e.render_height, eye_identity_depth_width,
+        height, e.depth_inverted ? 1U : 0U, stamp(), index ? slot_depth_b : slot_depth_a, 0U, 0U, 0U};
+    bind(list, d, pipe_depth, block, constants, 12U);
+    list->Dispatch(eye_identity_depth_width / 8U, (height + 7U) / 8U, 1U);
+    if (index == 0U) return;
+    uav_barrier(list);
+    const auto disparity = block_disparity;
+    clear_block(d, disparity);
+    write_uav_buffer(d, disparity, 0U, d.disparity.Get(), static_cast<UINT>(disparity_bytes / 4U), 4U);
+    write_stamps(d, disparity);
+    write_uav_buffer(d, disparity, 2U, d.depth[0].Get(), eye_identity_depth_width * eye_identity_depth_width, 4U);
+    write_uav_buffer(d, disparity, 3U, d.depth[1].Get(), eye_identity_depth_width * eye_identity_depth_width, 4U);
+    cycle.tiles = (eye_identity_depth_width / 16U) * (height / 8U);
+    const std::uint32_t c[8]{eye_identity_depth_width, height, slot_depth_a, slot_depth_b,
+        eye_identity_depth_width / 16U, height / 8U, 0U, 0U};
+    bind(list, d, pipe_disparity, disparity, c, 8U);
+    list->Dispatch(cycle.tiles, 1U, 1U);
+    copy_out(list, d, d.disparity.Get(), region_disparity,
+        (2ULL + UINT64{cycle.tiles} * eye_identity_disparity_stride) * 4U);
+    add_job(list, d, region_disparity, now);
+}
+
+// Gradient thumbnail and half-resolution luminance of a view's final output.
+void record_output(ID3D12GraphicsCommandList* list, Device12& d, const EyeIdentityGpuEvaluation12& e, unsigned index,
+    std::uint64_t now) noexcept {
+    const auto format = e.output ? color_srv_format(e.output->GetDesc().Format) : DXGI_FORMAT_UNKNOWN;
+    const auto height = eye_identity_thumb_height(e.output_width, e.output_height, eye_identity_gradient_width);
+    if (format == DXGI_FORMAT_UNKNOWN || !height ||
+        !usable_texture(e.output, e.output_x, e.output_y, e.output_width, e.output_height)) return;
+    const unsigned half_w = (std::max)(e.output_width / 2U, 1U), half_h = (std::max)(e.output_height / 2U, 1U);
+    const bool luma = make_luma(d, index, half_w, half_h);
+    transition(list, e.output, e.output_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    const auto grad_block = index ? block_grad_b : block_grad_a;
+    clear_block(d, grad_block);
+    write_srv(d, grad_block, 0U, e.output, format);
+    write_uav_buffer(d, grad_block, 0U, d.grad[index].Get(), eye_identity_gradient_width * eye_identity_gradient_width, 4U);
+    write_stamps(d, grad_block);
+    const std::uint32_t c[12]{e.output_x, e.output_y, e.output_width, e.output_height, eye_identity_gradient_width,
+        height, 0U, stamp(), index ? slot_grad_b : slot_grad_a, 0U, 0U, 0U};
+    bind(list, d, pipe_gradient, grad_block, c, 12U);
+    list->Dispatch(eye_identity_gradient_width / 8U, (height + 7U) / 8U, 1U);
+    if (luma) {
+        const auto luma_block = index ? block_luma_b : block_luma_a;
+        clear_block(d, luma_block);
+        write_srv(d, luma_block, 0U, e.output, format);
+        write_stamps(d, luma_block);
+        write_uav_texture(d, luma_block, 2U, d.luma[index].Get());
+        const std::uint32_t l[8]{e.output_x, e.output_y, e.output_width, e.output_height, half_w, half_h, stamp(),
+            index ? slot_luma_b : slot_luma_a};
+        bind(list, d, pipe_luma, luma_block, l, 8U);
+        list->Dispatch((half_w + 7U) / 8U, (half_h + 7U) / 8U, 1U);
+        cycle.out_width[index] = e.output_width;
+        cycle.out_height[index] = e.output_height;
+    }
+    transition(list, e.output, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, e.output_state);
+    cycle.grad_height[index] = height;
+    copy_out(list, d, d.grad[index].Get(), index ? region_grad_b : region_grad_a, grad_bytes);
+    add_job(list, d, index ? region_grad_b : region_grad_a, now);
+}
+
+void record_motion(ID3D12GraphicsCommandList* list, Device12& d, const EyeIdentityGpuEvaluation12& e, unsigned index,
+    std::uint64_t now) noexcept {
+    const auto out_format = e.output ? color_srv_format(e.output->GetDesc().Format) : DXGI_FORMAT_UNKNOWN;
+    const auto mv_format = e.motion ? motion_srv_format(e.motion->GetDesc().Format) : DXGI_FORMAT_UNKNOWN;
+    if (out_format == DXGI_FORMAT_UNKNOWN || mv_format == DXGI_FORMAT_UNKNOWN ||
+        e.output_width != cycle.out_width[index] || e.output_height != cycle.out_height[index] ||
+        !usable_texture(e.output, e.output_x, e.output_y, e.output_width, e.output_height) ||
+        !usable_texture(e.motion, e.mv_x, e.mv_y, e.mv_width, e.mv_height) ||
+        !std::isfinite(e.mv_scale_x) || !std::isfinite(e.mv_scale_y)) return;
+    transition(list, e.output, e.output_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    const auto block = index ? block_mv_b : block_mv_a;
+    clear_block(d, block);
+    write_srv(d, block, 0U, e.output, out_format);
+    write_srv(d, block, 1U, e.motion, mv_format);
+    write_uav_buffer(d, block, 0U, d.samples[index].Get(), eye_identity_vote_points, 16U);
+    write_stamps(d, block);
+    std::uint32_t c[12]{e.output_x, e.output_y, e.output_width, e.output_height, e.mv_x, e.mv_y, e.mv_width, e.mv_height,
+        0U, 0U, stamp(), index ? slot_mv_b : slot_mv_a};
+    std::memcpy(&c[8], &e.mv_scale_x, 4U);
+    std::memcpy(&c[9], &e.mv_scale_y, 4U);
+    bind(list, d, pipe_mv_sample, block, c, 12U);
+    list->Dispatch(8U, 9U, 1U);
+    transition(list, e.output, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, e.output_state);
+    if (index == 0U || !d.luma[0] || !d.luma[1]) return;
+    uav_barrier(list);
+    const auto vote = block_vote;
+    clear_block(d, vote);
+    write_uav_buffer(d, vote, 0U, d.votes.Get(), eye_identity_vote_points + 4U, 4U);
+    write_stamps(d, vote);
+    write_uav_texture(d, vote, 2U, d.luma[0].Get());
+    write_uav_texture(d, vote, 3U, d.luma[1].Get());
+    write_uav_buffer(d, vote, 4U, d.samples[0].Get(), eye_identity_vote_points, 16U);
+    write_uav_buffer(d, vote, 5U, d.samples[1].Get(), eye_identity_vote_points, 16U);
+    const std::uint32_t v[8]{cycle.out_width[0], cycle.out_height[0], cycle.out_width[1], cycle.out_height[1],
+        slot_luma_a, slot_luma_b, slot_mv_a, slot_mv_b};
+    bind(list, d, pipe_mv_vote, vote, v, 8U);
+    list->Dispatch(8U, 9U, 1U);
+    copy_out(list, d, d.votes.Get(), region_votes, votes_bytes);
+    add_job(list, d, region_votes, now);
+}
+
+bool stamps_match(std::uint32_t a, std::uint32_t b) noexcept {
+    const auto expected = stamp();
+    return a == expected && b == expected;
+}
+std::uint32_t float_bits(float value) noexcept {
+    std::uint32_t bits{};
+    std::memcpy(&bits, &value, 4U);
+    return bits;
+}
+
+void finalize_locked() noexcept {
+    if (cycle.finalized) return;
+    cycle.finalized = true;
+    const bool calibrated = cycle.calibrated;
+    if (cycle.recorded[region_disparity]) {
+        int left = -1;
+        bool shared{};
+        if (cycle.done[region_disparity] && cycle.disparity.size() >= 2U &&
+            stamps_match(float_bits(cycle.disparity[0]), float_bits(cycle.disparity[1]))) {
+            const auto decision = left_view_from_depth_disparity(
+                eye_identity_aggregate_disparity(cycle.disparity.data() + 2, cycle.tiles));
+            left = decision.left;
+            shared = decision.shared_camera;
+        }
+        if (shared) eye_identity_note_shared_camera();
+        else eye_identity_note_pair(EyeIdentitySignal::depth_disparity, left, cycle.assigned_a, cycle.assigned_b, calibrated);
+    }
+    if (cycle.recorded[region_grad_a] && cycle.recorded[region_grad_b]) {
+        int left = -1;
+        const bool complete = cycle.done[region_grad_a] && cycle.done[region_grad_b] && cycle.done[region_sub_0] &&
+            cycle.done[region_sub_1];
+        const auto h = cycle.grad_height[0];
+        if (complete && h && cycle.grad_height[1] == h && cycle.grad_height[2] == h && cycle.grad_height[3] == h) {
+            std::array<std::array<float, 2>, 2> scores{};
+            for (unsigned out = 0; out < 2U; ++out)
+                for (unsigned eye = 0; eye < 2U; ++eye)
+                    scores[out][eye] = eye_identity_thumbnail_ncc(cycle.grads[out].data(), cycle.grads[2U + eye].data(),
+                        eye_identity_gradient_width, h);
+            const int eye_a = eye_from_thumbnail_scores(scores);
+            left = eye_a < 0 ? -1 : eye_a;
+        }
+        eye_identity_note_pair(EyeIdentitySignal::thumbnail_match, left, cycle.assigned_a, cycle.assigned_b, calibrated);
+    }
+    if (cycle.recorded[region_votes]) {
+        std::array<int, 2> votes{-1, -1};
+        const auto& v = cycle.votes;
+        if (cycle.done[region_votes] && v.size() == eye_identity_vote_points + 4U &&
+            stamps_match(v[eye_identity_vote_points], v[eye_identity_vote_points + 1U]) &&
+            stamps_match(v[eye_identity_vote_points + 2U], v[eye_identity_vote_points + 3U])) {
+            const auto counts = eye_identity_sum_votes(v.data(), eye_identity_vote_points);
+            for (unsigned i = 0; i < 2U; ++i) votes[i] = motion_vector_vote(counts.own[i], counts.other[i]);
+        }
+        // Own vectors explaining the output agree with this view's pairing;
+        // the other view's vectors explaining it better disagree.
+        const std::array<int, 2> assigned{cycle.assigned_a, cycle.assigned_b};
+        const std::array<DlssViewId, 2> views{cycle.view_a, cycle.view_b};
+        for (unsigned i = 0; i < 2U; ++i) {
+            // Without an assignment a decided vote still counts as unassigned.
+            const int eye = votes[i] < 0 ? -1 : assigned[i] < 0 ? 0 : votes[i] == 1 ? assigned[i] : assigned[i] ^ 1;
+            eye_identity_note_verdict(EyeIdentitySignal::motion_vector_vote, views[i], cycle.id, eye, assigned[i],
+                calibrated);
+        }
+    }
+}
+
+void read_job_locked(Job& job) noexcept {
+    if (job.cycle != cycle.id || cycle.finalized) return;
+    UINT64 bytes{};
+    switch (job.region) {
+    case region_disparity: bytes = (2ULL + UINT64{cycle.tiles} * eye_identity_disparity_stride) * 4U; break;
+    case region_votes: bytes = votes_bytes; break;
+    default: bytes = grad_bytes; break;
+    }
+    const D3D12_RANGE range{static_cast<SIZE_T>(region_offset[job.region]),
+        static_cast<SIZE_T>(region_offset[job.region] + bytes)};
+    void* mapped{};
+    if (FAILED(job.device->readback->Map(0U, &range, &mapped)) || !mapped) return;
+    const auto* source = static_cast<const std::byte*>(mapped) + region_offset[job.region];
+    switch (job.region) {
+    case region_disparity:
+        cycle.disparity.resize(static_cast<std::size_t>(bytes / 4U));
+        std::memcpy(cycle.disparity.data(), source, static_cast<std::size_t>(bytes));
+        break;
+    case region_votes:
+        cycle.votes.resize(static_cast<std::size_t>(bytes / 4U));
+        std::memcpy(cycle.votes.data(), source, static_cast<std::size_t>(bytes));
+        break;
+    default: {
+        auto& g = cycle.grads[job.region - region_grad_a];
+        g.resize(static_cast<std::size_t>(bytes / 4U));
+        std::memcpy(g.data(), source, static_cast<std::size_t>(bytes));
+        break;
+    }
+    }
+    const D3D12_RANGE none{0U, 0U};
+    job.device->readback->Unmap(0U, &none);
+    cycle.done[job.region] = true;
+}
+
+void collect_locked(std::uint64_t now, bool present) noexcept {
+    for (auto it = jobs.begin(); it != jobs.end();) {
+        auto& job = *it;
+        // Some hosts report a submission before the real ExecuteCommandLists,
+        // so the fence is signalled only at present.
+        if (present && job.queue && !job.fence) {
+            ComPtr<ID3D12Fence> fence;
+            if (SUCCEEDED(job.device->device->CreateFence(0U, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))) &&
+                SUCCEEDED(job.queue->Signal(fence.Get(), 1U))) {
+                job.fence = fence;
+                job.value = 1U;
+            }
+        }
+        if (job.fence && job.fence->GetCompletedValue() >= job.value) {
+            read_job_locked(job);
+            it = jobs.erase(it);
+            continue;
+        }
+        // An abandoned recording never completes; its resources stay owned by
+        // the device context, so dropping the record is safe.
+        if (now - job.created_ms > 3000U) { it = jobs.erase(it); continue; }
+        ++it;
+    }
+    if (!cycle.finalized) {
+        bool pending{};
+        for (const auto& job : jobs) pending |= job.cycle == cycle.id;
+        // Submitted eyes are wanted only for a short while after frame 1.
+        if ((!pending && now - cycle.started_ms > 400U) || now - cycle.started_ms > 3000U) finalize_locked();
+    }
+}
+} // namespace
+
+void eye_identity_gpu12_evaluation(const EyeIdentityGpuEvaluation12& e) noexcept {
+    if (!e.list || !e.view) return;
+    ComPtr<ID3D12Device> device;
+    if (FAILED(e.list->GetDevice(IID_PPV_ARGS(&device)))) return;
+    std::lock_guard lock(mutex);
+    const auto now = GetTickCount64();
+    collect_locked(now, false);
+    const bool idle = cycle.finalized && jobs.empty();
+    const auto step = schedule.on_evaluation(e.view, e.output_width, e.output_height, now, idle);
+    if (step == EyeIdentityGpuStep::none) return;
+    auto* d = device_for(device.Get());
+    if (!d) { schedule.cancel(); return; }
+    bool calibrated{};
+    switch (step) {
+    case EyeIdentityGpuStep::first_a: {
+        // View A again without B: this cycle ends quietly, nothing recorded
+        // for it is counted.
+        if (cycle.id == schedule.cycle()) { schedule.cancel(); return; }
+        cycle = {};
+        cycle.id = schedule.cycle();
+        cycle.started_ms = now;
+        cycle.device = d;
+        cycle.finalized = false;
+        cycle.view_a = e.view;
+        cycle.assigned_a = eye_identity_assigned_eye_for(e.view, &calibrated);
+        cycle.calibrated = calibrated;
+        record_depth(e.list, *d, e, 0U, now);
+        record_output(e.list, *d, e, 0U, now);
+        break;
+    }
+    case EyeIdentityGpuStep::first_b:
+        if (cycle.device != d || cycle.id != schedule.cycle()) { schedule.cancel(); return; }
+        cycle.view_b = e.view;
+        cycle.assigned_b = eye_identity_assigned_eye_for(e.view, &calibrated);
+        cycle.calibrated = cycle.calibrated && calibrated;
+        record_depth(e.list, *d, e, 1U, now);
+        record_output(e.list, *d, e, 1U, now);
+        break;
+    case EyeIdentityGpuStep::second_a:
+    case EyeIdentityGpuStep::second_b:
+        if (cycle.device != d || cycle.id != schedule.cycle()) { schedule.cancel(); return; }
+        record_motion(e.list, *d, e, step == EyeIdentityGpuStep::second_a ? 0U : 1U, now);
+        break;
+    default: break;
+    }
+}
+
+void eye_identity_gpu12_submission(ID3D12Resource* image, ID3D12CommandQueue* queue, D3D12_RESOURCE_STATES state,
+    unsigned eye, unsigned slice, float u0, float v0, float u1, float v1) noexcept {
+    if (!image || !queue || eye > 1U) return;
+    std::lock_guard lock(mutex);
+    const auto now = GetTickCount64();
+    if (cycle.finalized || !cycle.device || !cycle.recorded[region_grad_a] || !cycle.recorded[region_grad_b]) return;
+    if (queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
+    ComPtr<ID3D12Device> device;
+    if (FAILED(image->GetDevice(IID_PPV_ARGS(&device))) || device.Get() != cycle.device->device.Get()) return;
+    for (const float v : {u0, v0, u1, v1}) if (!std::isfinite(v) || v < 0.F || v > 1.F) return;
+    if (u1 <= u0 || v1 <= v0 || !schedule.want_submission(eye, now)) return;
+    auto& d = *cycle.device;
+    const auto desc = image->GetDesc();
+    const auto format = color_srv_format(desc.Format);
+    if (format == DXGI_FORMAT_UNKNOWN || desc.Width > UINT32_MAX || slice >= desc.DepthOrArraySize) return;
+    const auto width = static_cast<unsigned>(desc.Width);
+    const unsigned x = static_cast<unsigned>(u0 * width), y = static_cast<unsigned>(v0 * desc.Height);
+    const unsigned w = static_cast<unsigned>((u1 - u0) * width), h = static_cast<unsigned>((v1 - v0) * desc.Height);
+    const auto height = eye_identity_thumb_height(w, h, eye_identity_gradient_width);
+    if (!height || !usable_texture(image, x, y, w, h)) return;
+    Capture* capture{};
+    for (auto& c : d.captures) {
+        if (!c.allocator) {
+            if (FAILED(d.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&c.allocator))) ||
+                FAILED(d.device->CreateCommandList(0U, D3D12_COMMAND_LIST_TYPE_DIRECT, c.allocator.Get(), nullptr,
+                    IID_PPV_ARGS(&c.list))) ||
+                FAILED(d.device->CreateFence(0U, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&c.fence)))) {
+                c = {};
+                return;
+            }
+            c.list->Close();
+        }
+        if (c.fence->GetCompletedValue() >= c.value) { capture = &c; break; }
+    }
+    if (!capture || FAILED(capture->allocator->Reset()) || FAILED(capture->list->Reset(capture->allocator.Get(), nullptr)))
+        return;
+    auto* list = capture->list.Get();
+    const auto block = eye ? block_sub_1 : block_sub_0;
+    const auto region = eye ? region_sub_1 : region_sub_0;
+    transition(list, image, state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    clear_block(d, block);
+    write_srv(d, block, 0U, image, format, slice);
+    write_uav_buffer(d, block, 0U, d.grad[2U + eye].Get(), eye_identity_gradient_width * eye_identity_gradient_width, 4U);
+    write_stamps(d, block);
+    const std::uint32_t c[12]{x, y, w, h, eye_identity_gradient_width, height, slice, stamp(),
+        eye ? slot_sub_1 : slot_sub_0, 0U, 0U, 0U};
+    bind(list, d, pipe_gradient, block, c, 12U);
+    list->Dispatch(eye_identity_gradient_width / 8U, (height + 7U) / 8U, 1U);
+    transition(list, image, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, state);
+    copy_out(list, d, d.grad[2U + eye].Get(), region, grad_bytes);
+    if (FAILED(list->Close())) return;
+    ID3D12CommandList* lists[]{list};
+    queue->ExecuteCommandLists(1U, lists);
+    if (FAILED(queue->Signal(capture->fence.Get(), ++capture->value))) return;
+    Job job{};
+    job.queue = queue;
+    job.fence = capture->fence;
+    job.value = capture->value;
+    job.device = &d;
+    job.region = region;
+    job.cycle = cycle.id;
+    job.created_ms = job.submitted_ms = now;
+    jobs.push_back(std::move(job));
+    cycle.recorded[region] = true;
+    cycle.grad_height[2U + eye] = height;
+}
+
+void eye_identity_gpu12_submitted(ID3D12CommandQueue* queue, ID3D12CommandList* list) noexcept {
+    if (!queue || !list) return;
+    std::lock_guard lock(mutex);
+    if (jobs.empty()) return;
+    const auto token = list_token(list, false);
+    const auto now = GetTickCount64();
+    for (auto& job : jobs) {
+        if (job.queue || !job.list) continue;
+        if (job.list.Get() != list && (!token || job.token != token)) continue;
+        job.queue = queue;
+        job.submitted_ms = now;
+        job.list.Reset();
+    }
+}
+
+void eye_identity_gpu12_list_reset(ID3D12GraphicsCommandList* list) noexcept {
+    if (!list) return;
+    std::lock_guard lock(mutex);
+    if (jobs.empty()) return;
+    const auto token = list_token(list, false);
+    std::erase_if(jobs, [&](const Job& job) {
+        return !job.queue && job.list && (job.list.Get() == list || (token && job.token == token));
+    });
+}
+
+void eye_identity_gpu12_collect() noexcept {
+    std::lock_guard lock(mutex);
+    if (jobs.empty() && cycle.finalized) return;
+    collect_locked(GetTickCount64(), true);
+}
+} // namespace cheeky::foveated_dlss
+
+// Optional export for the OpenXR layer: a D3D12 eye image about to be released.
+extern "C" __declspec(dllexport) void __cdecl CheekyEyeIdentity_SubmitImage12V1(void* image, void* queue,
+    std::uint32_t state, std::uint32_t eye, std::uint32_t slice, float u0, float v0, float u1, float v1) noexcept {
+    if (!cheeky::foveated_dlss::eye_identity_gpu_enabled()) return;
+    cheeky::foveated_dlss::eye_identity_gpu12_submission(static_cast<ID3D12Resource*>(image),
+        static_cast<ID3D12CommandQueue*>(queue), static_cast<D3D12_RESOURCE_STATES>(state), eye, slice, u0, v0, u1, v1);
+}

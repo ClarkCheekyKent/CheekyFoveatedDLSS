@@ -7,6 +7,7 @@
 namespace cheeky::openxr_calibration {
 inline CheekyCalibrationObservePoseFn observe_pose{};
 inline CheekyEyeIdentityObserveReleaseFn observe_release{};
+inline CheekyEyeIdentitySubmitImage12Fn submit_image12{};
 // Called under the layer's state mutex. Retain the exporting module: a cached
 // callback must survive a host adapter unload. Disabled cores do no GPU work.
 inline const CheekyEyeCalibrationBridgeV1* bridge() noexcept {
@@ -33,6 +34,8 @@ inline const CheekyEyeCalibrationBridgeV1* bridge() noexcept {
             GetProcAddress(retained, "CheekyEyeCalibration_ObservePoseV1"));
         observe_release = reinterpret_cast<CheekyEyeIdentityObserveReleaseFn>(
             GetProcAddress(retained, "CheekyEyeIdentity_ObserveReleaseV1"));
+        submit_image12 = reinterpret_cast<CheekyEyeIdentitySubmitImage12Fn>(
+            GetProcAddress(retained, "CheekyEyeIdentity_SubmitImage12V1"));
         return &api;
     }
     return nullptr;

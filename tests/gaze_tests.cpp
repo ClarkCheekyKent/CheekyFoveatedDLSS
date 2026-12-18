@@ -40,6 +40,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <vector>
 #include <filesystem>
 
 namespace cheeky::foveated_dlss {
@@ -321,6 +322,71 @@ void test_eye_identity_ledger() {
     for (unsigned i = 0; i < eye_identity_signal_count; ++i)
         expect(ledger.summary().find(eye_identity_signal_name(static_cast<EyeIdentitySignal>(i))) != std::string::npos,
             "summary lists every signal");
+}
+
+void test_eye_identity_gpu_decoders() {
+    using namespace cheeky::foveated_dlss;
+    expect(eye_identity_thumb_height(1920U, 1080U, eye_identity_depth_width, 8U) == 144U, "depth thumbnail keeps aspect");
+    expect(eye_identity_thumb_height(100U, 1000U, eye_identity_gradient_width) == eye_identity_gradient_width,
+        "tall thumbnail is clamped");
+    expect(eye_identity_thumb_height(1000U, 10U, eye_identity_gradient_width) == 0U && eye_identity_thumb_height(0U, 10U, 96U) == 0U,
+        "unusable thumbnail rectangles");
+
+    // Synthetic disparity tiles: near tiles (high nearness) match at shift
+    // near_shift, far tiles at far_shift. Costs grow away from the best shift.
+    const auto tiles = [](int near_shift, int far_shift, unsigned count, bool edge) {
+        std::vector<float> t(static_cast<std::size_t>(count) * eye_identity_disparity_stride);
+        for (unsigned i = 0; i < count; ++i) {
+            float* c = t.data() + static_cast<std::size_t>(i) * eye_identity_disparity_stride;
+            const float mean = static_cast<float>(i) / static_cast<float>(count);
+            const int best = (edge ? -32 : (mean >= 0.5F ? near_shift : far_shift)) + 32;
+            for (int s = 0; s < 65; ++s) c[s] = 0.1F + 0.01F * static_cast<float>(std::abs(s - best));
+            c[65] = mean;
+            c[66] = 0.01F;
+        }
+        return t;
+    };
+    auto t = tiles(-6, -1, 32U, false);
+    auto d = eye_identity_aggregate_disparity(t.data(), 32U);
+    expect(d.valid && d.near_shift == -6.F && d.far_shift == -1.F && d.near_margin > 0.05F, "disparity tiles aggregate");
+    expect(left_view_from_depth_disparity(d).left == 0, "nearer surface further left in B: A is left");
+    t = tiles(5, 1, 32U, false);
+    expect(left_view_from_depth_disparity(eye_identity_aggregate_disparity(t.data(), 32U)).left == 1,
+        "nearer surface further right in B: B is left");
+    t = tiles(0, 0, 32U, false);
+    const auto shared = left_view_from_depth_disparity(eye_identity_aggregate_disparity(t.data(), 32U));
+    expect(shared.left < 0 && shared.shared_camera, "identical depth is one shared camera");
+    t = tiles(-6, -1, 32U, true);
+    expect(!eye_identity_aggregate_disparity(t.data(), 32U).valid, "best shift at the search edge is ignored");
+    t = tiles(-6, -1, 6U, false);
+    expect(!eye_identity_aggregate_disparity(t.data(), 6U).valid, "too few informative tiles abstain");
+    t = tiles(-6, -1, 32U, false);
+    for (unsigned i = 0; i < 32U; ++i) t[static_cast<std::size_t>(i) * eye_identity_disparity_stride + 66U] = 0.F;
+    expect(!eye_identity_aggregate_disparity(t.data(), 32U).valid, "flat tiles abstain");
+
+    const std::uint32_t votes[]{1U | (2U << 4U), 2U, 1U << 4U, 0U, 3U};
+    const auto counts = eye_identity_sum_votes(votes, 5U);
+    expect(counts.own[0] == 1U && counts.other[0] == 1U && counts.own[1] == 1U && counts.other[1] == 1U,
+        "motion vector vote codes");
+
+    using S = EyeIdentityGpuStep;
+    EyeIdentityGpuSchedule schedule;
+    expect(schedule.on_evaluation(1U, 100U, 80U, 1000U, false) == S::none, "schedule waits for idle resources");
+    expect(schedule.on_evaluation(1U, 100U, 80U, 1000U) == S::first_a && schedule.cycle() == 1U, "cycle starts with A");
+    expect(schedule.on_evaluation(2U, 120U, 80U, 1005U) == S::none, "B must match A's size");
+    expect(schedule.on_evaluation(2U, 100U, 80U, 1010U) == S::first_b && schedule.view_b() == 2U, "same-size B follows");
+    expect(schedule.want_submission(0U, 1020U) && !schedule.want_submission(0U, 1021U) &&
+        schedule.want_submission(1U, 1022U), "each eye image is wanted once");
+    expect(schedule.on_evaluation(2U, 100U, 80U, 1030U) == S::none, "frame 2 starts with A");
+    expect(schedule.on_evaluation(1U, 100U, 80U, 1031U) == S::second_a &&
+        schedule.on_evaluation(2U, 100U, 80U, 1040U) == S::second_b, "frame 2 samples both views");
+    expect(schedule.on_evaluation(1U, 100U, 80U, 1600U) == S::none, "one cycle per period");
+    expect(schedule.on_evaluation(1U, 100U, 80U, 2001U) == S::first_a && schedule.cycle() == 2U, "next period starts a cycle");
+    expect(schedule.on_evaluation(2U, 100U, 80U, 2060U) == S::none, "late B is not paired");
+    expect(schedule.on_evaluation(1U, 100U, 80U, 2070U) == S::first_a, "A restarts frame 1 after a lost B");
+    expect(!schedule.want_submission(0U, 2075U), "no eye images before frame 1 completes");
+    schedule.cancel();
+    expect(schedule.on_evaluation(1U, 100U, 80U, 2100U) == S::none, "cancelled cycle waits for the next period");
 }
 
 void test_eye_identity_signals() {
@@ -3058,6 +3124,7 @@ int run_d3d12_safety_tests();
 
 int run_vulkan_tests(bool real=false, bool integration=false);
 int run_d3d11_binding_tests();
+int run_eye_identity_gpu_tests();
 int run_debug_exposure_tests();
 int main(int argc, char** argv) {
     const auto test_view_activity = [] {
@@ -3160,6 +3227,7 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::strcmp(argv[1], "--d3d11-bindings") == 0) return run_d3d11_binding_tests();
+    if (argc == 2 && std::strcmp(argv[1], "--eye-identity-gpu") == 0) return run_eye_identity_gpu_tests();
     if (argc == 2 && std::strcmp(argv[1], "--vulkan-layer-model") == 0) return run_vulkan_tests(true,true);
     if (argc == 2 && std::strcmp(argv[1], "--vulkan-model") == 0) return run_vulkan_tests(true);
     if (argc == 2 && std::strcmp(argv[1], "--vulkan") == 0) return run_vulkan_tests();
@@ -3225,6 +3293,7 @@ int main(int argc, char** argv) {
     test_projection();
     test_eye_identity_ledger();
     test_eye_identity_signals();
+    test_eye_identity_gpu_decoders();
     test_geometry();
     test_sr_crop_dimensions_during_gaze();
     test_mapping_policy();

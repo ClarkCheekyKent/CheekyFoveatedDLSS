@@ -21,6 +21,7 @@
 #include "openvr_gaze.hpp"
 #include "libovr_gaze.hpp"
 #include "crop_motion.hpp"
+#include "eye_identity_gpu.hpp"
 #include "ngx_abi.hpp"
 #include "ngx_evaluation_extent.hpp"
 #include "peripheral_dlaa.hpp"
@@ -1665,6 +1666,7 @@ void note_d3d12_command_list_submission_impl(
     note_peripheral_dlaa_submission(queue, command_list);
     ID3D12CommandList* motion_lists[]{command_list};
     crop_motion12_submitted(queue, 1U, motion_lists);
+    eye_identity_gpu12_submitted(queue, command_list);
     std::uint64_t frequency{};
     std::lock_guard lock(d3d12_nr_timing_mutex);
     const auto identity = timing_list_identity(command_list, false);
@@ -1699,6 +1701,7 @@ void note_d3d12_present_impl(
     collect_dlss_nr_submissions();
     collect_peripheral_dlaa_resources();
     collect_crop_motion12();
+    eye_identity_gpu12_collect();
     collect_d3d12_resources();
     std::uint64_t present_frequency{};
     if (present_queue != nullptr) {
@@ -5098,6 +5101,37 @@ void evaluate_nr_after_native_d3d12(
     evaluate_nr_after_native_d3d12(
         command_list, handle, parameters, settings, result, &nr_center, nr_center_reset, &crop
     );
+    if (eye_identity_gpu_enabled()) {
+        // Shadow eye identity samples of this view's final output; recorded
+        // into the game's list after everything that writes the output.
+        const bool low_res = (contract.create_flags & 2U) != 0U;
+        EyeIdentityGpuEvaluation12 sample{};
+        sample.list = command_list;
+        sample.view = contract.view_id;
+        sample.depth = get_d3d12_parameter_resource(parameters, "Depth");
+        sample.depth_x = get_ui(parameters, "DLSS.Input.Depth.Subrect.Base.X");
+        sample.depth_y = get_ui(parameters, "DLSS.Input.Depth.Subrect.Base.Y");
+        sample.render_width = contract.render_width;
+        sample.render_height = contract.render_height;
+        sample.depth_inverted = contract.depth_inverted;
+        sample.motion = get_d3d12_parameter_resource(parameters, "MotionVectors");
+        sample.mv_x = get_ui(parameters, "DLSS.Input.MV.Subrect.Base.X");
+        sample.mv_y = get_ui(parameters, "DLSS.Input.MV.Subrect.Base.Y");
+        sample.mv_width = low_res ? contract.render_width : contract.output_width;
+        sample.mv_height = low_res ? contract.render_height : contract.output_height;
+        const float to_output_x = low_res && contract.render_width
+            ? static_cast<float>(contract.output_width) / static_cast<float>(contract.render_width) : 1.F;
+        const float to_output_y = low_res && contract.render_height
+            ? static_cast<float>(contract.output_height) / static_cast<float>(contract.render_height) : 1.F;
+        sample.mv_scale_x = contract.motion_vector_scale_x * to_output_x;
+        sample.mv_scale_y = contract.motion_vector_scale_y * to_output_y;
+        sample.output = get_d3d12_parameter_resource(parameters, "Output");
+        sample.output_x = contract.output_base_x;
+        sample.output_y = contract.output_base_y;
+        sample.output_width = contract.output_width;
+        sample.output_height = contract.output_height;
+        eye_identity_gpu12_evaluation(sample);
+    }
     diagnostic_note_activation(DiagnosticApi::d3d12, crop);
     return true;
 }
@@ -6859,6 +6893,7 @@ void note_d3d12_present(ID3D12CommandQueue* const queue) noexcept {
 
 void note_d3d12_command_list_reset(ID3D12GraphicsCommandList* const list) noexcept {
     if (!list) return;
+    eye_identity_gpu12_list_reset(list);
     std::lock_guard lock(d3d12_nr_timing_mutex);
     const auto identity = timing_list_identity(list, false);
     for (auto& timer : d3d12_nr_timers) for (auto& slot : timer.slots) {

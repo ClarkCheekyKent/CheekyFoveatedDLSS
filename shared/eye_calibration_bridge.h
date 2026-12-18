@@ -23,3 +23,8 @@ using CheekyCalibrationObservePoseFn = void(__cdecl*)(std::uint64_t session, std
 // qpc is QueryPerformanceCounter at the release call.
 using CheekyEyeIdentityObserveReleaseFn = void(__cdecl*)(std::uint64_t session, std::uint32_t eye_mask,
     std::uint64_t qpc) noexcept;
+// Optional export for shadow eye identity: a D3D12 eye image (ID3D12Resource)
+// about to be released, its queue (ID3D12CommandQueue), its D3D12 resource
+// state and the eye's normalised rectangle. Ignored unless the GPU signals are on.
+using CheekyEyeIdentitySubmitImage12Fn = void(__cdecl*)(void* image, void* queue, std::uint32_t state,
+    std::uint32_t eye, std::uint32_t slice, float u0, float v0, float u1, float v1) noexcept;

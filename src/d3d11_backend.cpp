@@ -3,6 +3,7 @@
 #include "d3d_shaders.hpp"
 #include "diagnostics.hpp"
 #include "gaze_foveation.hpp"
+#include "eye_identity_gpu.hpp"
 #include "eye_identity_ngx.hpp"
 #include "crop_motion.hpp"
 #include "d3d11_write_bindings.hpp"
@@ -852,6 +853,13 @@ extern "C" D3D11Evaluation* prepare_d3d11_private(
     const ScopedEyeIdentityInputs eye_identity_scope(view_id,
         eye_identity_subrects(parameters, active_render_width, active_render_height, out_width, out_height),
         eye_identity_ngx_projection(parameters));
+    if (eye_identity_gpu_enabled() && active_render_width && active_render_height) {
+        // Shadow eye identity depth sample; the game's depth is complete here.
+        eye_identity_gpu11_evaluation(context, view_id, get_resource(parameters, "Depth"),
+            read_ui(parameters, "DLSS.Input.Depth.Subrect.Base.X"), read_ui(parameters, "DLSS.Input.Depth.Subrect.Base.Y"),
+            active_render_width, active_render_height,
+            (read_integer_bits(parameters, "DLSS.Feature.Create.Flags") & (1U << 3U)) != 0U);
+    }
     if (width == 0U || height == 0U || out_width == 0U || out_height == 0U ||
         active_render_width == 0U || active_render_height == 0U ||
         output_desc.MipLevels != 1U || output_desc.ArraySize != 1U ||

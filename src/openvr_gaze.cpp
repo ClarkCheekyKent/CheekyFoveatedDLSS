@@ -1,4 +1,5 @@
 #include "eye_calibration.hpp"
+#include "eye_identity_gpu.hpp"
 #include "gaze_foveation.hpp"
 #include "openvr_gaze.hpp"
 #include "openvr_gaze_math.hpp"
@@ -244,6 +245,18 @@ std::uint64_t capture_eye_submission(vr::EVREye eye, const vr::Texture_t* textur
     }
     eye_calibration_unsupported_submit(); return 0;
 }
+// Shadow eye identity thumbnail of a D3D12 eye image, read on the game's
+// queue before the runtime owns it. OpenVR D3D12 images are pixel-shader
+// resources at submit.
+void sample_eye_identity_submission(vr::EVREye eye, const vr::Texture_t* texture, unsigned slice,
+    const vr::VRTextureBounds_t* bounds) noexcept {
+    if (!texture || !texture->handle || texture->eType != vr::TextureType_DirectX12 ||
+        (eye != vr::Eye_Left && eye != vr::Eye_Right) || !eye_identity_gpu_enabled()) return;
+    const vr::VRTextureBounds_t full{0, 0, 1, 1}; const auto& b = bounds ? *bounds : full;
+    const auto* image = static_cast<const vr::D3D12TextureData_t*>(texture->handle);
+    eye_identity_gpu12_submission(image->m_pResource, image->m_pCommandQueue,
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, unsigned(eye), slice, b.uMin, b.vMin, b.uMax, b.vMax);
+}
 template<unsigned N> struct CompositorHooks {
     static inline Wait wait{};
     static inline Submit submit{};
@@ -263,6 +276,7 @@ template<unsigned N> struct CompositorHooks {
         // Read before forwarding: the runtime owns the submitted texture after
         // the original call. D3D12 restores the OpenVR pixel-shader state.
         const auto calibration_ticket = submit_depth == 1 ? capture_eye_submission(eye, texture, 0, bounds, flags) : 0;
+        if (submit_depth == 1) sample_eye_identity_submission(eye, texture, 0, bounds);
         LARGE_INTEGER submitted_at{}; QueryPerformanceCounter(&submitted_at);
         const auto result=submit(self,eye,texture,bounds,flags);
         eye_calibration_result(calibration_ticket, int(result));
@@ -273,6 +287,7 @@ template<unsigned N> struct CompositorHooks {
     static vr::EVRCompositorError array_hook(void* self,vr::EVREye eye,const vr::Texture_t* texture,std::uint32_t slice,const vr::VRTextureBounds_t* bounds,vr::EVRSubmitFlags flags) {
         ++submit_depth;
         const auto ticket = submit_depth == 1 ? capture_eye_submission(eye, texture, slice, bounds, flags) : 0;
+        if (submit_depth == 1) sample_eye_identity_submission(eye, texture, slice, bounds);
         LARGE_INTEGER submitted_at{}; QueryPerformanceCounter(&submitted_at);
         const auto result=array(self,eye,texture,slice,bounds,flags);
         eye_calibration_result(ticket, int(result));

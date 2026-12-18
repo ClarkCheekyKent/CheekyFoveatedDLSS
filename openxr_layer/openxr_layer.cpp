@@ -4455,6 +4455,12 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
     bool hold{};
     bool quad_output_copy{};
     cheeky::fg::Image publication_copy;
+    // Shadow eye identity: D3D12 eye rectangles this image carried last frame.
+    struct EyeIdentityImage { std::uint32_t eye{}, slice{}; float u0{}, v0{}, u1{}, v1{}; };
+    std::array<EyeIdentityImage, 2> eye_identity_images{};
+    unsigned eye_identity_count{};
+    void* eye_identity_image{};
+    void* eye_identity_queue{};
     {
         std::lock_guard lock(state_mutex);
         const auto swapchain_it = swapchains.find(swapchain);
@@ -4477,9 +4483,29 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
             owner->second.calibration.before_release(cheeky::openxr_calibration::bridge(),
                 reinterpret_cast<std::uint64_t>(swapchain), acquired_index, chain.calibration_images[acquired_index],
                 owner->second.graphics_queue, chain.create_info.width, chain.create_info.height);
+            const auto& history = owner->second.calibration.history;
+            if (owner->second.graphics_api == 12 && cheeky::openxr_calibration::submit_image12 &&
+                chain.create_info.width && chain.create_info.height) {
+                const float w = static_cast<float>(chain.create_info.width);
+                const float h = static_cast<float>(chain.create_info.height);
+                for (std::uint32_t eye = 0; eye < 2U; ++eye) {
+                    const auto& r = history[eye];
+                    if (!r.valid() || r.swapchain != reinterpret_cast<std::uint64_t>(swapchain)) continue;
+                    eye_identity_images[eye_identity_count++] = {eye, r.slice, r.x / w, r.y / h,
+                        (r.x + r.width) / w, (r.y + r.height) / h};
+                }
+                eye_identity_image = chain.calibration_images[acquired_index];
+                eye_identity_queue = owner->second.graphics_queue;
+            }
         }
     }
     if (next == nullptr) return XR_ERROR_FUNCTION_UNSUPPORTED;
+    // OpenXR D3D12 colour images are render targets while the app owns them.
+    for (unsigned i = 0; i < eye_identity_count && eye_identity_image && eye_identity_queue; ++i) {
+        const auto& e = eye_identity_images[i];
+        cheeky::openxr_calibration::submit_image12(eye_identity_image, eye_identity_queue,
+            static_cast<std::uint32_t>(D3D12_RESOURCE_STATE_RENDER_TARGET), e.eye, e.slice, e.u0, e.v0, e.u1, e.v1);
+    }
     // Copy the completed OpenXR color image before giving its ownership back.
     // The GPU-owned copy remains stable while UEVR renders another frame.
     ID3D12Resource* fg_source{};
