@@ -7,6 +7,7 @@
 #include "native_gaze_selection.hpp"
 #include "afw_gaze.hpp"
 #include "eye_identity_ledger.hpp"
+#include "d3d12_ngx_dispatch.hpp"
 
 #include <Windows.h>
 
@@ -20,32 +21,112 @@
 
 namespace cheeky::foveated_dlss {
 namespace {
-// Phase 0 shadow eye identity. Observes only; never changes a mapping.
+// Shadow eye identity. Observes only; never changes a mapping.
+// Lock order: coordinator_mutex, then eye_identity_mutex. Never call out of
+// this file while holding eye_identity_mutex.
 std::mutex eye_identity_mutex;
 EyeIdentityLedger eye_identity_ledger;
 std::uint64_t eye_identity_disagreements{};
+std::uint64_t eye_identity_qpc_frequency() noexcept {
+    static const std::uint64_t frequency = [] {
+        LARGE_INTEGER value{};
+        QueryPerformanceFrequency(&value);
+        return static_cast<std::uint64_t>(value.QuadPart);
+    }();
+    return frequency;
+}
+std::uint64_t eye_identity_us(std::uint64_t qpc) noexcept {
+    const auto frequency = eye_identity_qpc_frequency();
+    if (!frequency) return 0U;
+    return qpc / frequency * 1'000'000ULL + (qpc % frequency) * 1'000'000ULL / frequency;
+}
+std::uint64_t eye_identity_now_us() noexcept {
+    LARGE_INTEGER value{};
+    QueryPerformanceCounter(&value);
+    return eye_identity_us(static_cast<std::uint64_t>(value.QuadPart));
+}
 
-void observe_eye_identity(DlssViewId view_id, const StereoEyeAssignment& assignment) noexcept {
-    const auto& context = active_gaze_projection;
-    // Only Streamline evaluations carry a per-frame camera and frame key.
-    if (context.view != view_id || view_id == 0U || context.frame == 0U) return;
-    EyeIdentityObservation observation{};
-    observation.view = view_id;
-    observation.frame = context.frame;
-    observation.now_ms = GetTickCount64();
-    observation.projection = context.projection;
-    observation.pose = context.pose;
-    observation.assigned_eye = assignment.assigned && assignment.eye_index < 2U && !assignment.shared_source
+int eye_identity_assigned_eye(const StereoEyeAssignment& assignment) noexcept {
+    return assignment.assigned && assignment.eye_index < 2U && !assignment.shared_source
         ? static_cast<int>(assignment.eye_index) : -1;
-    observation.calibrated = assignment.calibrated;
-    std::lock_guard lock(eye_identity_mutex);
-    if (!eye_identity_ledger.observe(observation)) return;
+}
+
+// Called with eye_identity_mutex held.
+void log_eye_identity_disagreement_locked(const char* source, std::uint64_t view, int assigned_eye,
+    bool calibrated) noexcept {
     const auto count = ++eye_identity_disagreements;
     if (count <= 8U || count % 1000U == 0U) {
-        trace_event("EYEID shadow disagreement #%llu view=%llu assigned_eye=%d calibrated=%u %s",
-            static_cast<unsigned long long>(count), static_cast<unsigned long long>(view_id),
-            observation.assigned_eye, observation.calibrated ? 1U : 0U, eye_identity_ledger.summary("; ").c_str());
+        trace_event("EYEID shadow disagreement #%llu source=%s view=%llu assigned_eye=%d calibrated=%u %s",
+            static_cast<unsigned long long>(count), source, static_cast<unsigned long long>(view),
+            assigned_eye, calibrated ? 1U : 0U, eye_identity_ledger.summary("; ").c_str());
     }
+}
+
+// Key of the current evaluation of view_id: the Streamline frame token, or the
+// backend's per-evaluation number. Zero means this call is not an evaluation
+// the ledger can tell apart (NR passes, internal reuse).
+std::uint64_t eye_identity_key(DlssViewId view_id) noexcept {
+    if (active_gaze_projection.view == view_id && active_gaze_projection.frame != 0U)
+        return static_cast<std::uint64_t>(active_gaze_projection.frame);
+    if (active_eye_identity_inputs.view == view_id) return active_eye_identity_inputs.evaluation;
+    return 0U;
+}
+
+void observe_eye_identity(DlssViewId view_id, const StereoEyeAssignment& assignment) noexcept {
+    if (view_id == 0U) return;
+    const auto key = eye_identity_key(view_id);
+    if (key == 0U) return;
+    const auto& context = active_gaze_projection;
+    const bool streamline = context.view == view_id && context.frame != 0U;
+    const bool inputs = active_eye_identity_inputs.view == view_id;
+    const auto now_ms = GetTickCount64();
+    const auto now_us = eye_identity_now_us();
+    const int assigned = eye_identity_assigned_eye(assignment);
+    const bool calibrated = assignment.calibrated;
+    // Host declarations are read before taking the ledger lock.
+    int host_eye = -1;
+    const auto afw_eye = afw_current_source_eye();
+    if (afw_eye < 2U) host_eye = static_cast<int>(afw_eye);
+    const auto evaluation_projection = streamline ? context.projection
+        : inputs ? active_eye_identity_inputs.ngx_projection : GazeProjection{};
+    bool host_known = afw_eye < 2U;
+    if (host_eye < 0 && evaluation_projection.valid) {
+        const auto uevr = afw_stereo_projection();
+        if (uevr.valid) {
+            host_known = true;
+            const auto match = match_gaze_projection_eyes(evaluation_projection, uevr.projections);
+            if (match.count == 1U) host_eye = static_cast<int>(match.index);
+        }
+    }
+    std::lock_guard lock(eye_identity_mutex);
+    bool disagreement{};
+    if (streamline) {
+        EyeIdentityObservation observation{};
+        observation.view = view_id;
+        observation.frame = context.frame;
+        observation.now_ms = now_ms;
+        observation.projection = context.projection;
+        observation.pose = context.pose;
+        observation.assigned_eye = assigned;
+        observation.calibrated = calibrated;
+        disagreement |= eye_identity_ledger.observe(observation);
+    }
+    if (inputs) {
+        disagreement |= eye_identity_ledger.observe_atlas(view_id, key, now_ms,
+            active_eye_identity_inputs.subrects, assigned, calibrated);
+        if (!streamline && eye_identity_ledger.xr_fresh(now_ms) && active_eye_identity_inputs.ngx_projection.valid) {
+            disagreement |= eye_identity_ledger.record_view(EyeIdentitySignal::ngx_projection, view_id, key,
+                eye_from_projection_center(active_eye_identity_inputs.ngx_projection,
+                    eye_identity_ledger.xr_projections()), assigned, calibrated);
+        }
+    }
+    if (host_known)
+        disagreement |= eye_identity_ledger.record_view(EyeIdentitySignal::host_declared, view_id, key,
+            host_eye, assigned, calibrated);
+    // Release order and single-handle alternation count each evaluation once.
+    if (eye_identity_ledger.first_time(EyeIdentitySignal::release_order, view_id, key))
+        disagreement |= eye_identity_ledger.note_evaluation(view_id, now_us, assigned, calibrated);
+    if (disagreement) log_eye_identity_disagreement_locked("evaluation", view_id, assigned, calibrated);
 }
 
 void note_eye_identity_xr(const std::array<GazeProjection, 2>& xr) noexcept {
@@ -243,6 +324,38 @@ constexpr std::uint32_t native_gaze_sources = CHEEKY_GAZE_STATUS_OPENVR | CHEEKY
         view.image_rect_y == static_cast<std::int32_t>(output_origin_y) &&
         view.image_rect_width == output_width &&
         view.image_rect_height == output_height;
+}
+
+// Resource identity: the DLSS output is, or was copied unchanged into, exactly
+// one submitted eye image/rect. Called with coordinator_mutex held.
+void observe_eye_identity_resource(DlssViewId view_id, const StereoEyeAssignment& assignment,
+    const CheekyGazeSnapshotV1& snapshot, std::uint64_t resource_identity, std::uint32_t output_origin_x,
+    std::uint32_t output_origin_y, std::uint32_t output_width, std::uint32_t output_height) noexcept {
+    const auto key = eye_identity_key(view_id);
+    if (key == 0U || snapshot.view_count != 2U) return;
+    const GazeCopyRegion source{resource_identity, 0U, output_origin_x, output_origin_y, output_width, output_height};
+    const auto now = GetTickCount64();
+    unsigned matches{};
+    int eye = -1;
+    for (std::uint32_t index{}; index < 2U; ++index) {
+        const auto& target = snapshot.views[index];
+        bool match = exact_view_match(target, resource_identity, output_origin_x, output_origin_y,
+            output_width, output_height);
+        if (!match && (target.flags & CHEEKY_GAZE_VIEW_RESOURCE_VALID) != 0U && target.array_index == 0U &&
+            target.image_rect_x >= 0 && target.image_rect_y >= 0) {
+            match = copy_graph.reaches(source, {target.resource_identity, 0U,
+                static_cast<std::uint32_t>(target.image_rect_x), static_cast<std::uint32_t>(target.image_rect_y),
+                target.image_rect_width, target.image_rect_height}, now);
+        }
+        if (match) { ++matches; eye = static_cast<int>(index); }
+    }
+    // Both eyes reached from one output is a shared source, not an identity.
+    if (matches != 1U) eye = -1;
+    const int assigned = eye_identity_assigned_eye(assignment);
+    std::lock_guard lock(eye_identity_mutex);
+    if (eye_identity_ledger.record_view(EyeIdentitySignal::resource_identity, view_id, key, eye, assigned,
+            assignment.calibrated))
+        log_eye_identity_disagreement_locked("resource", view_id, assigned, assignment.calibrated);
 }
 
 void update_diagnostics_view(
@@ -718,6 +831,8 @@ bool calculate_coordinated_crop(
             std::tan(v.fov_up), std::tan(v.fov_down), (v.flags & CHEEKY_GAZE_VIEW_FOV_VALID) != 0U};
     }
     if (snapshot.view_count == 2U) note_eye_identity_xr(xr_projections);
+    observe_eye_identity_resource(view_id, eye_assignment, snapshot, resource_identity,
+        output_origin_x, output_origin_y, output_width, output_height);
     for (std::uint32_t index{};
          index < (std::min)(snapshot.view_count, CHEEKY_GAZE_MAX_VIEWS);
          ++index) {
@@ -1233,6 +1348,40 @@ std::string eye_identity_shadow_summary() {
     return eye_identity_ledger.summary();
 }
 
+void eye_identity_note_release(const std::uint32_t eye_mask, const std::uint64_t qpc) noexcept {
+    if (eye_mask == 0U || eye_mask > 3U) return;
+    const auto now_us = qpc ? eye_identity_us(qpc) : eye_identity_now_us();
+    std::lock_guard lock(eye_identity_mutex);
+    if (eye_identity_ledger.note_release(eye_mask, now_us))
+        log_eye_identity_disagreement_locked("release", 0U, -1, false);
+}
+
+void eye_identity_note_verdict(const EyeIdentitySignal signal, const std::uint64_t view, const std::uint64_t key,
+    const int eye, const int assigned, const bool calibrated) noexcept {
+    std::lock_guard lock(eye_identity_mutex);
+    if (eye_identity_ledger.record_view(signal, view, key, eye, assigned, calibrated))
+        log_eye_identity_disagreement_locked(eye_identity_signal_name(signal), view, assigned, calibrated);
+}
+
+void eye_identity_note_pair(const EyeIdentitySignal signal, const int left, const int assigned_first,
+    const int assigned_second, const bool calibrated) noexcept {
+    std::lock_guard lock(eye_identity_mutex);
+    if (eye_identity_ledger.record_pair(signal, left, assigned_first, assigned_second, calibrated))
+        log_eye_identity_disagreement_locked(eye_identity_signal_name(signal), 0U, assigned_first, calibrated);
+}
+
+void eye_identity_note_shared_camera() noexcept {
+    std::lock_guard lock(eye_identity_mutex);
+    eye_identity_ledger.note_shared_camera();
+    eye_identity_ledger.record(EyeIdentitySignal::depth_disparity, EyeIdentityVerdict::abstain, false);
+}
+
+int eye_identity_assigned_eye_for(const DlssViewId view_id, bool* calibrated) noexcept {
+    const auto assignment = stereo_eye_assignment(view_id);
+    if (calibrated) *calibrated = assignment.calibrated;
+    return eye_identity_assigned_eye(assignment);
+}
+
 void reset_gaze_foveation() noexcept {
     {
         std::lock_guard lock(eye_identity_mutex);
@@ -1281,3 +1430,11 @@ void forget_gaze_resource(std::uint64_t resource) noexcept {
 }
 
 }  // namespace cheeky::foveated_dlss
+
+// Optional export for the OpenXR layer: the host released an eye image. The
+// layer passes the eyes that the released swapchain carried in the last
+// submitted frame. Shadow eye identity only.
+extern "C" __declspec(dllexport) void __cdecl CheekyEyeIdentity_ObserveReleaseV1(
+    std::uint64_t, std::uint32_t eye_mask, std::uint64_t qpc) noexcept {
+    cheeky::foveated_dlss::eye_identity_note_release(eye_mask, qpc);
+}

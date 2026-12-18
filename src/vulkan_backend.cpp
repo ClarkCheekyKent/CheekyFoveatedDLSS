@@ -164,6 +164,8 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
         auto effective=settings_for_view(settings,c.view_id);
         CropGeometry crop{};bool gaze_reset{};FoveationCenter center{};
         auto coverage=settings;coverage.enabled=true;
+        const ScopedEyeIdentityInputs eye_identity_scope(c.view_id,EyeIdentitySubrects{c.render_width,c.render_height,
+            c.output_width,c.output_height,c.color_base_x,c.depth_base_x,c.mv_base_x,c.output_base_x,true});
         if(!calculate_coordinated_crop(coverage,c.view_id,nullptr,c.render_width,c.render_height,c.output_width,c.output_height,
                 c.output_base_x,c.output_base_y,crop,gaze_reset,nullptr,&center,reinterpret_cast<std::uint64_t>(output->resource.image.image)))return skip("Cannot resolve Vulkan crop");
         if(uses_coordinated_center(settings)) {const auto offsets=foveation_offsets_from_geometry(crop,c.render_width,c.render_height);effective.x_offset=offsets.x;effective.height_offset=offsets.y;apply_gaze_previews(effective,c.view_id);}

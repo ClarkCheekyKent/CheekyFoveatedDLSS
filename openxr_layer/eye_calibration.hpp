@@ -6,6 +6,7 @@
 
 namespace cheeky::openxr_calibration {
 inline CheekyCalibrationObservePoseFn observe_pose{};
+inline CheekyEyeIdentityObserveReleaseFn observe_release{};
 // Called under the layer's state mutex. Retain the exporting module: a cached
 // callback must survive a host adapter unload. Disabled cores do no GPU work.
 inline const CheekyEyeCalibrationBridgeV1* bridge() noexcept {
@@ -30,6 +31,8 @@ inline const CheekyEyeCalibrationBridgeV1* bridge() noexcept {
         api = candidate;
         observe_pose = reinterpret_cast<CheekyCalibrationObservePoseFn>(
             GetProcAddress(retained, "CheekyEyeCalibration_ObservePoseV1"));
+        observe_release = reinterpret_cast<CheekyEyeIdentityObserveReleaseFn>(
+            GetProcAddress(retained, "CheekyEyeIdentity_ObserveReleaseV1"));
         return &api;
     }
     return nullptr;
@@ -81,6 +84,14 @@ struct Frame {
                                          float(r.x) / width, float(r.y) / height,
                                          float(r.x + r.width) / width, float(r.y + r.height) / height);
         }
+    }
+    // Eyes (bit 0 left, bit 1 right) that this swapchain carried in the last
+    // submitted frame. Shadow eye identity uses it to label releases.
+    std::uint32_t eye_mask(std::uint64_t swapchain) const noexcept {
+        std::uint32_t mask{};
+        for (unsigned eye = 0; eye < 2; ++eye)
+            if (swapchain && history[eye].valid() && history[eye].swapchain == swapchain) mask |= 1U << eye;
+        return mask;
     }
     void after_release(std::uint64_t swapchain, std::uint32_t index, bool success) noexcept {
         for (unsigned slot = 0; slot < 2; ++slot)

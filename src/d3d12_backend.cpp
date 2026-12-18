@@ -7,6 +7,7 @@
 #include "diagnostics.hpp"
 #include "peripheral_dlaa.hpp"
 #include "gaze_foveation.hpp"
+#include "eye_identity_ngx.hpp"
 #include "fg_sr_region.hpp"
 #include "crop_motion.hpp"
 #include "motion_region.hpp"
@@ -829,6 +830,9 @@ D3D12Evaluation* prepare_d3d12(
     CropGeometry crop{};
     bool gaze_reset{};
     FoveationCenter center{};
+    const ScopedEyeIdentityInputs eye_identity_scope(view_id,
+        eye_identity_subrects(parameters, render_width, render_height, output_width, output_height),
+        eye_identity_ngx_projection(parameters));
     if (!calculate_coordinated_crop(
             settings,
             view_id,
@@ -1171,6 +1175,9 @@ D3D12Evaluation* prepare_d3d12_streamline(
     CropGeometry crop{};
     bool gaze_reset{};
     FoveationCenter center{};
+    EyeIdentitySubrects eye_identity_rects{render_width, render_height, output_width, output_height,
+        color_x, 0U, 0U, output_x, true}; // Streamline gives no depth or MV offsets here.
+    const ScopedEyeIdentityInputs eye_identity_scope(view_id, eye_identity_rects);
     if (!calculate_coordinated_crop(
             settings,
             view_id,

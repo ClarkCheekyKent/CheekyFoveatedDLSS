@@ -2,7 +2,9 @@
 
 #include "gaze_projection.hpp"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -10,17 +12,58 @@
 
 namespace cheeky::foveated_dlss {
 // Shadow eye identity: independent signals that say which DLSS view is the
-// left eye. Phase 0 only compares them with the active assignment (markers or
-// the evaluation-order fallback). Nothing here changes a mapping.
-enum class EyeIdentitySignal : unsigned { camera_position, projection, count };
+// left eye. They are only compared with the active assignment (markers or the
+// evaluation-order fallback). Nothing here changes a mapping.
+enum class EyeIdentitySignal : unsigned {
+    camera_position,
+    projection,
+    resource_identity,
+    atlas_subrect,
+    ngx_projection,
+    host_declared,
+    release_order,
+    single_handle_alternation,
+    depth_disparity,
+    thumbnail_match,
+    motion_vector_vote,
+    count
+};
 enum class EyeIdentityVerdict : unsigned { abstain, agree, disagree, unassigned };
+inline constexpr unsigned eye_identity_signal_count = static_cast<unsigned>(EyeIdentitySignal::count);
 
 inline const char* eye_identity_signal_name(EyeIdentitySignal signal) noexcept {
     switch (signal) {
     case EyeIdentitySignal::camera_position: return "camera_position";
     case EyeIdentitySignal::projection: return "projection";
+    case EyeIdentitySignal::resource_identity: return "resource_identity";
+    case EyeIdentitySignal::atlas_subrect: return "atlas_subrect";
+    case EyeIdentitySignal::ngx_projection: return "ngx_projection";
+    case EyeIdentitySignal::host_declared: return "host_declared";
+    case EyeIdentitySignal::release_order: return "release_order";
+    case EyeIdentitySignal::single_handle_alternation: return "single_handle_alternation";
+    case EyeIdentitySignal::depth_disparity: return "depth_disparity";
+    case EyeIdentitySignal::thumbnail_match: return "thumbnail_match";
+    case EyeIdentitySignal::motion_vector_vote: return "motion_vector_vote";
     default: return "unknown";
     }
+}
+
+// Verdict for one view: eye 0/1 implied by a signal, -1 when it abstains.
+inline EyeIdentityVerdict eye_identity_view_verdict(int eye, int assigned) noexcept {
+    if (eye < 0 || eye > 1) return EyeIdentityVerdict::abstain;
+    if (assigned < 0 || assigned > 1) return EyeIdentityVerdict::unassigned;
+    return eye == assigned ? EyeIdentityVerdict::agree : EyeIdentityVerdict::disagree;
+}
+
+// Verdict for two views when a signal says which is left: 0 = first,
+// 1 = second, -1 = abstain. Both views need distinct assigned eyes.
+inline EyeIdentityVerdict eye_identity_pair_verdict(int left, int assigned_first, int assigned_second) noexcept {
+    if (left < 0 || left > 1) return EyeIdentityVerdict::abstain;
+    if (assigned_first < 0 || assigned_second < 0 || assigned_first > 1 || assigned_second > 1 ||
+        assigned_first == assigned_second) return EyeIdentityVerdict::unassigned;
+    const int first_eye = left == 0 ? 0 : 1;
+    return assigned_first == first_eye && assigned_second == (first_eye ^ 1)
+        ? EyeIdentityVerdict::agree : EyeIdentityVerdict::disagree;
 }
 
 // Which of two views is left: 0 = first, 1 = second, -1 = abstain.
@@ -61,6 +104,119 @@ inline int eye_from_projection_center(const GazeProjection& camera,
     return -1;
 }
 
+// NGX "ViewToClipMatrix" is a row-major float[16]. Row-vector matrices keep
+// the off-centre terms in m[8]/m[9] with w in m[11]; column-vector matrices
+// keep them in m[2]/m[6] with w in m[14]. Anything else is rejected.
+inline GazeProjection gaze_projection_from_ngx_matrix(const float* m) {
+    if (!m) return {};
+    auto row = gaze_projection_from_matrix(m);
+    if (row.valid) return row;
+    float transposed[16]{};
+    for (unsigned r = 0; r < 4; ++r)
+        for (unsigned c = 0; c < 4; ++c) transposed[c * 4 + r] = m[r * 4 + c];
+    return gaze_projection_from_matrix(transposed);
+}
+
+// Base X offsets of one evaluation's NGX subrects, in that resource's pixels.
+struct EyeIdentitySubrects {
+    std::uint32_t render_width{}, render_height{}, output_width{}, output_height{};
+    std::uint32_t color_x{}, depth_x{}, mv_x{}, output_x{};
+    bool valid{};
+};
+
+// A subrect in the right half of a side-by-side atlas is the right eye. A view
+// at X = 0 is not evidence by itself: an ordinary full-frame view looks alike.
+inline int eye_from_atlas_subrect(const EyeIdentitySubrects& s) noexcept {
+    if (!s.valid || s.render_width == 0U || s.output_width == 0U) return -1;
+    const auto input_x = (std::max)({s.color_x, s.depth_x, s.mv_x});
+    if (2ULL * input_x >= s.render_width || 2ULL * s.output_x >= s.output_width) return 1;
+    return -1;
+}
+
+// Two same-sized views with different input X offsets: smaller X is left.
+inline int left_view_from_atlas_offsets(const EyeIdentitySubrects& first, const EyeIdentitySubrects& second) noexcept {
+    if (!first.valid || !second.valid || first.render_width != second.render_width ||
+        first.render_height != second.render_height || first.output_width != second.output_width) return -1;
+    const auto a = (std::max)(first.color_x, first.output_x), b = (std::max)(second.color_x, second.output_x);
+    if (a == b) return -1;
+    return a < b ? 0 : 1;
+}
+
+// Depth disparity search result for a pair of views (first = A, second = B).
+// Shifts are the horizontal offset s (in thumbnail pixels) that best matches
+// A(x) with B(x + s). A nearer surface moves further left in the right image,
+// so s_near < s_far means A is the left view.
+struct EyeIdentityDisparity {
+    float near_shift{}, far_shift{};
+    float near_margin{}, far_margin{}; // best cost versus the runner-up, normalised
+    std::uint32_t near_tiles{}, far_tiles{};
+    bool valid{};
+};
+struct EyeIdentityDisparityDecision { int left{-1}; bool shared_camera{}; };
+inline EyeIdentityDisparityDecision left_view_from_depth_disparity(const EyeIdentityDisparity& d) noexcept {
+    EyeIdentityDisparityDecision result{};
+    if (!d.valid || !std::isfinite(d.near_shift) || !std::isfinite(d.far_shift) || !std::isfinite(d.near_margin))
+        return result;
+    if (d.near_tiles < 8U || d.near_margin < 0.05F) return result;
+    const float difference = d.near_shift - d.far_shift;
+    if (std::abs(d.near_shift) < 0.5F && std::abs(difference) < 0.5F) {
+        result.shared_camera = true;
+        return result;
+    }
+    if (std::abs(difference) < 1.F) return result;
+    result.left = difference < 0.F ? 0 : 1;
+    return result;
+}
+
+// Normalised cross-correlation of two equal-sized single-channel thumbnails,
+// searching small integer offsets of the second. Returns -1 when either image
+// has no contrast.
+inline float eye_identity_thumbnail_ncc(const float* a, const float* b, unsigned width, unsigned height,
+    int max_offset = 2) noexcept {
+    if (!a || !b || width < 8U || height < 8U) return -1.F;
+    float best = -1.F;
+    for (int oy = -max_offset; oy <= max_offset; ++oy)
+        for (int ox = -max_offset; ox <= max_offset; ++ox) {
+            double sa{}, sb{}, saa{}, sbb{}, sab{};
+            unsigned n{};
+            for (unsigned y = static_cast<unsigned>(max_offset); y + max_offset < height; ++y)
+                for (unsigned x = static_cast<unsigned>(max_offset); x + max_offset < width; ++x) {
+                    const double va = a[y * width + x];
+                    const double vb = b[(y + oy) * width + (x + ox)];
+                    sa += va; sb += vb; saa += va * va; sbb += vb * vb; sab += va * vb; ++n;
+                }
+            if (!n) continue;
+            const double ma = sa / n, mb = sb / n;
+            const double va = saa / n - ma * ma, vb = sbb / n - mb * mb;
+            if (va <= 1e-10 || vb <= 1e-10) continue;
+            const double ncc = (sab / n - ma * mb) / std::sqrt(va * vb);
+            if (std::isfinite(ncc)) best = (std::max)(best, static_cast<float>(ncc));
+        }
+    return best;
+}
+
+// Scores [output view][submitted eye]. Returns the eye of output view 0, or
+// -1 unless one assignment wins by a clear margin over the other.
+inline int eye_from_thumbnail_scores(const std::array<std::array<float, 2>, 2>& s, float margin = 0.1F) noexcept {
+    for (const auto& row : s) for (const float v : row) if (!std::isfinite(v) || v < -1.F) return -1;
+    const float straight = s[0][0] + s[1][1], crossed = s[0][1] + s[1][0];
+    if ((std::max)(straight, crossed) < 0.6F) return -1;
+    if (straight - crossed > margin) return 0;
+    if (crossed - straight > margin) return 1;
+    return -1;
+}
+
+// Motion vector vote for one view: counts of sampled pixels better explained
+// by this view's vectors versus the other view's. Returns 1 when this view's
+// own vectors win, 0 when the other view's win, -1 to abstain.
+inline int motion_vector_vote(std::uint32_t own_better, std::uint32_t other_better, std::uint32_t minimum = 32U) noexcept {
+    const auto total = static_cast<std::uint64_t>(own_better) + other_better;
+    if (total < minimum) return -1;
+    if (own_better * 3ULL >= other_better * 4ULL && own_better * 10ULL >= total * 6ULL) return 1;
+    if (other_better * 3ULL >= own_better * 4ULL && other_better * 10ULL >= total * 6ULL) return 0;
+    return -1;
+}
+
 struct EyeIdentitySignalCounts {
     std::uint64_t agree{}, disagree{}, abstain{}, unassigned{};
     std::uint64_t calibrated_agree{}, calibrated_disagree{};
@@ -77,13 +233,40 @@ struct EyeIdentityObservation {
     bool calibrated{};
 };
 
+// Per-evaluation inputs that the backend knows before calling the crop solver.
+// The evaluation number is unique per DLSS evaluation and keys deduplication
+// when there is no Streamline frame token.
+struct EyeIdentityEvaluationInputs {
+    std::uint64_t view{}, evaluation{};
+    EyeIdentitySubrects subrects{};
+    GazeProjection ngx_projection{};
+};
+inline thread_local EyeIdentityEvaluationInputs active_eye_identity_inputs{};
+inline std::atomic<std::uint64_t> eye_identity_evaluation_sequence{};
+class ScopedEyeIdentityInputs {
+    EyeIdentityEvaluationInputs previous_;
+public:
+    ScopedEyeIdentityInputs(std::uint64_t view, const EyeIdentitySubrects& subrects,
+        const GazeProjection& ngx_projection = {}) noexcept : previous_(active_eye_identity_inputs) {
+        active_eye_identity_inputs = {view, eye_identity_evaluation_sequence.fetch_add(1U, std::memory_order_relaxed) + 1U,
+            subrects, ngx_projection};
+    }
+    ~ScopedEyeIdentityInputs() { active_eye_identity_inputs = previous_; }
+    ScopedEyeIdentityInputs(const ScopedEyeIdentityInputs&) = delete;
+    ScopedEyeIdentityInputs& operator=(const ScopedEyeIdentityInputs&) = delete;
+};
+
 class EyeIdentityLedger {
 public:
-    // Latest submitted XR FOVs, used by the projection signal.
+    // Latest submitted XR FOVs, used by the projection signals.
     void set_xr_projections(const std::array<GazeProjection, 2>& xr, std::uint64_t now_ms) noexcept {
         xr_ = xr; xr_ms_ = now_ms;
     }
-    // Returns a signal whose verdict is a disagreement, for rate-limited logging.
+    bool xr_fresh(std::uint64_t now_ms) const noexcept { return xr_ms_ && now_ms >= xr_ms_ && now_ms - xr_ms_ <= 1000; }
+    const std::array<GazeProjection, 2>& xr_projections() const noexcept { return xr_; }
+
+    // Streamline camera position and projection (Phase 0). Returns whether a
+    // signal disagreed, for rate-limited logging.
     bool observe(const EyeIdentityObservation& o) noexcept {
         if (!o.view) return false;
         // Several passes (SR, NR) can observe one evaluation. Count it once.
@@ -93,7 +276,7 @@ public:
         if (o.now_ms >= xr_ms_ && o.now_ms - xr_ms_ <= 1000) {
             const int eye = eye_from_projection_center(o.projection, xr_);
             disagreement |= count(EyeIdentitySignal::projection,
-                eye < 0 ? EyeIdentityVerdict::abstain : judge(eye, o.assigned_eye), o.calibrated);
+                eye_identity_view_verdict(eye, o.assigned_eye), o.calibrated);
         }
         if (o.pose.valid && o.frame) {
             const Recent* other{};
@@ -101,32 +284,129 @@ public:
                 if (r.view && r.view != o.view && r.frame == o.frame && r.pose.valid &&
                     o.now_ms >= r.ms && o.now_ms - r.ms <= 100) other = &r;
             if (other) {
+                // left == 0: the earlier view is left.
                 const int left = left_view_from_camera_positions(other->pose, o.pose);
-                EyeIdentityVerdict verdict = EyeIdentityVerdict::abstain;
-                if (left >= 0) {
-                    // left == 0: the earlier view is left, so this one is right.
-                    const int this_eye = left == 0 ? 1 : 0;
-                    const int other_eye = this_eye ^ 1;
-                    if (o.assigned_eye < 0 || other->assigned_eye < 0 || o.assigned_eye == other->assigned_eye)
-                        verdict = EyeIdentityVerdict::unassigned;
-                    else verdict = o.assigned_eye == this_eye && other->assigned_eye == other_eye
-                        ? EyeIdentityVerdict::agree : EyeIdentityVerdict::disagree;
-                }
-                disagreement |= count(EyeIdentitySignal::camera_position, verdict,
+                disagreement |= count(EyeIdentitySignal::camera_position,
+                    eye_identity_pair_verdict(left, other->assigned_eye, o.assigned_eye),
                     o.calibrated && other->calibrated);
             }
         }
         remember(o);
         return disagreement;
     }
+
+    // Records one verdict for a view, at most once per (signal, view, key).
+    // A zero key is never deduplicated.
+    bool record_view(EyeIdentitySignal signal, std::uint64_t view, std::uint64_t key, int eye, int assigned,
+        bool calibrated) noexcept {
+        if (!claim(signal, view, key)) return false;
+        return count(signal, eye_identity_view_verdict(eye, assigned), calibrated);
+    }
+    // Records a pair verdict once per (signal, key of the later view).
+    bool record_pair(EyeIdentitySignal signal, int left, int assigned_first, int assigned_second,
+        bool calibrated) noexcept {
+        return count(signal, eye_identity_pair_verdict(left, assigned_first, assigned_second), calibrated);
+    }
+    bool record(EyeIdentitySignal signal, EyeIdentityVerdict verdict, bool calibrated) noexcept {
+        return count(signal, verdict, calibrated);
+    }
+    // True the first time (signal, view, key) is seen; a zero key always passes.
+    bool first_time(EyeIdentitySignal signal, std::uint64_t view, std::uint64_t key) noexcept {
+        return claim(signal, view, key);
+    }
+
+    // Atlas subrects: a single view in the right half is the right eye; two
+    // same-sized views evaluated within 100 ms with different X offsets are
+    // ordered left to right. Each view is paired at most once.
+    bool observe_atlas(std::uint64_t view, std::uint64_t key, std::uint64_t now_ms, const EyeIdentitySubrects& subrects,
+        int assigned, bool calibrated) noexcept {
+        if (!view || !subrects.valid || !claim(EyeIdentitySignal::atlas_subrect, view, key)) return false;
+        bool disagreement = count(EyeIdentitySignal::atlas_subrect,
+            eye_identity_view_verdict(eye_from_atlas_subrect(subrects), assigned), calibrated);
+        AtlasRecent* other{};
+        for (auto& r : atlas_)
+            if (r.view && r.view != view && !r.paired && now_ms >= r.ms && now_ms - r.ms <= 100 &&
+                (!other || r.ms > other->ms)) other = &r;
+        if (other) {
+            const int left = left_view_from_atlas_offsets(other->subrects, subrects);
+            if (left >= 0) {
+                disagreement |= count(EyeIdentitySignal::atlas_subrect,
+                    eye_identity_pair_verdict(left, other->assigned, assigned), calibrated && other->calibrated);
+                other->paired = true;
+            }
+        }
+        AtlasRecent* slot = &atlas_[0];
+        for (auto& r : atlas_) {
+            if (r.view == view) { slot = &r; break; }
+            if (r.ms < slot->ms) slot = &r;
+        }
+        *slot = {view, now_ms, subrects, assigned, calibrated, other != nullptr};
+        return disagreement;
+    }
+
+    // Release order. Times are microseconds on one clock. Each release closes
+    // a segment that started at the previous release: a segment with exactly
+    // one evaluation belongs to the released eye. Two or more evaluations, a
+    // release that covers both eyes (one side-by-side swapchain) or a stale
+    // gap abstain.
+    bool note_release(std::uint32_t eye_mask, std::uint64_t now_us) noexcept {
+        bool disagreement{};
+        if (has_release_ && now_us >= last_release_.us && now_us - last_release_.us <= 1'000'000ULL) {
+            unsigned in_segment{};
+            for (unsigned i = 0; i < evaluation_count_; ++i)
+                if (evaluations_[i].us > last_release_.us && evaluations_[i].us <= now_us) ++in_segment;
+            const bool single_eye = eye_mask == 1U || eye_mask == 2U;
+            for (unsigned i = 0; i < evaluation_count_; ++i) {
+                const auto& e = evaluations_[i];
+                if (e.us <= last_release_.us || e.us > now_us) continue;
+                const int eye = single_eye && in_segment == 1U ? (eye_mask == 1U ? 0 : 1) : -1;
+                if (eye >= 0) note_view_eye(e.view, eye);
+                disagreement |= count(EyeIdentitySignal::release_order,
+                    eye_identity_view_verdict(eye, e.assigned), e.calibrated);
+            }
+        }
+        // Evaluations at or before this release are resolved or too old.
+        unsigned kept{};
+        for (unsigned i = 0; i < evaluation_count_; ++i)
+            if (evaluations_[i].us > now_us) evaluations_[kept++] = evaluations_[i];
+        evaluation_count_ = kept;
+        last_release_ = {eye_mask, now_us};
+        has_release_ = true;
+        return disagreement;
+    }
+    // Notes an evaluation for release order. When this handle has been seen on
+    // both eyes, also predicts it as the opposite of the last released eye.
+    bool note_evaluation(std::uint64_t view, std::uint64_t now_us, int assigned, bool calibrated) noexcept {
+        if (!view) return false;
+        bool disagreement{};
+        if (has_release_ && view_eyes(view) == 3U && now_us >= last_release_.us &&
+            now_us - last_release_.us <= 1'000'000ULL) {
+            const int predicted = last_release_.mask == 1U ? 1 : last_release_.mask == 2U ? 0 : -1;
+            disagreement = count(EyeIdentitySignal::single_handle_alternation,
+                eye_identity_view_verdict(predicted, assigned), calibrated);
+        }
+        if (evaluation_count_ == evaluations_.size()) {
+            std::move(evaluations_.begin() + 1, evaluations_.end(), evaluations_.begin());
+            --evaluation_count_;
+        }
+        evaluations_[evaluation_count_++] = {view, now_us, assigned, calibrated};
+        return disagreement;
+    }
+    std::uint32_t view_eyes(std::uint64_t view) const noexcept {
+        for (const auto& v : view_eyes_) if (v.view == view) return v.mask;
+        return 0U;
+    }
+
     const EyeIdentitySignalCounts& counts(EyeIdentitySignal signal) const noexcept {
         return counts_[static_cast<unsigned>(signal)];
     }
+    std::uint64_t shared_camera_abstains() const noexcept { return shared_camera_; }
+    void note_shared_camera() noexcept { ++shared_camera_; }
     void reset() noexcept { *this = {}; }
     std::string summary(const char* separator = "\n") const {
         std::string out;
-        char line[256]{};
-        for (unsigned i = 0; i < static_cast<unsigned>(EyeIdentitySignal::count); ++i) {
+        char line[320]{};
+        for (unsigned i = 0; i < eye_identity_signal_count; ++i) {
             const auto& c = counts_[i];
             std::snprintf(line, sizeof(line),
                 "%s agree=%llu disagree=%llu abstain=%llu unassigned=%llu calibrated_agree=%llu calibrated_disagree=%llu last=%s",
@@ -137,6 +417,10 @@ public:
                 static_cast<unsigned long long>(c.calibrated_disagree), verdict_name(c.last));
             if (!out.empty()) out += separator;
             out += line;
+            if (static_cast<EyeIdentitySignal>(i) == EyeIdentitySignal::depth_disparity) {
+                std::snprintf(line, sizeof(line), " shared_camera=%llu", static_cast<unsigned long long>(shared_camera_));
+                out += line;
+            }
         }
         return out;
     }
@@ -155,9 +439,34 @@ private:
         GazeCameraPose pose{}; int assigned_eye{-1};
         bool calibrated{};
     };
-    static EyeIdentityVerdict judge(int eye, int assigned) noexcept {
-        if (assigned < 0) return EyeIdentityVerdict::unassigned;
-        return eye == assigned ? EyeIdentityVerdict::agree : EyeIdentityVerdict::disagree;
+    struct Claim { unsigned signal{}; std::uint64_t view{}, key{}; };
+    struct AtlasRecent {
+        std::uint64_t view{}, ms{};
+        EyeIdentitySubrects subrects{};
+        int assigned{-1};
+        bool calibrated{}, paired{};
+    };
+    struct Release { std::uint32_t mask{}; std::uint64_t us{}; };
+    struct Evaluation { std::uint64_t view{}, us{}; int assigned{-1}; bool calibrated{}; };
+    struct ViewEyes { std::uint64_t view{}; std::uint32_t mask{}; };
+
+    bool claim(EyeIdentitySignal signal, std::uint64_t view, std::uint64_t key) noexcept {
+        if (!key) return true;
+        const auto s = static_cast<unsigned>(signal);
+        for (const auto& c : claims_) if (c.signal == s && c.view == view && c.key == key) return false;
+        claims_[next_claim_] = {s, view, key};
+        next_claim_ = (next_claim_ + 1U) % claims_.size();
+        return true;
+    }
+    void note_view_eye(std::uint64_t view, int eye) noexcept {
+        ViewEyes* slot{};
+        for (auto& v : view_eyes_) if (v.view == view) { slot = &v; break; }
+        if (!slot) {
+            slot = &view_eyes_[next_view_eyes_];
+            next_view_eyes_ = (next_view_eyes_ + 1U) % view_eyes_.size();
+            *slot = {view, 0U};
+        }
+        slot->mask |= 1U << eye;
     }
     bool count(EyeIdentitySignal signal, EyeIdentityVerdict verdict, bool calibrated) noexcept {
         auto& c = counts_[static_cast<unsigned>(signal)];
@@ -181,6 +490,16 @@ private:
     std::array<GazeProjection, 2> xr_{};
     std::uint64_t xr_ms_{};
     std::array<Recent, 8> recent_{};
-    std::array<EyeIdentitySignalCounts, static_cast<unsigned>(EyeIdentitySignal::count)> counts_{};
+    std::array<Claim, 64> claims_{};
+    unsigned next_claim_{};
+    std::array<AtlasRecent, 8> atlas_{};
+    Release last_release_{};
+    bool has_release_{};
+    std::array<Evaluation, 16> evaluations_{};
+    unsigned evaluation_count_{};
+    std::array<ViewEyes, 8> view_eyes_{};
+    unsigned next_view_eyes_{};
+    std::uint64_t shared_camera_{};
+    std::array<EyeIdentitySignalCounts, eye_identity_signal_count> counts_{};
 };
 } // namespace cheeky::foveated_dlss

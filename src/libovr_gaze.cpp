@@ -3,6 +3,7 @@
 #include "libovr_gaze_math.hpp"
 #include "pvr_abi.hpp"
 #include "eye_calibration.hpp"
+#include "gaze_foveation.hpp"
 #include "eye_calibration_bridge.h"
 #include "../openxr_layer/eye_calibration.hpp"
 #include "libovr_calibration.hpp"
@@ -531,6 +532,8 @@ ovr::Result commit_hook(ovr::Session value, ovr::SwapChain chain) {
         --commit_depth;
         return result;
     }
+    LARGE_INTEGER commit_called{};
+    QueryPerformanceCounter(&commit_called);
     int index{-1};
     if (!get_current_index || !ovr::succeeded(get_current_index(value, chain, &index)) || index < 0 || index > 255)
         index = -1;
@@ -552,11 +555,16 @@ ovr::Result commit_hook(ovr::Session value, ovr::SwapChain chain) {
             if (it != chains.end()) it->committed = ovr::succeeded(result) ? index : -1;
         }
     } catch (...) {}
+    std::uint32_t committed_eyes{};
     {
         std::lock_guard lock(calibration_mutex);
         calibration.after_release(reinterpret_cast<std::uint64_t>(chain), static_cast<std::uint32_t>(index),
             ovr::succeeded(result) && index >= 0);
+        if (ovr::succeeded(result) && index >= 0)
+            committed_eyes = calibration.eye_mask(reinterpret_cast<std::uint64_t>(chain));
     }
+    // Shadow eye identity: a commit is this chain's release of its eyes.
+    if (committed_eyes) eye_identity_note_release(committed_eyes, static_cast<std::uint64_t>(commit_called.QuadPart));
     --commit_depth;
     return result;
 }

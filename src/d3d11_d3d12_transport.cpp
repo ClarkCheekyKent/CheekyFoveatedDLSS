@@ -7,6 +7,7 @@
 #include "diagnostics.hpp"
 #include "peripheral_dlaa.hpp"
 #include "gaze_foveation.hpp"
+#include "eye_identity_ngx.hpp"
 #include "runtime.hpp"
 #include "fg_capture.hpp"
 #include "cheeky_fg_shader11.hpp"
@@ -1629,6 +1630,9 @@ bool evaluate_d3d11_via_d3d12(
     CropGeometry crop{};
     bool gaze_reset{};
     FoveationCenter nr_center{};
+    const ScopedEyeIdentityInputs eye_identity_scope(view_id,
+        eye_identity_subrects(parameters, render_width, render_height, out_width, out_height),
+        eye_identity_ngx_projection(parameters));
     if (render_width == 0U || render_height == 0U || out_width == 0U ||
         out_height == 0U || color_desc.SampleDesc.Count != 1U ||
         depth_desc.SampleDesc.Count != 1U || motion_desc.SampleDesc.Count != 1U ||

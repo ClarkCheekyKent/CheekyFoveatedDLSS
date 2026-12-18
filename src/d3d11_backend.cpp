@@ -3,6 +3,7 @@
 #include "d3d_shaders.hpp"
 #include "diagnostics.hpp"
 #include "gaze_foveation.hpp"
+#include "eye_identity_ngx.hpp"
 #include "crop_motion.hpp"
 #include "d3d11_write_bindings.hpp"
 
@@ -848,6 +849,9 @@ extern "C" D3D11Evaluation* prepare_d3d11_private(
     auto effective_settings = settings_for_view(settings, view_id);
     CropGeometry crop{};
     bool gaze_reset{};
+    const ScopedEyeIdentityInputs eye_identity_scope(view_id,
+        eye_identity_subrects(parameters, active_render_width, active_render_height, out_width, out_height),
+        eye_identity_ngx_projection(parameters));
     if (width == 0U || height == 0U || out_width == 0U || out_height == 0U ||
         active_render_width == 0U || active_render_height == 0U ||
         output_desc.MipLevels != 1U || output_desc.ArraySize != 1U ||

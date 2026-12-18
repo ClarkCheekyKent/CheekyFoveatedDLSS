@@ -1,4 +1,5 @@
 #include "eye_calibration.hpp"
+#include "gaze_foveation.hpp"
 #include "openvr_gaze.hpp"
 #include "openvr_gaze_math.hpp"
 #include "openvr_menu.hpp"
@@ -262,15 +263,21 @@ template<unsigned N> struct CompositorHooks {
         // Read before forwarding: the runtime owns the submitted texture after
         // the original call. D3D12 restores the OpenVR pixel-shader state.
         const auto calibration_ticket = submit_depth == 1 ? capture_eye_submission(eye, texture, 0, bounds, flags) : 0;
+        LARGE_INTEGER submitted_at{}; QueryPerformanceCounter(&submitted_at);
         const auto result=submit(self,eye,texture,bounds,flags);
         eye_calibration_result(calibration_ticket, int(result));
+        if (submit_depth==1 && result==vr::VRCompositorError_None && texture && (eye==vr::Eye_Left || eye==vr::Eye_Right))
+            eye_identity_note_release(1U << unsigned(eye), std::uint64_t(submitted_at.QuadPart));
         if (--submit_depth==0) observe_submit(eye,texture,bounds,0,flags,result); return result;
     }
     static vr::EVRCompositorError array_hook(void* self,vr::EVREye eye,const vr::Texture_t* texture,std::uint32_t slice,const vr::VRTextureBounds_t* bounds,vr::EVRSubmitFlags flags) {
         ++submit_depth;
         const auto ticket = submit_depth == 1 ? capture_eye_submission(eye, texture, slice, bounds, flags) : 0;
+        LARGE_INTEGER submitted_at{}; QueryPerformanceCounter(&submitted_at);
         const auto result=array(self,eye,texture,slice,bounds,flags);
         eye_calibration_result(ticket, int(result));
+        if (submit_depth==1 && result==vr::VRCompositorError_None && texture && (eye==vr::Eye_Left || eye==vr::Eye_Right))
+            eye_identity_note_release(1U << unsigned(eye), std::uint64_t(submitted_at.QuadPart));
         if (--submit_depth==0) observe_submit(eye,texture,bounds,slice,flags,result); return result;
     }
 };

@@ -18,3 +18,8 @@ using CheekyGetEyeCalibrationBridgeFn = bool(__cdecl*)(CheekyEyeCalibrationBridg
 // still interoperate, but do not suppress misses based on motion.
 using CheekyCalibrationObservePoseFn = void(__cdecl*)(std::uint64_t session, std::uint64_t space,
     std::int64_t display_time, const float* xyzw, bool valid) noexcept;
+// Optional export for shadow eye identity: the host released an image that
+// carried these eyes (bit 0 left, bit 1 right) in the last submitted frame.
+// qpc is QueryPerformanceCounter at the release call.
+using CheekyEyeIdentityObserveReleaseFn = void(__cdecl*)(std::uint64_t session, std::uint32_t eye_mask,
+    std::uint64_t qpc) noexcept;

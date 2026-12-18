@@ -4445,6 +4445,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
     const XrSwapchainImageReleaseInfo* const release_info
 ) {
     PFN_xrReleaseSwapchainImage next{};
+    LARGE_INTEGER release_called{};
+    QueryPerformanceCounter(&release_called);
     std::shared_ptr<cheeky::fg::Presenter> fg_presenter;
     cheeky::fg::AppFrameCallTimer app_timer{fg_presenter,2};
     XrSession session{XR_NULL_HANDLE};
@@ -4548,12 +4550,24 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
             result = fg_presenter?fg_presenter->runtime_dispatch(submit):submit();
         }
     }
+    std::uint32_t released_eyes{};
+    std::uint64_t released_generation{};
     {
         std::lock_guard lock(state_mutex);
         auto owner = sessions.find(session);
-        if (owner != sessions.end()) owner->second.calibration.after_release(
-            reinterpret_cast<std::uint64_t>(swapchain), acquired_index, XR_SUCCEEDED(result));
+        if (owner != sessions.end()) {
+            owner->second.calibration.after_release(
+                reinterpret_cast<std::uint64_t>(swapchain), acquired_index, XR_SUCCEEDED(result));
+            if (XR_SUCCEEDED(result) && has_acquired) {
+                released_eyes = owner->second.calibration.eye_mask(reinterpret_cast<std::uint64_t>(swapchain));
+                released_generation = owner->second.generation;
+            }
+        }
     }
+    // Shadow eye identity: which eyes this release carried. Outside the lock.
+    if (released_eyes && cheeky::openxr_calibration::observe_release)
+        cheeky::openxr_calibration::observe_release(released_generation, released_eyes,
+            static_cast<std::uint64_t>(release_called.QuadPart));
     if (XR_SUCCEEDED(result) && has_acquired) {
         std::lock_guard lock(state_mutex);
         const auto swapchain_it = swapchains.find(swapchain);

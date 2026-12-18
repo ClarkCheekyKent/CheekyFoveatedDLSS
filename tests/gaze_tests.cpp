@@ -318,6 +318,132 @@ void test_eye_identity_ledger() {
     expect(ledger.counts(EyeIdentitySignal::camera_position).agree == 1, "cameras from different frames do not pair");
     expect(ledger.counts(EyeIdentitySignal::projection).agree == 2, "stale XR FOVs are not used");
     expect(ledger.summary().find("camera_position agree=1 disagree=1") != std::string::npos, "summary lists counts");
+    for (unsigned i = 0; i < eye_identity_signal_count; ++i)
+        expect(ledger.summary().find(eye_identity_signal_name(static_cast<EyeIdentitySignal>(i))) != std::string::npos,
+            "summary lists every signal");
+}
+
+void test_eye_identity_signals() {
+    using namespace cheeky::foveated_dlss;
+    using V = EyeIdentityVerdict;
+    expect(eye_identity_view_verdict(0, 0) == V::agree && eye_identity_view_verdict(1, 0) == V::disagree &&
+        eye_identity_view_verdict(-1, 0) == V::abstain && eye_identity_view_verdict(1, -1) == V::unassigned,
+        "view verdicts");
+    expect(eye_identity_pair_verdict(0, 0, 1) == V::agree && eye_identity_pair_verdict(1, 0, 1) == V::disagree &&
+        eye_identity_pair_verdict(0, 1, 1) == V::unassigned && eye_identity_pair_verdict(-1, 0, 1) == V::abstain,
+        "pair verdicts");
+
+    // NGX projection: row-vector and column-vector layouts of one asymmetric frustum.
+    const float l = -1.2F, r = 0.9F, u = 1.F, d = -0.8F;
+    float row[16]{};
+    row[0] = 2.F / (r - l); row[5] = 2.F / (u - d);
+    row[8] = -(r + l) / (r - l); row[9] = -(u + d) / (u - d);
+    row[10] = 1.F; row[11] = 1.F; row[14] = -0.1F;
+    float column[16]{};
+    for (unsigned i = 0; i < 4; ++i) for (unsigned j = 0; j < 4; ++j) column[j * 4 + i] = row[i * 4 + j];
+    const auto from_row = gaze_projection_from_ngx_matrix(row);
+    const auto from_column = gaze_projection_from_ngx_matrix(column);
+    expect(from_row.valid && std::abs(from_row.left - l) < 1e-4F && std::abs(from_row.right - r) < 1e-4F &&
+        std::abs(from_row.up - u) < 1e-4F && std::abs(from_row.down - d) < 1e-4F, "row-vector NGX matrix");
+    expect(gaze_projection_matches(from_row, from_column), "column-vector NGX matrix matches its transpose");
+    float sheared[16]{};
+    std::copy(std::begin(row), std::end(row), std::begin(sheared));
+    sheared[1] = 0.3F;
+    expect(!gaze_projection_from_ngx_matrix(sheared).valid, "arbitrary NGX matrix is rejected");
+    expect(!gaze_projection_from_ngx_matrix(nullptr).valid, "missing NGX matrix is rejected");
+
+    // Atlas subrects.
+    const EyeIdentitySubrects full{1000, 800, 2000, 1600, 0, 0, 0, 0, true};
+    const EyeIdentitySubrects right_half{1000, 800, 2000, 1600, 1000, 1000, 1000, 2000, true};
+    expect(eye_from_atlas_subrect(full) < 0, "full-frame view at X=0 abstains");
+    expect(eye_from_atlas_subrect(right_half) == 1, "right half of an atlas is the right eye");
+    expect(left_view_from_atlas_offsets(full, right_half) == 0 && left_view_from_atlas_offsets(right_half, full) == 1,
+        "atlas offsets order left to right");
+    const EyeIdentitySubrects other_size{500, 400, 2000, 1600, 1000, 0, 0, 0, true};
+    expect(left_view_from_atlas_offsets(full, other_size) < 0, "different view sizes never pair");
+    EyeIdentityLedger atlas;
+    atlas.observe_atlas(1, 1, 100, full, 0, true);
+    atlas.observe_atlas(2, 2, 101, right_half, 1, true);
+    expect(atlas.counts(EyeIdentitySignal::atlas_subrect).agree == 2, "atlas single and pair verdicts agree");
+    expect(atlas.counts(EyeIdentitySignal::atlas_subrect).abstain == 1, "X=0 view abstains alone");
+    expect(!atlas.observe_atlas(2, 2, 102, right_half, 1, true), "atlas repeat pass is ignored");
+    atlas.observe_atlas(1, 3, 110, full, 1, false);
+    atlas.observe_atlas(2, 4, 111, right_half, 0, false);
+    expect(atlas.counts(EyeIdentitySignal::atlas_subrect).disagree == 2, "swapped atlas eyes disagree");
+
+    // Release order: one evaluation before each eye's release.
+    EyeIdentityLedger order;
+    order.note_release(2, 0);
+    order.note_evaluation(10, 10, 0, true);
+    order.note_release(1, 20);
+    order.note_evaluation(11, 30, 1, true);
+    order.note_release(2, 40);
+    expect(order.counts(EyeIdentitySignal::release_order).agree == 2, "evaluations before each release agree");
+    order.note_evaluation(10, 50, 0, true);
+    order.note_evaluation(11, 55, 1, true);
+    order.note_release(1, 60);
+    order.note_release(2, 70);
+    expect(order.counts(EyeIdentitySignal::release_order).abstain == 2, "both views before either release abstain");
+    order.note_evaluation(10, 80, 1, false);
+    expect(order.note_release(1, 90), "evaluation released with the other eye disagrees");
+    order.note_evaluation(10, 100, 0, false);
+    order.note_release(3, 110);
+    expect(order.counts(EyeIdentitySignal::release_order).abstain == 3, "side-by-side release abstains");
+    order.note_evaluation(10, 2'000'000, 0, false);
+    order.note_release(1, 2'000'010);
+    expect(order.counts(EyeIdentitySignal::release_order).agree == 2, "stale release gap abstains silently");
+
+    // Single handle alternation: one view seen on both eyes.
+    EyeIdentityLedger single;
+    single.note_release(2, 0);
+    single.note_evaluation(7, 10, 0, true);
+    single.note_release(1, 20);
+    expect(single.view_eyes(7) == 1U, "handle seen on the left eye");
+    expect(single.counts(EyeIdentitySignal::single_handle_alternation).agree == 0, "no prediction before both eyes");
+    single.note_evaluation(7, 30, 1, true);
+    single.note_release(2, 40);
+    expect(single.view_eyes(7) == 3U, "handle seen on both eyes");
+    single.note_evaluation(7, 50, 0, true);
+    expect(single.counts(EyeIdentitySignal::single_handle_alternation).agree == 1, "alternation predicts the next eye");
+    single.note_release(1, 60);
+    expect(single.note_evaluation(7, 70, 0, true), "wrong alternation disagrees");
+
+    // Depth disparity: near surfaces shift further left in the right view.
+    EyeIdentityDisparity disparity{-6.F, -1.F, 0.2F, 0.1F, 20, 20, true};
+    expect(left_view_from_depth_disparity(disparity).left == 0, "first view is left when near shifts left");
+    disparity.near_shift = 4.F; disparity.far_shift = 0.F;
+    expect(left_view_from_depth_disparity(disparity).left == 1, "second view is left when near shifts right");
+    disparity.near_shift = 0.F; disparity.far_shift = 0.F;
+    const auto shared = left_view_from_depth_disparity(disparity);
+    expect(shared.left < 0 && shared.shared_camera, "zero near disparity is a shared camera");
+    disparity.near_shift = -6.F; disparity.near_tiles = 3;
+    expect(left_view_from_depth_disparity(disparity).left < 0, "too few near tiles abstain");
+    disparity.near_tiles = 20; disparity.near_margin = 0.01F;
+    expect(left_view_from_depth_disparity(disparity).left < 0, "flat cost curve abstains");
+
+    // Thumbnail match.
+    std::vector<float> a(64 * 36), b(64 * 36);
+    for (unsigned y = 0; y < 36; ++y) for (unsigned x = 0; x < 64; ++x) {
+        a[y * 64 + x] = std::sin(x * 0.4F) * std::cos(y * 0.3F);
+        b[y * 64 + x] = std::cos(x * 0.25F + y * 0.5F);
+    }
+    expect(eye_identity_thumbnail_ncc(a.data(), a.data(), 64, 36) > 0.99F, "identical thumbnails correlate");
+    std::vector<float> shifted(64 * 36);
+    for (unsigned y = 0; y < 36; ++y) for (unsigned x = 0; x < 64; ++x)
+        shifted[y * 64 + x] = a[y * 64 + (x + 1 < 64 ? x + 1 : x)];
+    expect(eye_identity_thumbnail_ncc(a.data(), shifted.data(), 64, 36) > 0.95F, "small offset is searched");
+    std::vector<float> flat(64 * 36, 0.5F);
+    expect(eye_identity_thumbnail_ncc(a.data(), flat.data(), 64, 36) < -0.5F, "flat thumbnail has no score");
+    expect(eye_from_thumbnail_scores({{{0.9F, 0.2F}, {0.3F, 0.95F}}}) == 0, "straight thumbnail assignment");
+    expect(eye_from_thumbnail_scores({{{0.2F, 0.9F}, {0.95F, 0.3F}}}) == 1, "crossed thumbnail assignment");
+    expect(eye_from_thumbnail_scores({{{0.9F, 0.88F}, {0.9F, 0.91F}}}) < 0, "shared content abstains");
+    expect(eye_from_thumbnail_scores({{{0.3F, 0.1F}, {0.1F, 0.2F}}}) < 0, "weak thumbnail match abstains");
+
+    // Motion vector vote.
+    expect(motion_vector_vote(90, 10) == 1, "own vectors win");
+    expect(motion_vector_vote(10, 90) == 0, "other view's vectors win");
+    expect(motion_vector_vote(50, 50) < 0, "tied vectors abstain");
+    expect(motion_vector_vote(5, 1) < 0, "few differing pixels abstain");
 }
 
 void test_projection() {
@@ -3098,6 +3224,7 @@ int main(int argc, char** argv) {
     test_simulation_patterns();
     test_projection();
     test_eye_identity_ledger();
+    test_eye_identity_signals();
     test_geometry();
     test_sr_crop_dimensions_during_gaze();
     test_mapping_policy();

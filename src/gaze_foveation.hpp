@@ -5,6 +5,7 @@
 #include "settings.hpp"
 #include "gaze_copy_graph.hpp"
 #include "gaze_projection.hpp"
+#include "eye_identity_ledger.hpp"
 #include "cheeky_gaze_abi.h"
 
 #include <Unknwn.h>
@@ -103,9 +104,20 @@ void apply_gaze_previews(Settings& settings, DlssViewId view_id) noexcept;
 [[nodiscard]] std::string gaze_input_diagnostics_json(const CheekyGazeInputDiagnosticsV1& input);
 void forget_gaze_view(DlssViewId view_id) noexcept;
 void reset_gaze_foveation() noexcept;
-// Shadow eye identity counters (camera position, projection asymmetry) against
-// the active eye assignment. Diagnostic only; never changes a mapping.
+// Shadow eye identity counters, one set per signal, against the active eye
+// assignment. Diagnostic only; never changes a mapping.
 [[nodiscard]] std::string eye_identity_shadow_summary();
+// Host released (submitted) eye images: bit 0 left, bit 1 right, both for one
+// side-by-side image. qpc is QueryPerformanceCounter; 0 means now. Shadow only.
+void eye_identity_note_release(std::uint32_t eye_mask, std::uint64_t qpc = 0) noexcept;
+// Verdicts from asynchronous (GPU) signals. eye/left -1 abstains.
+void eye_identity_note_verdict(EyeIdentitySignal signal, std::uint64_t view, std::uint64_t key, int eye,
+    int assigned, bool calibrated) noexcept;
+void eye_identity_note_pair(EyeIdentitySignal signal, int left, int assigned_first, int assigned_second,
+    bool calibrated) noexcept;
+void eye_identity_note_shared_camera() noexcept;
+// Current assignment of a view as the ledger sees it: 0/1, or -1 unassigned.
+[[nodiscard]] int eye_identity_assigned_eye_for(DlssViewId view_id, bool* calibrated = nullptr) noexcept;
 // Sends center mode, simulation pattern and the independent-gaze opt-in to the
 // OpenXR layer. Also called per frame without game DLSS (CheekyFG_GetControl).
 void sync_openxr_gaze_settings(const Settings& settings) noexcept;
