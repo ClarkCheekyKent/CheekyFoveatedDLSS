@@ -265,24 +265,95 @@ Calibration does not automatically write images, ZIPs or logs.
 
 ## Shadow eye identity
 
-Cheeky also checks each Streamline DLSS evaluation against two signals that do
-not use markers, and only records whether they agree with the active eye
-assignment. They never change a mapping.
-
-- **Camera position.** Streamline constants give each viewport's camera
-  position and right vector. When two viewports share a frame token, the one
-  further along the right vector is the right eye. A near-zero or mostly
-  non-lateral offset abstains.
-- **Projection asymmetry.** The game frustum's horizontal optical centre is
-  compared with the two submitted XR eyes' FOV centres. Symmetric headsets or
-  symmetric game projections abstain.
+Cheeky also checks every DLSS evaluation against independent eye identity
+signals that do not use markers, and only records whether each agrees with the
+active eye assignment. They never change a mapping.
 
 Each signal counts agreements, disagreements, abstentions and evaluations
-without an eye assignment, with calibrated agreements and disagreements kept
-separately. Direct NGX evaluations carry no camera and are not observed. The
+without an eye assignment (`unassigned`: the signal decided, but the view has
+no eye yet), with calibrated agreements and disagreements kept separately. The
 counts appear as `[Eye identity shadow]` in the ReShade support report and as
 `eye_identity_shadow` in UEVR `diagnostics.json`. The first eight
-disagreements, then every thousandth, are logged as `EYEID shadow disagreement`.
+disagreements, then every thousandth, are logged as `EYEID shadow
+disagreement` with the signal's name.
+
+CPU signals, on every graphics API:
+
+- **camera_position.** Streamline constants give each viewport's camera
+  position and right vector. When two viewports share a frame token, the one
+  further along the right vector is the right eye. A near-zero or mostly
+  non-lateral offset abstains. Direct NGX evaluations carry no camera and are
+  not observed.
+- **projection.** The Streamline frustum's horizontal optical centre is
+  compared with the two submitted XR eyes' FOV centres. Symmetric headsets or
+  symmetric game projections abstain.
+- **resource_identity.** The evaluation's output rectangle is exactly one
+  submitted XR eye rectangle, or is copied into exactly one of them. No match,
+  or one output that reaches both eyes, abstains. The AFW path does not
+  observe this signal.
+- **atlas_subrect.** NGX colour, depth or motion vector subrects starting in
+  the right half of the render size, or an output subrect in the right half of
+  the output, are the right eye. A view at X = 0 alone abstains. Two
+  same-sized views evaluated within 100 ms with different X offsets are also
+  ordered left to right, once per pair. Streamline passes no depth or motion
+  vector offsets, so only its colour and output offsets count.
+- **ngx_projection.** The NGX `ViewToClipMatrix` (row- or column-vector
+  layout) gives a frustum that is compared with the XR eyes like
+  `projection`. A missing, sheared or symmetric matrix abstains. Vulkan
+  evaluations do not pass the matrix.
+- **host_declared.** On the AFW path the host's current source eye, or the one
+  AFW stereo projection that uniquely matches the game projection. Elsewhere,
+  or with no unique match, it abstains.
+- **release_order.** The host's eye image releases: `xrReleaseSwapchainImage`
+  in the OpenXR layer (the eyes the swapchain carried in the last
+  `xrEndFrame`), OpenVR `Submit` and LibOVR `ovr_CommitTextureSwapChain`.
+  Each release closes the segment since the previous release; a segment with
+  exactly one evaluation belongs to the released eye. Two or more evaluations
+  in a segment, a release that carries both eyes (one side-by-side swapchain)
+  or a gap over one second abstain. PVR submissions are not observed.
+- **single_handle_alternation.** Once release order has seen one view handle
+  on both eyes, each later evaluation of that handle is predicted as the
+  opposite of the last released eye.
+
+GPU signals, off unless `EyeIdentityGpu=1` (default `0`; a debug setting in
+UEVR). They record a few small compute passes into the game's own command
+list at most once every 750 ms, only while the previous sample's
+private resources are idle, and read results back later without ever waiting
+for the GPU: a sample that is not ready, or that stalls for three seconds,
+abstains. A cycle samples the first evaluation of a view A and the next
+same-sized view B within 50 ms (frame 1), then the next A and B (frame 2).
+
+- **depth_disparity** (D3D12 and D3D11). Both views' depth subrects become
+  256-pixel-wide nearness thumbnails. For each 16x8 tile with texture, a
+  horizontal search of -32..+32 pixels finds where A best matches B. The
+  nearest and farthest quarter of the tiles give median shifts: a nearer
+  surface moves further left in the right image, so a near shift left of the
+  far shift makes A the left eye. Fewer than eight informative tiles, an
+  unclear best match, no depth range or a shift difference under one pixel
+  abstains; equal depth with no shift counts as `shared_camera`, an
+  abstention printed after the depth line. Typed depth formats without a
+  shader-readable view (D32/D24 created as depth formats rather than
+  typeless) abstain. D3D11 runs only on the immediate context. Vulkan is not
+  sampled yet (TODO).
+- **thumbnail_match** (D3D12). Gradient thumbnails of A's and B's final
+  outputs are compared, by normalised cross-correlation with a small offset
+  search, with the submitted eye images captured on the host's own queue
+  within 100 ms after frame 1: OpenVR D3D12 `Submit` and D3D12 OpenXR
+  swapchain releases through the layer. The pairing that wins by a clear
+  margin decides; low contrast, missing eye images or a close score abstain.
+  D3D11, Vulkan and Streamline evaluations do not sample it.
+- **motion_vector_vote** (D3D12). Frame 1 keeps each output's half-resolution
+  luminance; frame 2 samples a 64x36 grid of output luminance and motion
+  vectors. Where the two views' vectors differ by more than a pixel, each
+  view's previous luminance is read at the end of its own vector and of the
+  other view's. A view whose own vectors explain its image clearly better
+  agrees with its current pairing; the other view's vectors explaining it
+  better disagree. Fewer than 32 votes or no clear majority abstains. This
+  checks that each view's vectors belong to its own image, not left from
+  right directly.
+
+GPU signals are sampled only for direct NGX D3D12 and D3D11 evaluations that
+Cheeky reconstructs; Streamline and Vulkan evaluations are not sampled.
 
 ## Markers and asynchronous readback
 
