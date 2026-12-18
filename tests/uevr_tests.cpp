@@ -207,6 +207,26 @@ void settings_tests(const std::filesystem::path& root) {
             Settings loaded;
             require(read_settings_file(path,loaded,error),"Profiles with the retired SteamVR queue key still load");
         }
+        {
+            // The old eye swap is read as Manual's right-first order and not written again.
+            {std::ofstream out(path);out<<"[CheekyFoveatedDLSS]\nInvertStereoXOffset=1\nManualStereoMapping=0\nManualStereoRightFirst=0\n";}
+            Settings migrated;
+            require(read_settings_file(path,migrated,error) && migrated.manual_stereo_right_first && !migrated.manual_stereo_mapping,
+                "InvertStereoXOffset=1 becomes right-first, wherever the newer key stands");
+            require(serialize_settings(migrated).find("InvertStereoXOffset")==std::string::npos &&
+                serialize_settings(migrated).find("ManualStereoRightFirst=1")!=std::string::npos,"The old swap is saved as right-first only");
+            require(write_settings_file(path,migrated,error),"Write the migrated profile");
+            Settings again;
+            require(read_settings_file(path,again,error) && again.manual_stereo_right_first,"Right-first survives the rewrite");
+            again.manual_stereo_right_first=false;
+            require(write_settings_file(path,again,error) && read_settings_file(path,again,error) && !again.manual_stereo_right_first,
+                "Once rewritten, right-first can be turned off");
+            {std::ofstream out(path);out<<"[CheekyFoveatedDLSS]\nManualStereoRightFirst=1\nInvertStereoXOffset=0\n";}
+            require(read_settings_file(path,again,error) && again.manual_stereo_right_first,"InvertStereoXOffset=0 leaves right-first alone");
+            {std::ofstream out(path);out<<"[CheekyFoveatedDLSS]\nInvertStereoXOffset=maybe\n";}
+            require(!read_settings_file(path,again,error),"A malformed old swap rejects the file");
+            require(!set_named_setting(again,"InvertStereoXOffset","1"),"The old swap is no longer a setting");
+        }
         fg.fg.width=5;fg.fg.height=-1;fg.fg.feather=3;
         update_settings(fg);
         require(current_settings().fg.enabled && current_settings().fg.width==1 && current_settings().fg.height==0.2f &&
@@ -919,9 +939,14 @@ int main(int argc, char** argv) {
         require(calibration_start != received.npos, "Shared eye calibration diagnostics present");
         const auto calibration = received.substr(calibration_start, received.find('}', calibration_start) - calibration_start);
         require(calibration.find("\"backend\":\"Waiting for VR\"") != calibration.npos &&
-            field(calibration, "graphics_api") == 0 && calibration.find("\"enabled\":true") != calibration.npos,
-            "Shared eye calibration diagnostics enabled on attachment");
-        command("1\n80\ncalibration_disable");
+            field(calibration, "graphics_api") == 0 && calibration.find("\"enabled\":false") != calibration.npos,
+            "Shared eye calibration diagnostics attach with markers off: Consensus is the default");
+        command("1\n80\ncalibration_enable");
+        require(received.find("Eye identity checks: deciding") != received.npos, "Consensus does not start markers");
+        command("1\n88\nset\nEyeMarkerCalibration=true");
+        command("1\n89\ncalibration_enable");
+        require(received.find("Waiting for OpenVR, OpenXR or LibOVR") != received.npos, "Marker (Legacy) enables marker calibration");
+        command("1\n90\ncalibration_disable");
         require(received.find("\"status\":\"Disabled\"") != received.npos, "Calibration disable command");
         command("1\n81\ncalibration_enable");
         command("1\n83\nset\nManualStereoMapping=true");
@@ -933,6 +958,8 @@ int main(int argc, char** argv) {
         command("1\n82\ncalibration_reset");
         command("1\n86\ncalibration_recalibrate");
         require(received.find("Waiting for OpenVR, OpenXR or LibOVR") != received.npos, "Unavailable backend must not claim active calibration");
+        command("1\n91\nset\nEyeMarkerCalibration=false");
+        require(received.find("Eye identity checks: deciding") != received.npos, "Back to Consensus stops the markers");
         if (late) {
             const auto active_hook = higher_hook ? "\"d3d12_lower_hook_active\":false" : "\"d3d12_lower_hook_active\":true";
             require(snapshot(get).find(active_hook) != std::string::npos, "Saved hook path was not applied at startup");
@@ -1125,7 +1152,12 @@ int main(int argc, char** argv) {
         require(GetModuleHandleW(L"CheekyUEVRBridge.dll")==nullptr,"Thin plugin really unloads");
         require(snapshot(get).find("\"attached\":false")!=std::string::npos,"Unload detaches resident runtime");
         require(snapshot(get).find("\"processing\":false")!=std::string::npos,"Unload disables processing");
-        require(snapshot(get).find("\"status\":\"Disabled\"")!=std::string::npos,"Unload suspends calibration without loader-lock GPU work");
+        {
+            // Markers are off by default, so the status names the eye identity checks: read the switch itself.
+            const auto unloaded=snapshot(get); const auto at=unloaded.find("\"eye_calibration\":{");
+            require(at!=std::string::npos && unloaded.substr(at,unloaded.find('}',at)-at).find("\"enabled\":false")!=std::string::npos,
+                "Unload suspends calibration without loader-lock GPU work");
+        }
         plugin=LoadLibraryW(plugin_path.c_str()); require(plugin!=nullptr,"Reload plugin");
         init=reinterpret_cast<UEVR_PluginInitializeFn>(GetProcAddress(plugin,"uevr_plugin_initialize"));
         require(init(&api),"Reconnect existing runtime");

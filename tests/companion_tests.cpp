@@ -97,7 +97,7 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
     for (const auto& [key, value] : settings_values(Settings{}))
         // The pacing ones no longer do anything.
         require(keys.contains(key) || key == "FgPacingClock" || key == "FgCarryMissedTicks" ||
-            key == "FgPacingHeadroom" || key.starts_with("EyeCalibrationLearned") || key == "QuadSavedSourceCount" || (key.starts_with("QuadView") && key.ends_with("Role")) ||
+            key == "FgPacingHeadroom" || key.starts_with("EyeCalibrationLearned") || key == "EyeIdentityGpu" || key == "QuadSavedSourceCount" || (key.starts_with("QuadView") && key.ends_with("Role")) ||
             key == "SchemaVersion", "Every setting has a place: " + key);
     for (unsigned method = 0; method <= cheeky_fg_previous; ++method)
         require(parts::fg_method(parts::fg_type(method), parts::fg_interpolation(method)) == method, "Type and interpolation give back the method");
@@ -131,9 +131,33 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         require(on(rows::dlss5(), "D3D11D3D12Transport") && on(rows::headset(), "AfwManualCoverage") && !on(rows::headset(), "AfwWarpMargin") && on(rows::headset(), "AlignedHeightOffset"), "Per eye, AFW changes nothing");
         parts::write_afw(values, 1);
         require(on(rows::headset(), "AfwWarpMargin") && on(rows::headset(), "XOffset") && on(rows::headset(), "HeightOffset") && !on(rows::headset(), "AlignedHeightOffset") &&
-            !on(rows::headset(), "AutoStereoAlignment") && !on(rows::headset(), "InvertStereoXOffset"), "Manual coverage is placed by hand");
+            !on(rows::headset(), "AutoStereoAlignment"), "Manual coverage is placed by hand");
         values["CenterMode"] = 1;
         require(on(rows::headset(), "XOffset") && !on(rows::headset(), "HeightOffset"), "Also the place without eye tracking");
+        {
+            // Eye identity method: one list over the two ini switches.
+            auto eyes = settings_values(Settings{});
+            require(parts::read_eye_identity(eyes) == 0, "Consensus is the default");
+            parts::write_eye_identity(eyes, 1);
+            require(eyes["EyeMarkerCalibration"] == 1 && eyes["ManualStereoMapping"] == 0 && parts::read_eye_identity(eyes) == 1, "Marker (Legacy)");
+            parts::write_eye_identity(eyes, 2);
+            require(eyes["EyeMarkerCalibration"] == 0 && eyes["ManualStereoMapping"] == 1 && parts::read_eye_identity(eyes) == 2, "Manual");
+            eyes["EyeMarkerCalibration"] = 1;
+            require(parts::read_eye_identity(eyes) == 2, "Manual wins over the marker key in older files");
+            parts::write_eye_identity(eyes, 0);
+            require(eyes["EyeMarkerCalibration"] == 0 && eyes["ManualStereoMapping"] == 0, "Consensus clears both");
+            const auto saved = values;
+            values = eyes;
+            require(!on(rows::headset(), "ManualStereoRightFirst") && !on(rows::headset(), "EyeCalibrationMethod"), "Consensus shows no eye order or marker method");
+            parts::write_eye_identity(values, 1);
+            require(!on(rows::headset(), "ManualStereoRightFirst") && on(rows::headset(), "EyeCalibrationMethod"), "Marker shows its method");
+            parts::write_eye_identity(values, 2);
+            require(on(rows::headset(), "ManualStereoRightFirst") && !on(rows::headset(), "EyeCalibrationMethod"), "Manual shows the eye order");
+            bool old_swap{};
+            for (const auto& row : rows::headset()) old_swap |= row.key && std::string_view(row.key) == "InvertStereoXOffset";
+            require(!old_swap, "The old eye swap is gone from the companion");
+            values = saved;
+        }
         values["CenterMode"] = 0; values["AfwAutomaticCoverage"] = 1;
         require(parts::read_afw(values) == 2 && !on(rows::headset(), "XOffset") && on(rows::headset(), "AlignedHeightOffset"), "Automatic wins when both are on");
         parts::write_afw(values, 0);
@@ -232,6 +256,8 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         require(!read_status(R"({"protocol":1})", true).details.empty(), "A game that reports little is fine");
         Values v = measured.settings;
         const auto calibrates = [&](bool game_dlss) { for (const auto& row : rows::headset()) if (row.key && std::string_view(row.key).starts_with("calibration_") && is_shown(row, v, game_dlss)) return true; return false; };
+        require(!calibrates(true), "Consensus has no marker buttons");
+        parts::write_eye_identity(v, 1);
         require(calibrates(true) && !calibrates(false), "Eye calibration shows only in games with DLSS");
         v[fact::quad] = 1;
         require(!calibrates(true), "Eye calibration is hidden in quad views");

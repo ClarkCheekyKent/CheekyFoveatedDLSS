@@ -324,6 +324,157 @@ void test_eye_identity_ledger() {
             "summary lists every signal");
 }
 
+void test_eye_identity_vote_gate() {
+    using namespace cheeky::foveated_dlss;
+    using Signal = EyeIdentitySignal;
+    const auto add = [](EyeIdentityVote& vote, Signal signal, unsigned swaps, unsigned keeps, std::uint64_t start) {
+        for (unsigned i = 0; i < swaps + keeps; ++i)
+            vote.add(signal, i < swaps ? EyeIdentityVerdict::disagree : EyeIdentityVerdict::agree, start + i);
+    };
+    const auto image = static_cast<unsigned>(EyeIdentityGroup::image);
+    EyeIdentityVote consistent;
+    add(consistent, Signal::thumbnail_match, 16, 0, 1000);
+    add(consistent, Signal::atlas_subrect, 16, 0, 1000);
+    expect(consistent.decision(1100) == 1 && !consistent.scores(1100).inconsistent, "Two consistent groups swap the eyes");
+    expect(consistent.scores(1100).swap_share[image] == 1.F, "The swap share is reported per group");
+
+    EyeIdentityVote split;
+    add(split, Signal::thumbnail_match, 13, 3, 1000); // 81%: leans to swap, but not consistently
+    add(split, Signal::atlas_subrect, 16, 0, 1000);
+    const auto scores = split.scores(1100);
+    expect(scores.group[image] >= EyeIdentityVote::group_clear, "The split group still leans towards a swap");
+    expect(scores.swap_groups == 1U && scores.inconsistent && split.decision(1100) == -1,
+        "A group under 85% cannot push a swap");
+
+    EyeIdentityVote even; // AC Rally before the fix: atlas and image about half and half
+    add(even, Signal::thumbnail_match, 7, 9, 1000);
+    add(even, Signal::atlas_subrect, 9, 7, 1000);
+    expect(even.decision(1100) == -1 && even.scores(1100).inconsistent, "Even checks decide nothing and count as split");
+
+    EyeIdentityVote keep;
+    add(keep, Signal::thumbnail_match, 0, 16, 1000);
+    add(keep, Signal::atlas_subrect, 0, 16, 1000);
+    expect(keep.decision(1100) == 0 && !keep.scores(1100).inconsistent, "Consistent checks keep the eyes");
+
+    EyeIdentityVote few;
+    add(few, Signal::thumbnail_match, 2, 1, 1000);
+    expect(!few.scores(1100).inconsistent, "Fewer than four verdicts are not a split");
+
+    EyeIdentityVote image_veto;
+    add(image_veto, Signal::thumbnail_match, 0, 16, 1000);
+    add(image_veto, Signal::atlas_subrect, 16, 0, 1000);
+    add(image_veto, Signal::camera_position, 16, 0, 1000);
+    expect(image_veto.decision(1100) != 1, "The image group vetoes a swap it contradicts");
+
+    consistent.restart(1100);
+    expect(consistent.decision(1100) == -1, "A restart drops verdicts given against the old mapping");
+    add(consistent, Signal::thumbnail_match, 16, 0, 1200);
+    add(consistent, Signal::atlas_subrect, 16, 0, 1200);
+    expect(consistent.decision(1300) == 1 && consistent.decision(1216 + EyeIdentityVote::window_ms + 1) == -1,
+        "Verdicts older than the window stop counting");
+    expect(consistent.weight(Signal::motion_vector_vote) == 0.F, "Motion vectors do not vote");
+}
+
+void test_eye_identity_burst() {
+    using namespace cheeky::foveated_dlss;
+    EyeIdentityBurst burst;
+    burst.trigger(EyeIdentityBurstReason::disagreement, 1000);
+    expect(burst.active(1000), "A disagreement starts a burst");
+    burst.inconsistent(1100);
+    expect(!burst.active(1100) && burst.summary(1100).find("inconsistent=1") != std::string::npos,
+        "Split checks end the burst");
+    burst.trigger(EyeIdentityBurstReason::disagreement, 1200);
+    expect(!burst.active(1200), "More disagreements do not restart it at once");
+    burst.trigger(EyeIdentityBurstReason::size_changed, 1300);
+    expect(burst.active(1300), "A new size or place starts one");
+    for (unsigned i = 0; i < EyeIdentityBurst::clean_cycles - 1U; ++i) burst.cycle_finished(true, false, 1310 + i);
+    burst.cycle_finished(true, true, 1320);
+    for (unsigned i = 0; i < EyeIdentityBurst::clean_cycles - 1U; ++i) burst.cycle_finished(true, false, 1330 + i);
+    expect(burst.active(1340), "A disagreement restarts the clean count");
+    burst.cycle_finished(false, false, 1341);
+    expect(burst.active(1341), "A cycle without a verdict is not clean");
+    burst.cycle_finished(true, false, 1342);
+    expect(!burst.active(1342) && burst.summary(1342).find("settled=1") != std::string::npos,
+        "Five clean cycles settle the burst");
+    burst.trigger(EyeIdentityBurstReason::remapped, 2000);
+    expect(!burst.active(2000 + EyeIdentityBurst::limit_ms + 1) &&
+        burst.summary(2000 + EyeIdentityBurst::limit_ms + 1).find("timeouts=1") != std::string::npos,
+        "A burst runs out after its limit");
+    burst.swapped(5000);
+    expect(burst.active(5000) && burst.summary(5000).find("swap_ms_last=0") != std::string::npos,
+        "A swap keeps a burst going until it settles");
+
+    EyeIdentityLedger ledger;
+    const EyeIdentitySubrects right_half{1000, 800, 2000, 1600, 0, 0, 0, 1000, true};
+    ledger.set_now(500);
+    ledger.observe_atlas(1, 1, 500, right_half, 0, false);
+    expect(ledger.disagreed_since(EyeIdentitySignal::atlas_subrect, 499) &&
+        !ledger.disagreed_since(EyeIdentitySignal::atlas_subrect, 500), "Atlas disagreements are timed for burst settling");
+    ledger.set_now(600);
+    ledger.observe_atlas(1, 2, 600, right_half, 1, false);
+    expect(!ledger.disagreed_since(EyeIdentitySignal::atlas_subrect, 500), "An agreeing atlas leaves the time alone");
+}
+
+// AC Rally: the first view evaluated each frame draws on the right half.
+void test_eye_order_roles() {
+    using namespace cheeky::foveated_dlss;
+    const auto saved = configured_settings();
+    clear_stereo_calibration(); reset_gaze_foveation();
+    constexpr std::uint64_t a = 7301, b = 7302;
+    register_stereo_view(a); register_stereo_view(b);
+    Settings s{}; s.x_offset = -.3F; s.auto_stereo_alignment = false;
+    update_settings(s);
+    const auto eye = [](std::uint64_t view) { return stereo_eye_assignment(view).eye_index; };
+    const auto status = [] { return std::string_view(eye_calibration_status(EyeCalibrationStats{})); };
+    (void)settings_for_view(s, a); (void)settings_for_view(s, b);
+    expect(eye(a) == 0U && eye(b) == 1U, "Consensus starts from evaluation order");
+    expect(stereo_eye_vote_state() == -1 && status() == "Eye identity checks: deciding", "Nothing is decided yet");
+    expect(!note_stereo_view_output(a, 2080, 3114).swapped, "One output alone does not tell");
+    const auto place = note_stereo_view_output(b, 0, 3114);
+    expect(place.swapped && place.left_role == 0, "The left output takes the left eye at once");
+    expect(eye(b) == 0U && eye(a) == 1U && stereo_eye_assignment(b).voted, "The swapped roles count as decided eyes");
+    expect(stereo_eye_vote_state() == 1 && status() == "Eye identity checks: eyes swapped", "The status says the eyes were swapped");
+    expect(settings_for_view(s, b).x_offset == s.x_offset && settings_for_view(s, a).x_offset == -s.x_offset,
+        "The stereo offset follows the physical eye");
+    expect(!swap_stereo_eye_roles(place.role_revision), "The vote cannot overrule the output order");
+    expect(!note_stereo_view_output(a, 2080, 3114).swapped && !note_stereo_view_output(b, 0, 3114).swapped,
+        "A steady order stays");
+    expect(note_stereo_view_output(a, 0, 3114).moved && note_stereo_view_output(a, 0, 3114).left_role < 0,
+        "Outputs at one place do not tell");
+    (void)note_stereo_view_output(a, 2080, 3114);
+
+    // Manual with the right eye first: the same physical eyes, from evaluation order.
+    s.manual_stereo_mapping = s.manual_stereo_right_first = true;
+    update_settings(s);
+    expect(eye(a) == 1U && eye(b) == 0U && !stereo_eye_assignment(a).voted,
+        "Manual right-first gives the eyes the outputs gave, without the vote");
+    expect(stereo_eye_vote_state() == -1, "Switching to Manual drops the vote's swap");
+    expect(settings_for_view(s, a).x_offset == -s.x_offset && settings_for_view(s, b).x_offset == s.x_offset,
+        "Right-first moves the stereo offset too");
+    for (const auto& detail : stereo_view_details())
+        if (detail.view_id == a) expect(detail.second_eye, "The view list shows the physical eye");
+    expect(!note_stereo_view_output(b, 0, 3114).swapped && !note_stereo_view_output(a, 2080, 3114).swapped,
+        "Manual ignores the output order");
+    s.manual_stereo_right_first = false;
+    update_settings(s);
+    expect(eye(a) == 0U && eye(b) == 1U, "Manual left-first is evaluation order");
+
+    // Marker (Legacy) ignores the right-first switch.
+    s.manual_stereo_mapping = false; s.eye_marker_calibration = true; s.manual_stereo_right_first = true;
+    update_settings(s);
+    expect(eye(a) == 0U && eye(b) == 1U, "Marker ignores right-first");
+    expect(!note_stereo_view_output(b, 0, 3114).swapped, "Markers own the mapping, not the outputs");
+
+    // Back to Consensus: right-first is ignored and the outputs decide again.
+    s.eye_marker_calibration = false;
+    update_settings(s);
+    expect(eye(a) == 0U, "Consensus ignores right-first");
+    expect(note_stereo_view_output(b, 0, 3114).swapped && eye(b) == 0U, "Consensus finds the eyes from the outputs again");
+    unregister_stereo_view(a); unregister_stereo_view(b);
+    clear_stereo_calibration(); reset_gaze_foveation();
+    update_settings(saved);
+}
+
 void test_eye_identity_gpu_decoders() {
     using namespace cheeky::foveated_dlss;
     expect(eye_identity_thumb_height(1920U, 1080U, eye_identity_depth_width, 8U) == 144U, "depth thumbnail keeps aspect");
@@ -382,11 +533,15 @@ void test_eye_identity_gpu_decoders() {
         schedule.on_evaluation(2U, 100U, 80U, 1040U) == S::second_b, "frame 2 samples both views");
     expect(schedule.on_evaluation(1U, 100U, 80U, 1600U) == S::none, "one cycle per period");
     expect(schedule.on_evaluation(1U, 100U, 80U, 2001U) == S::first_a && schedule.cycle() == 2U, "next period starts a cycle");
-    expect(schedule.on_evaluation(2U, 100U, 80U, 2060U) == S::none, "late B is not paired");
-    expect(schedule.on_evaluation(1U, 100U, 80U, 2070U) == S::first_a, "A restarts frame 1 after a lost B");
-    expect(!schedule.want_submission(0U, 2075U), "no eye images before frame 1 completes");
+    expect(schedule.on_evaluation(1U, 100U, 80U, 2050U) == S::none, "A again within the pair window waits for B");
+    expect(schedule.on_evaluation(2U, 100U, 80U, 2001U + EyeIdentityGpuSchedule::pair_window_ms + 1U) == S::none,
+        "late B is not paired");
+    expect(schedule.on_evaluation(1U, 100U, 80U, 2103U) == S::abandon, "A after a lost B abandons the cycle");
+    expect(schedule.on_evaluation(1U, 100U, 80U, 2104U) == S::first_a, "A restarts frame 1 at once");
+    expect(!schedule.want_submission(0U, 2105U), "no eye images before frame 1 completes");
     schedule.cancel();
-    expect(schedule.on_evaluation(1U, 100U, 80U, 2100U) == S::none, "cancelled cycle waits for the next period");
+    expect(schedule.on_evaluation(1U, 100U, 80U, 2150U) == S::none, "cancelled cycle waits for the next period");
+    expect(schedule.on_evaluation(1U, 100U, 80U, 2160U, true, true) == S::first_a, "a burst does not wait for the period");
 }
 
 void test_eye_identity_signals() {
@@ -661,11 +816,7 @@ void test_packed_stereo_mapping_policy() {
     input.output_origin_x = 3894U;
     expect(select_packed_stereo_gaze_view(input) == 1U,
         "packed stereo accepts the second eye's packed output origin");
-    input.invert_eye_order = true;
-    expect(select_packed_stereo_gaze_view(input) == 0U,
-        "packed stereo mapping honors inverted eye order");
 
-    input.invert_eye_order = false;
     input.output_origin_x = 0U;
     input.views[1].resource_identity = 0x101U;
     expect(select_packed_stereo_gaze_view(input) == unmapped_gaze_view,
@@ -676,10 +827,6 @@ void test_packed_stereo_mapping_policy() {
     input.dlss_eye_index = 0U;
     expect(select_packed_stereo_gaze_view(input) == 0U,
         "ACC split swapchains map the first stereo role");
-    input.invert_eye_order = true;
-    expect(select_packed_stereo_gaze_view(input) == 1U,
-        "split swapchain mapping honors eye inversion");
-    input.invert_eye_order = false;
     input.views[1].rect_x = 0;
     expect(select_packed_stereo_gaze_view(input) == unmapped_gaze_view,
         "split swapchains still require complementary packed rectangles");
@@ -1390,7 +1537,8 @@ void test_manual_stereo_mapping() {
     };
     frame(); frame(); frame();
     expect(!gaze_diagnostics().using_gaze, "Matching dimensions alone must not enable gaze by default");
-    s.manual_stereo_mapping = true; frame(); frame(); frame();
+    const auto saved_settings = configured_settings();
+    s.manual_stereo_mapping = true; update_settings(s); frame(); frame(); frame();
     expect(gaze_diagnostics().using_gaze && gaze_diagnostics().views[0].layout_mapping,
         "Explicit manual mapping activates the diagnosed fallback");
     expect_near(centers[0].u, .65F, .002F, "Left-first manual mapping uses left gaze");
@@ -1411,7 +1559,7 @@ void test_manual_stereo_mapping() {
         expect(!stereo_eye_assignment(5299).assigned, "Desktop view is excluded from the manual pair");
     }
     unregister_stereo_view(5299);
-    s.manual_stereo_right_first = true; frame(); frame(); frame();
+    s.manual_stereo_right_first = true; update_settings(s); frame(); frame(); frame();
     expect_near(centers[0].u, .35F, .002F, "Right-first manual mapping swaps gaze");
     expect_near(centers[1].u, .65F, .002F, "Right-first maps the other eye independently");
     ++snapshot.session_generation; frame();
@@ -1420,9 +1568,9 @@ void test_manual_stereo_mapping() {
     snapshot.status_flags |= CHEEKY_GAZE_STATUS_LIBOVR; frame();
     expect(!gaze_diagnostics().using_gaze, "Backend change must reacquire manual mapping");
     frame(); frame();
-    s.manual_stereo_mapping = false; frame();
+    s.manual_stereo_mapping = false; update_settings(s); frame();
     expect(!gaze_diagnostics().using_gaze, "Disabling manual mapping discards held gaze immediately");
-    s.manual_stereo_mapping = true; snapshot.views[1].swapchain_identity = 0; frame(); frame();
+    s.manual_stereo_mapping = true; update_settings(s); snapshot.views[1].swapchain_identity = 0; frame(); frame();
     expect(!gaze_diagnostics().using_gaze, "Missing swapchain identity cannot establish manual mapping");
     snapshot.views[1].swapchain_identity = 601;
     const std::array<StereoSourceCrop, 2> crops{{{0,0,1,1,2400,2000,true},{0,0,1,1,2400,2000,true}}};
@@ -1433,6 +1581,7 @@ void test_manual_stereo_mapping() {
     expect(!gaze_diagnostics().using_gaze, "Manual opt-in cannot reuse foreign-session calibration");
     unregister_stereo_view(5201); unregister_stereo_view(5202);
     clear_stereo_calibration(); reset_gaze_foveation();
+    update_settings(saved_settings);
 }
 
 void test_packed_alignment_coordinator(bool openvr = false) {
@@ -1564,7 +1713,7 @@ void test_packed_alignment_coordinator(bool openvr = false) {
         snapshot.views[1].image_rect_x = 3024;
         snapshot.status_flags |= CHEEKY_GAZE_STATUS_AMBIGUOUS_RESOURCE;
         snapshot.status_flags &= ~CHEEKY_GAZE_STATUS_MAPPING_READY;
-        settings.invert_stereo_x_offset = true; // Old manual guess must not invert an observed XR eye.
+        settings.manual_stereo_right_first = true; // A manual eye order must not invert a measured eye.
         const auto a = stereo_view_generation(951), b = stereo_view_generation(952);
         const auto calibration_session = openvr ? 0ULL : snapshot.session_generation;
         const std::array<StereoSourceCrop, 2> source_crops{{{0, 0, 1, 1, 3024, 2836, true}, {0, 0, 1, 1, 3024, 2836, true}}};
@@ -1890,9 +2039,9 @@ void test_auto_alignment() {
         expect(crop.input_base_x == 150U && crop.input_base_y == 350U,
             "asymmetric projection aligns both axes");
         expect(gaze_diagnostics().alignment_source == 1U, "projection alignment is reported");
-        settings.invert_stereo_x_offset = true;
+        settings.manual_stereo_right_first = true;
         expect(calculate() && crop.input_base_x == 150U && !reset,
-            "manual eye inversion does not affect automatic alignment");
+            "manual eye order does not affect automatic alignment");
         {
             ScopedGazeProjection moved(901U, {-0.802F, 1.198F, 1.202F, -0.798F, true});
             expect(calculate() && crop.input_base_x == 151U && crop.input_base_y == 351U && !reset,
@@ -2605,10 +2754,6 @@ void test_afw_dispatch_and_settings() {
                 top <= eye_top + 1e-6F && top + envelope.height + 1e-6F >= eye_top + height,
                 "AFW envelope contains both possible eye rectangles, including image edges");
         }
-        auto inverted = manual; inverted.invert_stereo_x_offset = true;
-        const auto other = afw_experiment_settings(inverted);
-        expect(other.width == envelope.width && other.height_offset == envelope.height_offset,
-            "AFW coverage is invariant under an eye-order swap");
     }
     auto invalid = saved;
     invalid.afw_manual_coverage = true;
@@ -3292,6 +3437,9 @@ int main(int argc, char** argv) {
     test_simulation_patterns();
     test_projection();
     test_eye_identity_ledger();
+    test_eye_identity_vote_gate();
+    test_eye_identity_burst();
+    test_eye_order_roles();
     test_eye_identity_signals();
     test_eye_identity_gpu_decoders();
     test_geometry();
