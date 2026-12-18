@@ -74,6 +74,7 @@ struct Job {
     UINT64 value{};
     Device12* device{};
     Region region{};
+    bool readback{true}; // false: only keeps private resources busy until done
     std::uint64_t cycle{}, created_ms{}, submitted_ms{};
 };
 
@@ -330,6 +331,22 @@ void add_job(ID3D12GraphicsCommandList* list, Device12& d, Region region, std::u
     cycle.recorded[region] = true;
 }
 
+// Every recording is tracked until its list completes, so no later cycle
+// rewrites descriptors or buffers that a list in flight still uses.
+void track(ID3D12GraphicsCommandList* list, Device12& d, std::uint64_t now) noexcept {
+    const auto token = list_token(list, true);
+    for (const auto& job : jobs)
+        if (!job.queue && job.list && (job.list.Get() == list || (token && job.token == token))) return;
+    Job job{};
+    job.list = list;
+    job.token = token;
+    job.device = &d;
+    job.readback = false;
+    job.cycle = cycle.id;
+    job.created_ms = now;
+    jobs.push_back(std::move(job));
+}
+
 std::uint32_t stamp() noexcept { return static_cast<std::uint32_t>(cycle.id); }
 
 void record_depth(ID3D12GraphicsCommandList* list, Device12& d, const EyeIdentityGpuEvaluation12& e, unsigned index,
@@ -559,7 +576,7 @@ void collect_locked(std::uint64_t now, bool present) noexcept {
             }
         }
         if (job.fence && job.fence->GetCompletedValue() >= job.value) {
-            read_job_locked(job);
+            if (job.readback) read_job_locked(job);
             it = jobs.erase(it);
             continue;
         }
@@ -622,6 +639,7 @@ void eye_identity_gpu12_evaluation(const EyeIdentityGpuEvaluation12& e) noexcept
         break;
     default: break;
     }
+    track(e.list, *d, now);
 }
 
 void eye_identity_gpu12_submission(ID3D12Resource* image, ID3D12CommandQueue* queue, D3D12_RESOURCE_STATES state,
