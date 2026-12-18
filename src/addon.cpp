@@ -1945,15 +1945,21 @@ void draw_settings_overlay(reshade::api::effect_runtime*) {
                 quad_view_configure(settings.quad_manual_assignment,settings.quad_show_numbers,settings.quad_saved_roles.data(),0);quad_view_recalibrate();}
         }else{
         ImGui::SeparatorText("Stereo Eye Mapping");
-        if (ImGui::Checkbox("Use marker calibration method", &settings.eye_marker_calibration)) {
+        // On also for a file that maps the eyes by hand, so Manual stays in view.
+        bool legacy = settings.eye_marker_calibration || settings.manual_stereo_mapping;
+        if (ImGui::Checkbox("Use marker calibration (Legacy)", &legacy)) {
+            settings.eye_marker_calibration = legacy;
+            if (!legacy) settings.manual_stereo_mapping = false;
             eye_calibration_enable(marker_calibration_wanted(settings));
             changed = true;
         }
-        if (!settings.eye_marker_calibration && !settings.manual_stereo_mapping)
-            ImGui::TextWrapped("Off: the eye identity checks decide which image is which eye, and no markers are drawn.");
+        if (!legacy)
+            ImGui::TextWrapped("Off: the eye identity checks decide which image is which eye, no markers drawn. Turn on if the focus area sits wrong in a game.");
+        if (legacy) {
         int method = settings.manual_stereo_mapping ? 4 : int(settings.eye_calibration_method);
-        if (ImGui::Combo("Mapping method", &method, "Auto\0Standard corners\0Timing tolerant corners\0Full crop search\0Manual\0")) {
+        if (ImGui::Combo("Marker method", &method, "Auto\0Standard corners\0Timing tolerant corners\0Full crop search\0Manual\0")) {
             settings.manual_stereo_mapping = method == 4;
+            settings.eye_marker_calibration = true;
             if (method != 4) settings.eye_calibration_method = static_cast<EyeCalibrationMethod>(method);
             eye_calibration_enable(marker_calibration_wanted(settings));
             changed = true;
@@ -1980,6 +1986,7 @@ void draw_settings_overlay(reshade::api::effect_runtime*) {
         }
         if (ImGui::Button("Recalibrate now")) eye_calibration_recalibrate();
         ImGui::EndDisabled();
+        } // legacy
         }
     }
     if (ImGui::CollapsingHeader("DLSS-SR", ImGuiTreeNodeFlags_DefaultOpen)) {
