@@ -195,6 +195,16 @@ inline float eye_identity_thumbnail_ncc(const float* a, const float* b, unsigned
     return best;
 }
 
+// The same correlation from sums over n pixel pairs (the GPU thumbnail pass).
+inline float eye_identity_ncc_from_sums(double n, double sa, double sb, double saa, double sbb, double sab) noexcept {
+    if (!(n >= 1.0)) return -1.F;
+    const double ma = sa / n, mb = sb / n;
+    const double va = saa / n - ma * ma, vb = sbb / n - mb * mb;
+    if (!(va > 1e-10) || !(vb > 1e-10)) return -1.F;
+    const double ncc = (sab / n - ma * mb) / std::sqrt(va * vb);
+    return std::isfinite(ncc) ? static_cast<float>(ncc) : -1.F;
+}
+
 // Scores [output view][submitted eye]. Returns the eye of output view 0, or
 // -1 unless one assignment wins by a clear margin over the other.
 inline int eye_from_thumbnail_scores(const std::array<std::array<float, 2>, 2>& s, float margin = 0.1F) noexcept {
@@ -364,6 +374,14 @@ struct EyeIdentityGpuCost {
     std::atomic<std::uint64_t> record_calls{}, record_ns{}, record_max_ns{};
     std::atomic<std::uint64_t> decode_calls{}, decode_ns{}, decode_max_ns{};
     std::atomic<std::uint64_t> private_bytes{};
+    // Per signal (depth disparity, thumbnail match, motion vector vote): GPU
+    // and CPU recording time summed over the cycles whose passes were all
+    // timed, and the largest GPU time of one cycle.
+    std::atomic<std::uint64_t> signal_cycles{};
+    std::array<std::atomic<std::uint64_t>, 3> signal_gpu_ns{}, signal_gpu_max_ns{}, signal_record_ns{};
+    // Thumbnail comparisons done by the GPU pass, and on the CPU when that
+    // pass could not be recorded.
+    std::atomic<std::uint64_t> compare_gpu{}, compare_cpu{};
 };
 inline std::array<EyeIdentityGpuCost, 2> eye_identity_gpu_costs{};
 inline void eye_identity_cost_add(std::atomic<std::uint64_t>& calls, std::atomic<std::uint64_t>& total,
@@ -402,6 +420,22 @@ inline std::string eye_identity_gpu_cost_summary(const char* separator = "\n") {
             static_cast<double>(c.decode_max_ns.load(std::memory_order_relaxed)) / 1000.0,
             static_cast<unsigned long long>((bytes + 1023U) / 1024U));
         if (!out.empty()) out += separator;
+        out += line;
+        const auto signal_cycles = c.signal_cycles.load(std::memory_order_relaxed);
+        if (!signal_cycles) continue;
+        const char* signals[3]{"depth_disparity", "thumbnail_match", "motion_vector_vote"};
+        for (unsigned s = 0; s < 3U; ++s) {
+            std::snprintf(line, sizeof(line), "gpu_cost %s %s gpu_us_avg=%.1f gpu_us_max=%.1f record_us_per_cycle=%.1f",
+                names[api], signals[s], average(c.signal_gpu_ns[s].load(std::memory_order_relaxed), signal_cycles),
+                static_cast<double>(c.signal_gpu_max_ns[s].load(std::memory_order_relaxed)) / 1000.0,
+                average(c.signal_record_ns[s].load(std::memory_order_relaxed), signal_cycles));
+            out += separator;
+            out += line;
+        }
+        std::snprintf(line, sizeof(line), "gpu_cost %s thumbnail_compare gpu=%llu cpu=%llu", names[api],
+            static_cast<unsigned long long>(c.compare_gpu.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(c.compare_cpu.load(std::memory_order_relaxed)));
+        out += separator;
         out += line;
     }
     return out;

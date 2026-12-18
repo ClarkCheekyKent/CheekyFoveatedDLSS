@@ -38,6 +38,7 @@ SHADERS = [
     ("eyeid_luma", "src/eye_identity_shaders.hpp", "eyeid_luma_shader", "main", "cs_5_0", 3),
     ("eyeid_mv_sample", "src/eye_identity_shaders.hpp", "eyeid_mv_sample_shader", "main", "cs_5_0", 3),
     ("eyeid_mv_vote", "src/eye_identity_shaders.hpp", "eyeid_mv_vote_shader", "main", "cs_5_0", 3),
+    ("eyeid_ncc", "src/eye_identity_shaders.hpp", "eyeid_ncc_shader", "main", "cs_5_0", 3),
 ]
 
 

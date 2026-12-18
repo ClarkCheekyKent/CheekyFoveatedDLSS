@@ -111,22 +111,24 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 )";
 
-// Half-resolution luminance of a view's output rectangle, kept as the
-// previous frame for the motion vector vote.
+// Low-resolution luminance (1/Scale per axis) of a view's output rectangle,
+// kept as the previous frame for the motion vector vote. Four taps spread
+// over each Scale x Scale block.
 inline constexpr char eyeid_luma_shader[] = R"(
 Texture2DArray<float4> Image : register(t0);
 RWStructuredBuffer<uint> Stamps : register(u1);
 RWTexture2D<float> Luma : register(u2);
 cbuffer Constants : register(b0) {
-    uint2 Base; uint2 Size; uint2 HalfSize; uint Stamp; uint Slot;
+    uint2 Base; uint2 Size; uint2 LowSize; uint Stamp; uint Slot; uint Scale;
 };
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (id.x == 0 && id.y == 0) Stamps[Slot] = Stamp;
-    if (any(id.xy >= HalfSize)) return;
+    if (any(id.xy >= LowSize)) return;
+    const uint q = max(Scale / 2, 1);
     float sum = 0;
     [unroll] for (uint i = 0; i < 4; ++i) {
-        const uint2 p = min(id.xy * 2 + uint2(i & 1, i >> 1), Size - 1);
+        const uint2 p = min(id.xy * Scale + uint2(i & 1, i >> 1) * q + q / 2, Size - 1);
         const float3 c = Image.Load(int4(Base + p, 0, 0)).rgb;
         const float l = dot(max(c, 0), float3(0.2126, 0.7152, 0.0722));
         sum += isfinite(l) ? l : 0;
@@ -173,19 +175,25 @@ RWTexture2D<float> PrevB : register(u3);
 RWStructuredBuffer<float4> SampleA : register(u4);
 RWStructuredBuffer<float4> SampleB : register(u5);
 cbuffer Constants : register(b0) {
-    uint2 SizeA; uint2 SizeB; uint4 Slots;
+    uint2 SizeA; uint2 SizeB; uint4 Slots; uint Scale;
 };
+// Bilinear read of the low-resolution previous luminance at output pixel p.
 float sample_prev(RWTexture2D<float> prev, uint2 size, float2 p) {
-    const int2 q = int2(round(p * 0.5));
-    if (any(q < 0) || any(q >= int2(size))) return -1;
-    return prev[uint2(q)];
+    const float2 q = p / float(Scale) - 0.5;
+    if (any(q < -0.5) || any(q > float2(size) - 0.5)) return -1;
+    const float2 f = q - floor(q);
+    const int2 lo = clamp(int2(floor(q)), int2(0, 0), int2(size) - 1);
+    const int2 hi = min(lo + 1, int2(size) - 1);
+    const float top = lerp(prev[uint2(lo.x, lo.y)], prev[uint2(hi.x, lo.y)], f.x);
+    const float bottom = lerp(prev[uint2(lo.x, hi.y)], prev[uint2(hi.x, hi.y)], f.x);
+    return lerp(top, bottom, f.y);
 }
 uint vote(RWTexture2D<float> prev, uint2 out_size, float4 own, float4 other, uint2 grid) {
     if (own.w == 0 || other.w == 0 || length(own.yz - other.yz) <= 1) return 0;
     const float2 p = (float2(grid) + 0.5) / float2(64, 36) * float2(out_size);
-    const uint2 half_size = max(out_size / 2, uint2(1, 1));
-    const float a = sample_prev(prev, half_size, p + own.yz);
-    const float b = sample_prev(prev, half_size, p + other.yz);
+    const uint2 low_size = max(out_size / Scale, uint2(1, 1));
+    const float a = sample_prev(prev, low_size, p + own.yz);
+    const float b = sample_prev(prev, low_size, p + other.yz);
     if (a < 0 || b < 0) return 0;
     const float ea = abs(log2(1e-3 + own.x) - log2(1e-3 + a));
     const float eb = abs(log2(1e-3 + own.x) - log2(1e-3 + b));
@@ -202,6 +210,55 @@ void main(uint3 id : SV_DispatchThreadID) {
     const uint i = id.y * 64 + id.x;
     Votes[i] = vote(PrevA, SizeA, SampleA[i], SampleB[i], id.xy) |
         (vote(PrevB, SizeB, SampleB[i], SampleA[i], id.xy) << 4);
+}
+)";
+// Thumbnail match sums: output thumbnails A/B against submitted eye
+// thumbnails 0/1 at 25 offsets (-2..2) of the eye thumbnail. Group = one
+// (pair, offset), pair = 2 * output + eye. After a header with the four
+// thumbnails' stamps, each group writes n and the sums of a, b, a*a, b*b, a*b;
+// the CPU turns them into normalised cross-correlations.
+inline constexpr char eyeid_ncc_shader[] = R"(
+RWStructuredBuffer<float> Result : register(u0);
+RWStructuredBuffer<uint> Stamps : register(u1);
+RWStructuredBuffer<float> OutA : register(u2);
+RWStructuredBuffer<float> OutB : register(u3);
+RWStructuredBuffer<float> Eye0 : register(u4);
+RWStructuredBuffer<float> Eye1 : register(u5);
+cbuffer Constants : register(b0) {
+    uint Width; uint Height; uint2 Pad; uint4 Slots;
+};
+groupshared float sums[5][64];
+[numthreads(64, 1, 1)]
+void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
+    if (group.x == 0 && thread.x == 0) {
+        Result[0] = asfloat(Stamps[Slots.x]); Result[1] = asfloat(Stamps[Slots.y]);
+        Result[2] = asfloat(Stamps[Slots.z]); Result[3] = asfloat(Stamps[Slots.w]);
+    }
+    const uint pair = group.x / 25, offset = group.x % 25;
+    const int ox = int(offset % 5) - 2, oy = int(offset / 5) - 2;
+    const uint w = Width - 4, h = Height - 4, n = w * h;
+    float sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+    for (uint i = thread.x; i < n; i += 64) {
+        const uint x = 2 + i % w, y = 2 + i / w;
+        const float a = pair < 2 ? OutA[y * Width + x] : OutB[y * Width + x];
+        const uint j = uint(int(y) + oy) * Width + uint(int(x) + ox);
+        const float b = (pair & 1) != 0 ? Eye1[j] : Eye0[j];
+        sa += a; sb += b; saa += a * a; sbb += b * b; sab += a * b;
+    }
+    sums[0][thread.x] = sa; sums[1][thread.x] = sb; sums[2][thread.x] = saa;
+    sums[3][thread.x] = sbb; sums[4][thread.x] = sab;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint s = 32; s > 0; s >>= 1) {
+        if (thread.x < s) {
+            [unroll] for (uint k = 0; k < 5; ++k) sums[k][thread.x] += sums[k][thread.x + s];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (thread.x == 0) {
+        const uint base = 4 + group.x * 6;
+        Result[base] = float(n);
+        [unroll] for (uint k = 0; k < 5; ++k) Result[base + 1 + k] = sums[k][0];
+    }
 }
 )";
 } // namespace cheeky::foveated_dlss

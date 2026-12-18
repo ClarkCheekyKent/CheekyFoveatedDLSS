@@ -5113,6 +5113,18 @@ void evaluate_nr_after_native_d3d12(
         sample.depth_y = get_ui(parameters, "DLSS.Input.Depth.Subrect.Base.Y");
         sample.render_width = contract.render_width;
         sample.render_height = contract.render_height;
+        // Depth inside the foveated crop: each eye's crop is centred on the
+        // same view direction, so far content lines up and the disparity
+        // search range covers near content. A whole image on a headset with
+        // asymmetric or canted eyes puts far content outside that range.
+        if (crop.input_width >= 64U && crop.input_height >= 64U &&
+            crop.input_base_x + crop.input_width <= contract.render_width &&
+            crop.input_base_y + crop.input_height <= contract.render_height) {
+            sample.depth_x += crop.input_base_x;
+            sample.depth_y += crop.input_base_y;
+            sample.render_width = crop.input_width;
+            sample.render_height = crop.input_height;
+        }
         sample.depth_inverted = contract.depth_inverted;
         sample.motion = get_d3d12_parameter_resource(parameters, "MotionVectors");
         sample.mv_x = get_ui(parameters, "DLSS.Input.MV.Subrect.Base.X");

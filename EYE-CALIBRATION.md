@@ -324,7 +324,11 @@ abstains. A cycle samples the first evaluation of a view A and the next
 same-sized view B within 50 ms (frame 1), then the next A and B (frame 2).
 
 - **depth_disparity** (D3D12 and D3D11). Both views' depth subrects become
-  256-pixel-wide nearness thumbnails. For each 16x8 tile with texture, a
+  256-pixel-wide nearness thumbnails. On D3D12, when the view has a foveated
+  crop, only the crop's part of the depth is used: each eye's crop sits on the
+  same view direction, so far content lines up within the search range even
+  on headsets whose eyes are off-centre in opposite directions. Without a
+  crop, and on D3D11, the whole depth subrect is used. For each 16x8 tile with texture, a
   horizontal search of -32..+32 pixels finds where A best matches B. The
   nearest and farthest quarter of the tiles give median shifts: a nearer
   surface moves further left in the right image, so a near shift left of the
@@ -339,11 +343,15 @@ same-sized view B within 50 ms (frame 1), then the next A and B (frame 2).
   outputs are compared, by normalised cross-correlation with a small offset
   search, with the submitted eye images captured on the host's own queue
   within 100 ms after frame 1: OpenVR D3D12 `Submit` and D3D12 OpenXR
-  swapchain releases through the layer. The pairing that wins by a clear
+  swapchain releases through the layer. When the second eye image's capture
+  runs on the same queue as both outputs' passes, one more pass on that
+  capture list sums all four pairings at 25 offsets on the GPU and the CPU
+  only turns the sums into scores; otherwise the CPU correlates the read-back
+  thumbnails. The pairing that wins by a clear
   margin decides; low contrast, missing eye images or a close score abstain.
   D3D11, Vulkan and Streamline evaluations do not sample it.
-- **motion_vector_vote** (D3D12). Frame 1 keeps each output's half-resolution
-  luminance; frame 2 samples a 64x36 grid of output luminance and motion
+- **motion_vector_vote** (D3D12). Frame 1 keeps each output's luminance at a
+  quarter of its size per axis (read back bilinearly); frame 2 samples a 64x36 grid of output luminance and motion
   vectors. Where the two views' vectors differ by more than a pixel, each
   view's previous luminance is read at the end of its own vector and of the
   other view's. A view whose own vectors explain its image clearly better
@@ -361,7 +369,13 @@ time per cycle (all of its passes, from timestamp queries; average and
 maximum), CPU time per recording call on the game's thread and per result
 decode (average and maximum), and the private memory the passes keep. The
 first recording also creates the pipelines, so the recording maximum includes
-that one-time setup.
+that one-time setup. On D3D12, one `gpu_cost` line per signal follows: GPU time
+per cycle (average and maximum) and CPU recording time per cycle for depth
+disparity, thumbnail match and the motion vector vote, counted over cycles
+whose passes were all timed, then `thumbnail_compare` with how many
+comparisons ran on the GPU and on the CPU. The Eye calibration section of the
+detailed diagnostics (companion, F8 menu and ReShade) shows the same counts and
+costs as a table.
 
 The GPU signals never stop the game. The first error, a removed device or an
 exception turns them off for the rest of the process and logs one line,
