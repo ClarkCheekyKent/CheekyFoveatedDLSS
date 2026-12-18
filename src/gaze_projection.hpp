@@ -13,6 +13,25 @@ struct GazeProjection {
     bool valid{};
 };
 
+// Camera position and right vector from Streamline constants, in engine units.
+// Used only to tell the two eyes' cameras apart; never for gaze projection.
+struct GazeCameraPose {
+    float position[3]{};
+    float right[3]{};
+    bool valid{};
+};
+
+inline GazeCameraPose gaze_camera_pose(const float position[3], const float right[3]) {
+    GazeCameraPose pose{};
+    for (unsigned i = 0; i < 3; ++i) {
+        if (!std::isfinite(position[i]) || !std::isfinite(right[i])) return {};
+        pose.position[i] = position[i];
+        pose.right[i] = right[i];
+    }
+    pose.valid = right[0] != 0.F || right[1] != 0.F || right[2] != 0.F;
+    return pose;
+}
+
 inline bool projection_forward_center(const GazeProjection& p, float& u, float& v) {
     if (!p.valid || !std::isfinite(p.left) || !std::isfinite(p.right) ||
         !std::isfinite(p.up) || !std::isfinite(p.down) ||
@@ -62,32 +81,45 @@ inline GazeProjectionMatch match_gaze_projection_eyes(const GazeProjection& came
 
 class GazeProjectionCache {
     struct Entry { std::uint32_t viewport; std::uintptr_t frame; std::uint64_t time;
-        GazeProjection projection; };
+        GazeProjection projection; GazeCameraPose pose; };
     std::vector<Entry> entries_;
-public:
-    void record(std::uint32_t viewport, std::uintptr_t frame, std::uint64_t now, GazeProjection projection) {
-        std::erase_if(entries_, [=](const auto& e) { return e.viewport == viewport; });
-        if (entries_.size() >= 32) entries_.erase(entries_.begin());
-        entries_.push_back({viewport, frame, now, projection});
-    }
-    GazeProjection find(std::uint32_t viewport, std::uintptr_t frame, std::uint64_t now) const {
+    const Entry* entry(std::uint32_t viewport, std::uintptr_t frame, std::uint64_t now) const {
         for (const auto& e : entries_)
             if (frame && e.viewport == viewport && e.frame == frame && now >= e.time && now - e.time <= 100)
-                return e.projection;
-        return {};
+                return &e;
+        return nullptr;
+    }
+public:
+    void record(std::uint32_t viewport, std::uintptr_t frame, std::uint64_t now, GazeProjection projection,
+        GazeCameraPose pose = {}) {
+        std::erase_if(entries_, [=](const auto& e) { return e.viewport == viewport; });
+        if (entries_.size() >= 32) entries_.erase(entries_.begin());
+        entries_.push_back({viewport, frame, now, projection, pose});
+    }
+    GazeProjection find(std::uint32_t viewport, std::uintptr_t frame, std::uint64_t now) const {
+        const auto* e = entry(viewport, frame, now);
+        return e ? e->projection : GazeProjection{};
+    }
+    GazeCameraPose find_pose(std::uint32_t viewport, std::uintptr_t frame, std::uint64_t now) const {
+        const auto* e = entry(viewport, frame, now);
+        return e ? e->pose : GazeCameraPose{};
     }
     void forget(std::uint32_t viewport) {
         std::erase_if(entries_, [=](const auto& e) { return e.viewport == viewport; });
     }
 };
 
-struct GazeProjectionContext { std::uint64_t view{}; GazeProjection projection{}; };
+struct GazeProjectionContext {
+    std::uint64_t view{}; GazeProjection projection{};
+    std::uintptr_t frame{}; GazeCameraPose pose{};
+};
 inline thread_local GazeProjectionContext active_gaze_projection{};
 class ScopedGazeProjection {
     GazeProjectionContext previous_;
 public:
-    ScopedGazeProjection(std::uint64_t view, GazeProjection projection) : previous_(active_gaze_projection) {
-        active_gaze_projection = {view, projection};
+    ScopedGazeProjection(std::uint64_t view, GazeProjection projection,
+        std::uintptr_t frame = 0, GazeCameraPose pose = {}) : previous_(active_gaze_projection) {
+        active_gaze_projection = {view, projection, frame, pose};
     }
     ~ScopedGazeProjection() { active_gaze_projection = previous_; }
     ScopedGazeProjection(const ScopedGazeProjection&) = delete;

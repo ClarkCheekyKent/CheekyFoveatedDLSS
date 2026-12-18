@@ -103,6 +103,9 @@ void apply_gaze_previews(Settings& settings, DlssViewId view_id) noexcept;
 [[nodiscard]] std::string gaze_input_diagnostics_json(const CheekyGazeInputDiagnosticsV1& input);
 void forget_gaze_view(DlssViewId view_id) noexcept;
 void reset_gaze_foveation() noexcept;
+// Shadow eye identity counters (camera position, projection asymmetry) against
+// the active eye assignment. Diagnostic only; never changes a mapping.
+[[nodiscard]] std::string eye_identity_shadow_summary();
 // Sends center mode, simulation pattern and the independent-gaze opt-in to the
 // OpenXR layer. Also called per frame without game DLSS (CheekyFG_GetControl).
 void sync_openxr_gaze_settings(const Settings& settings) noexcept;

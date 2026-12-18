@@ -477,6 +477,7 @@ std::string snapshot_locked(State& s) {
         << ",\"effective_x_offset\":" << afw_coverage.x_offset << ",\"effective_height_offset\":" << afw_coverage.height_offset
         << ",\"effective_center_scale\":" << afw_coverage.center_scale << '}'
         << ",\"eye_calibration\":" << eye_calibration_json()
+        << ",\"eye_identity_shadow\":\"" << json_escape(eye_identity_shadow_summary()) << '"'
         << ",\"libovr\":" << libovr_gaze_json()
         << ",\"support\":{\"busy\":" << s.report_busy.load() << ",\"zip\":\"" << json_escape(path_utf8(s.report_zip)) << "\"}"
         << ",\"gpu_timing\":{\"recorded\":" << gpu.recorded << ",\"submitted\":" << gpu.submitted

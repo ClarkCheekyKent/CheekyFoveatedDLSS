@@ -263,6 +263,27 @@ before/after, source B before/after, then A/B in each submitted eye).
 stale/out-of-order results, changed handle lifetimes or disabled capture epochs.
 Calibration does not automatically write images, ZIPs or logs.
 
+## Shadow eye identity
+
+Cheeky also checks each Streamline DLSS evaluation against two signals that do
+not use markers, and only records whether they agree with the active eye
+assignment. They never change a mapping.
+
+- **Camera position.** Streamline constants give each viewport's camera
+  position and right vector. When two viewports share a frame token, the one
+  further along the right vector is the right eye. A near-zero or mostly
+  non-lateral offset abstains.
+- **Projection asymmetry.** The game frustum's horizontal optical centre is
+  compared with the two submitted XR eyes' FOV centres. Symmetric headsets or
+  symmetric game projections abstain.
+
+Each signal counts agreements, disagreements, abstentions and evaluations
+without an eye assignment, with calibrated agreements and disagreements kept
+separately. Direct NGX evaluations carry no camera and are not observed. The
+counts appear as `[Eye identity shadow]` in the ReShade support report and as
+`eye_identity_shadow` in UEVR `diagnostics.json`. The first eight
+disagreements, then every thousandth, are logged as `EYEID shadow disagreement`.
+
 ## Markers and asynchronous readback
 
 After a successful outer DLSS evaluation and final composition, candidates A/B

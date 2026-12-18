@@ -25,6 +25,7 @@
 #include "transport_geometry.hpp"
 #include "native_gaze_selection.hpp"
 #include "eye_calibration.hpp"
+#include "eye_identity_ledger.hpp"
 #include "openvr_menu.hpp"
 #include "graphics_observer.hpp"
 #include "ngx_evaluation_extent.hpp"
@@ -266,6 +267,57 @@ void test_simulation_patterns() {
     expect(!simulated_gaze_valid(4.999, 4U), "dropout lasts one second");
     expect(simulated_gaze_valid(5.0, 4U), "tracking recovers at five seconds");
     expect(simulated_gaze_valid(4.5, 0U), "ordinary figure eight does not drop tracking");
+}
+
+void test_eye_identity_ledger() {
+    using namespace cheeky::foveated_dlss;
+    const float right_axis[3]{1.F, 0.F, 0.F};
+    const float left_pos[3]{-3.15F, 170.F, 20.F}, right_pos[3]{3.15F, 170.F, 20.F};
+    const auto left_pose = gaze_camera_pose(left_pos, right_axis);
+    const auto right_pose = gaze_camera_pose(right_pos, right_axis);
+    expect(left_view_from_camera_positions(left_pose, right_pose) == 0, "camera to the left is the left eye");
+    expect(left_view_from_camera_positions(right_pose, left_pose) == 1, "second camera to the left is the left eye");
+    expect(left_view_from_camera_positions(left_pose, left_pose) < 0, "shared camera abstains");
+    const float forward_pos[3]{-3.15F, 170.F, 30.F};
+    expect(left_view_from_camera_positions(left_pose, gaze_camera_pose(forward_pos, right_axis)) < 0,
+        "non-lateral camera offset abstains");
+    const float zero[3]{};
+    expect(!gaze_camera_pose(left_pos, zero).valid, "missing right vector is not a pose");
+
+    // Typical headset: each eye's frustum extends further to its outer side.
+    const std::array<GazeProjection, 2> xr{GazeProjection{-1.2F, 0.9F, 1.F, -1.F, true},
+        GazeProjection{-0.9F, 1.2F, 1.F, -1.F, true}};
+    expect(eye_from_projection_center(xr[0], xr) == 0, "left frustum matches the left XR eye");
+    expect(eye_from_projection_center(xr[1], xr) == 1, "right frustum matches the right XR eye");
+    expect(eye_from_projection_center(GazeProjection{-1.F, 1.F, 1.F, -1.F, true}, xr) < 0,
+        "symmetric game frustum abstains");
+    const std::array<GazeProjection, 2> symmetric{GazeProjection{-1.F, 1.F, 1.F, -1.F, true},
+        GazeProjection{-1.F, 1.F, 1.F, -1.F, true}};
+    expect(eye_from_projection_center(xr[0], symmetric) < 0, "symmetric headset abstains");
+
+    EyeIdentityLedger ledger;
+    ledger.set_xr_projections(xr, 1000);
+    // Correct assignment: view 10 left, view 11 right, same frame.
+    expect(!ledger.observe({10, 0x100, 1000, xr[0], left_pose, 0, true}), "left observation agrees");
+    expect(!ledger.observe({11, 0x100, 1001, xr[1], right_pose, 1, true}), "right observation agrees");
+    expect(ledger.counts(EyeIdentitySignal::camera_position).agree == 1, "camera pair agreement counted");
+    expect(ledger.counts(EyeIdentitySignal::camera_position).calibrated_agree == 1, "calibrated agreement counted");
+    expect(ledger.counts(EyeIdentitySignal::projection).agree == 2, "projection agreement counted per view");
+    // A repeat pass over the same evaluation is ignored.
+    expect(!ledger.observe({11, 0x100, 1002, xr[1], right_pose, 1, true}), "repeat pass is ignored");
+    expect(ledger.counts(EyeIdentitySignal::projection).agree == 2, "repeat pass is not counted");
+    // Swapped assignment on the next frame is reported as a disagreement.
+    ledger.observe({10, 0x200, 1011, xr[0], left_pose, 1, false});
+    expect(ledger.observe({11, 0x200, 1012, xr[1], right_pose, 0, false}), "swapped eyes disagree");
+    expect(ledger.counts(EyeIdentitySignal::camera_position).disagree == 1, "camera disagreement counted");
+    expect(ledger.counts(EyeIdentitySignal::camera_position).calibrated_disagree == 0,
+        "uncalibrated disagreement is kept apart");
+    // Different frames never pair; stale XR FOVs stop the projection signal.
+    ledger.observe({10, 0x300, 3000, xr[0], left_pose, 0, false});
+    ledger.observe({11, 0x301, 3001, xr[1], right_pose, 1, false});
+    expect(ledger.counts(EyeIdentitySignal::camera_position).agree == 1, "cameras from different frames do not pair");
+    expect(ledger.counts(EyeIdentitySignal::projection).agree == 2, "stale XR FOVs are not used");
+    expect(ledger.summary().find("camera_position agree=1 disagree=1") != std::string::npos, "summary lists counts");
 }
 
 void test_projection() {
@@ -3045,6 +3097,7 @@ int main(int argc, char** argv) {
     test_gaze_camera_projection();
     test_simulation_patterns();
     test_projection();
+    test_eye_identity_ledger();
     test_geometry();
     test_sr_crop_dimensions_during_gaze();
     test_mapping_policy();

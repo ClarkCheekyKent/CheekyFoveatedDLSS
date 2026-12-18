@@ -218,6 +218,7 @@ std::string diagnostics_text() {
             << c.output_width << ',' << c.output_height << '\n';
     }
     out << "\n[Eye calibration]\n" << eye_calibration_json() << '\n';
+    out << "\n[Eye identity shadow]\n" << eye_identity_shadow_summary() << '\n';
     out << "\n[Quad views]\n"<<quad_view_diagnostics_json()<<'\n';
     const auto view_details = stereo_view_details();
     out << "\n[DLSS views]\nregistered_handles=" << view_details.size() << '\n';

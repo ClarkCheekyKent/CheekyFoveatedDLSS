@@ -2515,13 +2515,18 @@ DebugExposure current_streamline_debug_exposure(const void* frame, const void* c
     auto backend_settings = current_settings();
     backend_settings.center_supersampling = streamline_settings.center_supersampling;
     GazeProjection gaze_projection{};
+    GazeCameraPose camera_pose{};
     const auto camera_frame_key = gaze_frame_key(frame);
     AcquireSRWLockShared(&streamline_lock);
+    const auto projection_now = GetTickCount64();
     gaze_projection = streamline_gaze_projections.find(evaluation.viewport.value,
-        camera_frame_key, GetTickCount64());
+        camera_frame_key, projection_now);
+    camera_pose = streamline_gaze_projections.find_pose(evaluation.viewport.value,
+        camera_frame_key, projection_now);
     ReleaseSRWLockShared(&streamline_lock);
     {
-    const ScopedGazeProjection projection_scope(streamline_view_id, gaze_projection);
+    const ScopedGazeProjection projection_scope(streamline_view_id, gaze_projection,
+        camera_frame_key, camera_pose);
     evaluation.backend = prepare_d3d12_streamline(
         command_list,
         static_cast<ID3D12Resource*>(color_tag.resource->native),
@@ -3282,7 +3287,14 @@ std::uint32_t hook_sl_set_constants(
             projection = {};
         const auto camera_frame_key = gaze_frame_key(frame);
         AcquireSRWLockExclusive(&streamline_lock);
-        streamline_gaze_projections.record(id, camera_frame_key, GetTickCount64(), projection);
+        const auto* constants = static_cast<const SlConstants*>(values);
+        const float camera_position[3]{constants->camera_position.x,
+            constants->camera_position.y, constants->camera_position.z};
+        const float camera_right[3]{constants->camera_right.x,
+            constants->camera_right.y, constants->camera_right.z};
+        const auto pose = result == 0U && constants->orthographic_projection == 0
+            ? gaze_camera_pose(camera_position, camera_right) : GazeCameraPose{};
+        streamline_gaze_projections.record(id, camera_frame_key, GetTickCount64(), projection, pose);
         auto& cached = nr_viewport_cache(*static_cast<const SlViewportHandle*>(viewport));
         cached.constants = *static_cast<const SlConstants*>(values);
         cached.constants.next = nullptr;

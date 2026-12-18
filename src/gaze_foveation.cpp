@@ -6,6 +6,7 @@
 #include "libovr_gaze.hpp"
 #include "native_gaze_selection.hpp"
 #include "afw_gaze.hpp"
+#include "eye_identity_ledger.hpp"
 
 #include <Windows.h>
 
@@ -19,6 +20,38 @@
 
 namespace cheeky::foveated_dlss {
 namespace {
+// Phase 0 shadow eye identity. Observes only; never changes a mapping.
+std::mutex eye_identity_mutex;
+EyeIdentityLedger eye_identity_ledger;
+std::uint64_t eye_identity_disagreements{};
+
+void observe_eye_identity(DlssViewId view_id, const StereoEyeAssignment& assignment) noexcept {
+    const auto& context = active_gaze_projection;
+    // Only Streamline evaluations carry a per-frame camera and frame key.
+    if (context.view != view_id || view_id == 0U || context.frame == 0U) return;
+    EyeIdentityObservation observation{};
+    observation.view = view_id;
+    observation.frame = context.frame;
+    observation.now_ms = GetTickCount64();
+    observation.projection = context.projection;
+    observation.pose = context.pose;
+    observation.assigned_eye = assignment.assigned && assignment.eye_index < 2U && !assignment.shared_source
+        ? static_cast<int>(assignment.eye_index) : -1;
+    observation.calibrated = assignment.calibrated;
+    std::lock_guard lock(eye_identity_mutex);
+    if (!eye_identity_ledger.observe(observation)) return;
+    const auto count = ++eye_identity_disagreements;
+    if (count <= 8U || count % 1000U == 0U) {
+        trace_event("EYEID shadow disagreement #%llu view=%llu assigned_eye=%d calibrated=%u %s",
+            static_cast<unsigned long long>(count), static_cast<unsigned long long>(view_id),
+            observation.assigned_eye, observation.calibrated ? 1U : 0U, eye_identity_ledger.summary("; ").c_str());
+    }
+}
+
+void note_eye_identity_xr(const std::array<GazeProjection, 2>& xr) noexcept {
+    std::lock_guard lock(eye_identity_mutex);
+    eye_identity_ledger.set_xr_projections(xr, GetTickCount64());
+}
 
 constexpr double gaze_stale_seconds = 0.050;
 constexpr double gaze_return_seconds = 0.150;
@@ -503,6 +536,7 @@ bool calculate_coordinated_crop(
     if (use_gaze) fixed_settings.height_offset = settings.gaze_fallback_fixed_offset;
     if (resolved_center) *resolved_center = fixed_center(fixed_settings, render_width, render_height);
     const auto eye_assignment = stereo_eye_assignment(view_id);
+    observe_eye_identity(view_id, eye_assignment);
     sync_openxr_gaze_settings(settings);
     if (settings.eye_independent_coverage) {
         return calculate_afw_crop(settings, view_id, output_resource, render_width, render_height,
@@ -683,6 +717,7 @@ bool calculate_coordinated_crop(
         xr_projections[i] = {std::tan(v.fov_left), std::tan(v.fov_right),
             std::tan(v.fov_up), std::tan(v.fov_down), (v.flags & CHEEKY_GAZE_VIEW_FOV_VALID) != 0U};
     }
+    if (snapshot.view_count == 2U) note_eye_identity_xr(xr_projections);
     for (std::uint32_t index{};
          index < (std::min)(snapshot.view_count, CHEEKY_GAZE_MAX_VIEWS);
          ++index) {
@@ -1193,7 +1228,17 @@ void forget_gaze_view(const DlssViewId view_id) noexcept {
     }
 }
 
+std::string eye_identity_shadow_summary() {
+    std::lock_guard lock(eye_identity_mutex);
+    return eye_identity_ledger.summary();
+}
+
 void reset_gaze_foveation() noexcept {
+    {
+        std::lock_guard lock(eye_identity_mutex);
+        eye_identity_ledger.reset();
+        eye_identity_disagreements = 0;
+    }
     std::lock_guard lock(coordinator_mutex);
     view_states.clear();
     copy_graph.clear();
