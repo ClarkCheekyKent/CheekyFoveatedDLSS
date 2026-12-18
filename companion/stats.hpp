@@ -389,6 +389,84 @@ inline Group views(Json s) {
     }
     return g;
 }
+// One number from a "name key=value key=value" line of the eye identity
+// summary; -1 when the key is missing.
+inline double summary_field(std::string_view line, std::string_view key) {
+    for (std::size_t at = line.find(key); at != std::string_view::npos; at = line.find(key, at + 1)) {
+        if ((at && line[at - 1] != ' ') || at + key.size() >= line.size() || line[at + key.size()] != '=') continue;
+        return parse_number(line.substr(at + key.size() + 1, line.find(' ', at) == std::string_view::npos
+            ? std::string_view::npos : line.find(' ', at) - at - key.size() - 1));
+    }
+    return -1;
+}
+// A JSON text whose lines matter: json_text turns line breaks into spaces.
+// The runtime writes a line break as \n or \u000a.
+inline std::string summary_lines(std::string_view raw) {
+    std::string text;
+    if (raw.size() < 2 || raw.front() != '"') return text;
+    for (std::size_t i = 1; i + 1 < raw.size(); ++i) {
+        if (raw[i] != '\\' || i + 2 >= raw.size()) { text += raw[i]; continue; }
+        const char c = raw[++i];
+        if (c == 'u') {
+            const bool line_break = raw.substr(i + 1, 4) == "000a" || raw.substr(i + 1, 4) == "000A";
+            text += line_break ? '\n' : ' ';
+            i += 4;
+        } else text += c == 'n' ? '\n' : c == 't' || c == 'r' ? ' ' : c;
+    }
+    return text;
+}
+// Independent eye identity checks, shadow only: how often each one agrees
+// with the eye mapping in use, and what the GPU ones cost.
+inline void eye_identity(Group& g, std::string_view summary) {
+    static constexpr std::pair<std::string_view, const char*> names[]{{"camera_position", "Camera position"},
+        {"projection", "Projection"}, {"resource_identity", "Same image"}, {"atlas_subrect", "Atlas position"},
+        {"ngx_projection", "DLSS projection"}, {"host_declared", "Host says"}, {"release_order", "Release order"},
+        {"single_handle_alternation", "One image, alternating"}, {"depth_disparity", "Depth disparity"},
+        {"thumbnail_match", "Image match"}, {"motion_vector_vote", "Motion vectors"}};
+    bool heading{};
+    const auto title = [&] { if (!heading) g.add("Eye identity checks", "Agree / disagree\nNo verdict, no mapping"); heading = true; };
+    for (std::size_t start = 0; start < summary.size();) {
+        auto end = summary.find('\n', start);
+        if (end == std::string_view::npos) end = summary.size();
+        const auto line = summary.substr(start, end - start);
+        start = end + 1;
+        const auto name = line.substr(0, line.find(' '));
+        if (name == "gpu_cost") {
+            const auto rest = line.substr(line.find(' ') + 1);
+            const auto part = rest.substr(rest.find(' ') + 1);
+            const auto what = part.substr(0, part.find(' '));
+            if (what.find('=') != std::string_view::npos) {
+                title();
+                g.add("  GPU checks", print("%.0f, GPU %.2f ms avg, %.2f max\nReading results %.2f ms avg, %.2f max\n%.0f KB of video memory",
+                    summary_field(line, "cycles"), summary_field(line, "gpu_us_avg") / 1000, summary_field(line, "gpu_us_max") / 1000,
+                    summary_field(line, "decode_us_avg") / 1000, summary_field(line, "decode_us_max") / 1000, summary_field(line, "private_kb")));
+            } else if (what == "thumbnail_compare") {
+                g.add("  Image match compared on", print("GPU %.0f, CPU %.0f", summary_field(line, "gpu"), summary_field(line, "cpu")));
+            } else {
+                for (const auto& [key, label] : names)
+                    if (key == what)
+                        g.add(std::string("  ") + label + " cost", print("GPU %.3f ms avg, %.3f max\nRecording %.3f ms per check",
+                            summary_field(line, "gpu_us_avg") / 1000, summary_field(line, "gpu_us_max") / 1000,
+                            summary_field(line, "record_us_per_cycle") / 1000));
+            }
+            continue;
+        }
+        for (const auto& [key, label] : names) {
+            if (key != name) continue;
+            const double agree = summary_field(line, "agree"), disagree = summary_field(line, "disagree"),
+                none = summary_field(line, "abstain"), unassigned = summary_field(line, "unassigned");
+            if (agree + disagree + none + unassigned <= 0) break; // never had an input
+            title();
+            std::string text = print("%.0f / %.0f\n%.0f, %.0f", agree, disagree, none, unassigned);
+            const double calibrated = summary_field(line, "calibrated_agree") + summary_field(line, "calibrated_disagree");
+            if (calibrated > 0)
+                text += print("\nWith calibration %.0f / %.0f", summary_field(line, "calibrated_agree"), summary_field(line, "calibrated_disagree"));
+            if (summary_field(line, "shared_camera") > 0) text += print("\nOne camera %.0f", summary_field(line, "shared_camera"));
+            g.add(std::string("  ") + label, text);
+            break;
+        }
+    }
+}
 inline Group calibration(Json s) {
     Group g("Eye calibration");
     const auto c = json_member(s, "eye_calibration"), last = json_member(c, "last_rejection");
@@ -437,6 +515,7 @@ inline Group calibration(Json s) {
         g.add("  Its parts", print("Setup %.1f, GPU %.1f ms\nCopy %.1f, other %.1f ms\nMapping %.1f ms, %.0f tries", number(c, "peak_capture_setup_ms"), number(c, "peak_capture_wait_ms"),
             number(c, "peak_capture_copy_ms"), number(c, "peak_capture_other_ms"), number(c, "peak_capture_map_ms"), number(c, "peak_capture_map_polls")));
     }
+    eye_identity(g, summary_lines(json_member(s, "eye_identity_shadow")));
     return g;
 }
 }

@@ -25,8 +25,10 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <iterator>
 #include <string>
+#include <vector>
 
 namespace cheeky::foveated_dlss {
 namespace {
@@ -621,6 +623,77 @@ void draw_nr_performance() {
     return value ? "Yes" : "No";
 }
 
+// One number from a "name key=value ..." line of the eye identity summary.
+[[nodiscard]] double summary_field(const std::string& line, const char* key) {
+    const std::string pattern = std::string(" ") + key + "=";
+    const auto at = line.find(pattern);
+    return at == std::string::npos ? -1.0 : std::atof(line.c_str() + at + pattern.size());
+}
+
+// Shadow eye identity checks: how often each agrees with the eye mapping in
+// use, and what the GPU ones cost. Nothing here changes the mapping.
+void draw_eye_identity_table() {
+    static constexpr std::pair<const char*, const char*> names[]{{"camera_position", "Camera position"},
+        {"projection", "Projection"}, {"resource_identity", "Same image"}, {"atlas_subrect", "Atlas position"},
+        {"ngx_projection", "DLSS projection"}, {"host_declared", "Host says"}, {"release_order", "Release order"},
+        {"single_handle_alternation", "One image, alternating"}, {"depth_disparity", "Depth disparity"},
+        {"thumbnail_match", "Image match"}, {"motion_vector_vote", "Motion vectors"}};
+    const auto summary = eye_identity_shadow_summary();
+    std::vector<std::string> lines;
+    for (std::size_t start = 0; start < summary.size();) {
+        auto end = summary.find('\n', start);
+        if (end == std::string::npos) end = summary.size();
+        lines.push_back(summary.substr(start, end - start));
+        start = end + 1;
+    }
+    // Per-signal GPU cost lines: "gpu_cost <api> <signal> gpu_us_avg=...".
+    const auto cost_of = [&](const char* signal) -> const std::string* {
+        for (const auto& line : lines)
+            if (line.rfind("gpu_cost ", 0) == 0 && line.find(std::string(" ") + signal + " ") != std::string::npos)
+                return &line;
+        return nullptr;
+    };
+    ImGui::SeparatorText("Eye identity checks (shadow only)");
+    constexpr auto flags = ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders;
+    if (ImGui::BeginTable("eye_identity", 7, flags)) {
+        for (const char* heading : {"Check", "Agree", "Disagree", "No verdict", "No mapping", "Calibrated A / D", "GPU ms avg / max"})
+            ImGui::TableSetupColumn(heading);
+        ImGui::TableHeadersRow();
+        for (const auto& [key, label] : names) {
+            const std::string* line{};
+            for (const auto& l : lines) if (l.rfind(std::string(key) + " ", 0) == 0) { line = &l; break; }
+            if (!line) continue;
+            const double agree = summary_field(*line, "agree"), disagree = summary_field(*line, "disagree"),
+                none = summary_field(*line, "abstain"), unassigned = summary_field(*line, "unassigned");
+            if (agree + disagree + none + unassigned <= 0) continue;
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(label);
+            ImGui::TableNextColumn(); ImGui::Text("%.0f", agree);
+            ImGui::TableNextColumn(); ImGui::Text("%.0f", disagree);
+            ImGui::TableNextColumn(); ImGui::Text("%.0f", none);
+            ImGui::TableNextColumn(); ImGui::Text("%.0f", unassigned);
+            ImGui::TableNextColumn();
+            ImGui::Text("%.0f / %.0f", summary_field(*line, "calibrated_agree"), summary_field(*line, "calibrated_disagree"));
+            ImGui::TableNextColumn();
+            if (const auto* cost = cost_of(key))
+                ImGui::Text("%.3f / %.3f", summary_field(*cost, "gpu_us_avg") / 1000.0, summary_field(*cost, "gpu_us_max") / 1000.0);
+            else ImGui::TextUnformatted("-");
+        }
+        ImGui::EndTable();
+    }
+    for (const auto& line : lines) {
+        if (line.rfind("gpu_cost ", 0) != 0 || line.find(" cycles=") == std::string::npos) continue;
+        ImGui::Text("%s: %.0f GPU checks, GPU %.3f ms avg, results read in %.3f ms avg, %.0f KB",
+            line.find(" d3d11 ") != std::string::npos ? "D3D11" : "D3D12", summary_field(line, "cycles"),
+            summary_field(line, "gpu_us_avg") / 1000.0, summary_field(line, "decode_us_avg") / 1000.0,
+            summary_field(line, "private_kb"));
+    }
+    for (const auto& line : lines)
+        if (line.rfind("gpu_cost ", 0) == 0 && line.find(" thumbnail_compare ") != std::string::npos)
+            ImGui::Text("Image match compared on the GPU %.0f times, on the CPU %.0f times",
+                summary_field(line, "gpu"), summary_field(line, "cpu"));
+}
+
 void draw_eye_calibration_diagnostics() {
     if (!ImGui::TreeNode("Eye calibration")) return;
     const auto s = eye_calibration_stats();
@@ -643,6 +716,7 @@ void draw_eye_calibration_diagnostics() {
         diagnostic_row("Last recognized left / right", "%llu / %llu", s.left_view, s.right_view);
     }
     ImGui::TextWrapped("Corner verification samples every 10 VR frames; timing recovery captures every frame while acquiring. Corrections count changes to an existing eye assignment; confirmations do not increment it. GPU time covers marker and copy commands; CPU time excludes lock waiting.");
+    draw_eye_identity_table();
     if (ImGui::Button("Reset eye calibration counters")) eye_calibration_reset_stats();
     ImGui::TreePop();
 }
