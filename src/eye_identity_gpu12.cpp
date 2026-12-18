@@ -883,7 +883,7 @@ void evaluation_body(const EyeIdentityGpuEvaluation12& e) {
     if (!d) return;
     const bool idle = cycle.finalized && jobs.empty();
     const auto step = schedule.on_evaluation(e.view, e.output_width, e.output_height, now, idle,
-        eye_identity_burst.active(now));
+        eye_identity_burst.active(now), eye_identity_deciding());
     if (step == EyeIdentityGpuStep::none) return;
     if (step == EyeIdentityGpuStep::abandon) {
         // View A again without B: this cycle ends quietly, nothing recorded

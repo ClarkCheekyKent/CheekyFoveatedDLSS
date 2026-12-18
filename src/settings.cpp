@@ -163,6 +163,8 @@ std::uint64_t stereo_mapping_revision{1};
 // decision holds for one revision.
 std::uint64_t eye_role_revision{1};
 std::uint64_t voted_role_revision{};
+std::uint64_t provisional_role_revision{};
+unsigned provisional_signal{};
 // The vote swapped the evaluation-order roles. Markers and manual eyes work
 // from the evaluation order, so the swap is undone before they take over.
 bool roles_swapped_by_vote{};
@@ -819,10 +821,34 @@ StereoOutputPlace note_stereo_view_output(const std::uint64_t view_id, const std
 bool manual_right_eye_first(const Settings& settings) noexcept {
     return settings.manual_stereo_mapping && settings.manual_stereo_right_first;
 }
+bool eye_identity_deciding() noexcept {
+    if (!eye_identity_vote_allowed()) return false;
+    std::lock_guard lock(stereo_views_mutex);
+    return !calibration_live() && eye_roles[0].view_id && eye_roles[1].view_id &&
+        eye_roles[0].view_id != eye_roles[1].view_id && voted_role_revision != eye_role_revision;
+}
+std::uint64_t provisional_swap_stereo_eye_roles(std::uint64_t role_revision, unsigned signal) noexcept {
+    if (!eye_identity_vote_allowed()) return 0U;
+    std::lock_guard lock(stereo_views_mutex);
+    if (calibration_live() || role_revision != eye_role_revision || !eye_roles[0].view_id || !eye_roles[1].view_id ||
+        eye_roles[0].view_id == eye_roles[1].view_id || voted_role_revision == eye_role_revision ||
+        provisional_role_revision == eye_role_revision) return 0U;
+    if (left_role_from_outputs_locked() >= 0) return 0U; // the output order decides
+    swap_eye_roles_locked();
+    roles_swapped_by_vote = !roles_swapped_by_vote;
+    provisional_role_revision = eye_role_revision;
+    provisional_signal = signal;
+    return eye_role_revision;
+}
+unsigned stereo_eye_provisional_signal() noexcept {
+    std::lock_guard lock(stereo_views_mutex);
+    return provisional_signal;
+}
 int stereo_eye_vote_state() noexcept {
     std::lock_guard lock(stereo_views_mutex);
-    if (!eye_roles[0].view_id || !eye_roles[1].view_id || voted_role_revision != eye_role_revision) return -1;
-    return roles_swapped_by_vote ? 1 : 0;
+    if (!eye_roles[0].view_id || !eye_roles[1].view_id) return -1;
+    if (voted_role_revision == eye_role_revision) return roles_swapped_by_vote ? 1 : 0;
+    return provisional_role_revision == eye_role_revision ? 2 : -1;
 }
 bool confirm_stereo_eye_roles(std::uint64_t role_revision) noexcept {
     if (!eye_identity_vote_allowed()) return false;

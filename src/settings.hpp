@@ -363,7 +363,15 @@ bool confirm_stereo_eye_roles(std::uint64_t role_revision) noexcept;
 [[nodiscard]] bool eye_identity_vote_allowed() noexcept;
 // -1: the vote has not decided the current roles; 0: it kept the evaluation
 // order; 1: it swapped it.
+// -1 not decided (render order), 0 confirmed, 1 swapped, 2 provisionally
+// swapped by one check (see stereo_eye_provisional_signal).
 int stereo_eye_vote_state() noexcept;
+unsigned stereo_eye_provisional_signal() noexcept;
+// Swaps the roles before the vote decides; once per role revision.
+std::uint64_t provisional_swap_stereo_eye_roles(std::uint64_t role_revision, unsigned signal) noexcept;
+// The eye identity checks own the mapping and have not decided the current
+// eye roles yet.
+bool eye_identity_deciding() noexcept;
 // Manual eyes with "The right eye comes first": the first view in evaluation
 // order is the right eye. Off outside Manual.
 bool manual_right_eye_first(const Settings& settings) noexcept;

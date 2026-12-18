@@ -4,6 +4,7 @@
 #include "eye_identity_ledger.hpp"
 #include "gaze_foveation.hpp"
 #include "runtime.hpp"
+#include "settings.hpp"
 
 #include <Windows.h>
 #include <wrl/client.h>
@@ -317,7 +318,8 @@ void evaluation11_body(ID3D11DeviceContext* context, DlssViewId view, ID3D11Reso
     poll11(context, now);
     // A cycle that never reached view B ends quietly.
     if (cycle11.active && !cycle11.pending && now - cycle11.started_ms > 1000U) cycle11.active = false;
-    const auto step = schedule11.on_evaluation(view, width, height, now, !cycle11.active, eye_identity_burst.active(now));
+    const auto step = schedule11.on_evaluation(view, width, height, now, !cycle11.active, eye_identity_burst.active(now),
+        eye_identity_deciding());
     if (step == EyeIdentityGpuStep::abandon) {
         // View A again without B: ends quietly; the next cycle may start now.
         if (!cycle11.pending) cycle11.active = false;

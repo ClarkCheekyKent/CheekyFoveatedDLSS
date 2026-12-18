@@ -31,6 +31,9 @@ EyeIdentityLedger eye_identity_ledger;
 std::uint64_t eye_identity_disagreements{};
 std::uint64_t eye_identity_role_revision{}; // last seen evaluation-order roles
 std::uint64_t vote_swaps{}, vote_confirms{}, vote_would_swap{}, vote_last_swap_ms{}, vote_reported_key{~0ULL};
+// Provisional swaps: at most one per provisional_spacing_ms until the vote decides.
+constexpr std::uint64_t provisional_spacing_ms = 3000U;
+std::uint64_t vote_provisional{}, vote_last_provisional_ms{};
 int vote_last_decision{-1};
 std::uint64_t eye_identity_qpc_frequency() noexcept {
     static const std::uint64_t frequency = [] {
@@ -80,14 +83,34 @@ void apply_eye_identity_vote(std::uint64_t now_ms) noexcept {
     int decision{};
     std::uint64_t role_revision{}, key{};
     EyeIdentityVote::Scores scores{};
+    unsigned provisional = eye_identity_signal_count;
     {
         std::lock_guard lock(eye_identity_mutex);
         decision = eye_identity_ledger.vote().decision(now_ms);
         vote_last_decision = decision;
-        if (decision < 0) return;
         role_revision = eye_identity_role_revision;
+        if (decision < 0) {
+            if (vote_last_provisional_ms && now_ms - vote_last_provisional_ms < provisional_spacing_ms) return;
+            provisional = eye_identity_ledger.vote().provisional(now_ms);
+            if (provisional >= eye_identity_signal_count) return;
+        }
         key = eye_identity_ledger.mapping_key();
         scores = eye_identity_ledger.vote().scores(now_ms);
+    }
+    if (decision < 0) {
+        // Act on the best guess at once; the vote confirms or reverts it.
+        if (!eye_identity_vote_allowed()) return;
+        const auto revision = provisional_swap_stereo_eye_roles(role_revision, provisional);
+        if (!revision) return;
+        eye_identity_burst.swapped(now_ms);
+        std::lock_guard lock(eye_identity_mutex);
+        vote_last_provisional_ms = now_ms;
+        ++vote_provisional;
+        eye_identity_ledger.vote().restart(now_ms);
+        trace_event("EYEID provisional swap check=%s count=%llu roles=%llu",
+            eye_identity_signal_name(static_cast<EyeIdentitySignal>(provisional)),
+            static_cast<unsigned long long>(vote_provisional), static_cast<unsigned long long>(revision));
+        return;
     }
     const auto group_text = [&] {
         char text[160]{};
@@ -112,6 +135,7 @@ void apply_eye_identity_vote(std::uint64_t now_ms) noexcept {
         eye_identity_burst.swapped(now_ms);
         std::lock_guard lock(eye_identity_mutex);
         vote_last_swap_ms = now_ms;
+        vote_last_provisional_ms = 0U;
         ++vote_swaps;
         eye_identity_ledger.vote().restart(now_ms);
         trace_event("EYEID vote swapped the eyes swaps=%llu roles=%llu %s", static_cast<unsigned long long>(vote_swaps),
@@ -120,6 +144,7 @@ void apply_eye_identity_vote(std::uint64_t now_ms) noexcept {
     }
     if (confirm_stereo_eye_roles(role_revision)) {
         std::lock_guard lock(eye_identity_mutex);
+        vote_last_provisional_ms = 0U;
         ++vote_confirms;
         if (vote_confirms <= 8U || vote_confirms % 100U == 0U)
             trace_event("EYEID vote kept the eyes confirms=%llu roles=%llu %s",
@@ -1478,17 +1503,18 @@ std::string eye_identity_shadow_summary() {
         std::lock_guard lock(eye_identity_mutex);
         summary = eye_identity_ledger.summary();
         const auto scores = eye_identity_ledger.vote().scores(now);
-        char line[400]{};
+        char line[480]{};
         std::snprintf(line, sizeof(line),
             "vote mode=%s decision=%s image=%.1f scene=%.1f camera=%.1f layout=%.1f order=%.1f total=%.1f "
             "swaps=%llu confirms=%llu would_swap=%llu settle_skipped=%llu inconsistent=%d image_swap_share=%.2f "
-            "scene_swap_share=%.2f camera_swap_share=%.2f layout_swap_share=%.2f order_swap_share=%.2f",
+            "scene_swap_share=%.2f camera_swap_share=%.2f layout_swap_share=%.2f order_swap_share=%.2f provisional=%llu",
             acting ? "checks" : "markers", vote_last_decision == 1 ? "swap" : vote_last_decision == 0 ? "keep" : "none",
             scores.group[0], scores.group[1], scores.group[2], scores.group[3], scores.group[4], scores.total,
             static_cast<unsigned long long>(vote_swaps), static_cast<unsigned long long>(vote_confirms),
             static_cast<unsigned long long>(vote_would_swap),
             static_cast<unsigned long long>(eye_identity_ledger.settle_skipped()), scores.inconsistent ? 1 : 0,
-            scores.swap_share[0], scores.swap_share[1], scores.swap_share[2], scores.swap_share[3], scores.swap_share[4]);
+            scores.swap_share[0], scores.swap_share[1], scores.swap_share[2], scores.swap_share[3], scores.swap_share[4],
+            static_cast<unsigned long long>(vote_provisional));
         summary += "\n";
         summary += line;
     }

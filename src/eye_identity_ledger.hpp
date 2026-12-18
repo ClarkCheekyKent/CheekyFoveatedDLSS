@@ -316,15 +316,20 @@ inline EyeIdentityVoteCounts eye_identity_sum_votes(const std::uint32_t* votes, 
 enum class EyeIdentityGpuStep : unsigned { none, first_a, first_b, second_a, second_b, abandon };
 class EyeIdentityGpuSchedule {
 public:
-    static constexpr std::uint64_t pair_window_ms = 100U;
+    static constexpr std::uint64_t pair_window_ms = 100U, quick_period_ms = 250U;
     explicit EyeIdentityGpuSchedule(std::uint64_t period_ms = 750U) noexcept : period_ms_(period_ms) {}
+    // burst: cycles back to back. quick: the eyes are not decided yet, so
+    // cycles come every quick_period_ms instead of the normal period.
     EyeIdentityGpuStep on_evaluation(std::uint64_t view, std::uint32_t width, std::uint32_t height,
-        std::uint64_t now_ms, bool ready = true, bool burst = false) noexcept {
+        std::uint64_t now_ms, bool ready = true, bool burst = false, bool quick = false) noexcept {
         if (!view || !width || !height) return EyeIdentityGpuStep::none;
         if (stage_ != 0U && now_ms - started_ms_ > 1000U) stage_ = 0U;
+        // A complete cycle whose results are in ends here, not at the timeout.
+        if (stage_ == 5U && ready) stage_ = 0U;
+        const auto period = quick ? (std::min)(period_ms_, quick_period_ms) : period_ms_;
         switch (stage_) {
         case 0U:
-            if (!ready || (!burst && started_ms_ && now_ms - started_ms_ < period_ms_)) return EyeIdentityGpuStep::none;
+            if (!ready || (!burst && started_ms_ && now_ms - started_ms_ < period)) return EyeIdentityGpuStep::none;
             ++cycle_;
             started_ms_ = now_ms;
             [[fallthrough]];
@@ -517,9 +522,13 @@ public:
     // two shares is inconsistent.
     static constexpr float consistent_share = 0.85F;
     static constexpr unsigned min_split = 4U;
+    // One group alone may keep the eyes with this many unanimous verdicts;
+    // image match alone may swap them with swap_alone.
+    static constexpr unsigned keep_alone = 4U, swap_alone = 6U;
     struct Scores {
         std::array<float, eye_identity_group_count> group{};
         std::array<float, eye_identity_group_count> swap_share{};
+        std::array<unsigned, eye_identity_group_count> verdicts{};
         float total{};
         unsigned swap_groups{}, keep_groups{};
         bool inconsistent{};
@@ -567,6 +576,7 @@ public:
             g = std::clamp(g, -group_cap, group_cap);
             s.total += g;
             const unsigned n = swaps[i] + keeps[i];
+            s.verdicts[i] = n;
             s.swap_share[i] = n ? static_cast<float>(swaps[i]) / static_cast<float>(n) : 0.F;
             if (g >= group_clear && s.swap_share[i] >= consistent_share) ++s.swap_groups;
             if (g <= -group_clear) ++s.keep_groups;
@@ -578,10 +588,40 @@ public:
     // 1: swap the eyes, 0: keep them, -1: not decided.
     int decision(std::uint64_t now_ms) const noexcept {
         const auto s = scores(now_ms);
-        if (s.swap_groups >= 2U && s.total >= total_clear &&
-            s.group[static_cast<unsigned>(EyeIdentityGroup::image)] > -image_veto) return 1;
+        const auto image = static_cast<unsigned>(EyeIdentityGroup::image);
+        bool against_swap{}, against_keep{};
+        for (unsigned i = 0; i < eye_identity_group_count; ++i) {
+            against_swap |= s.group[i] <= -group_clear;
+            against_keep |= s.group[i] >= group_clear;
+        }
+        // Image match is the most reliable check: unanimous, it may swap alone.
+        const bool image_alone = s.verdicts[image] >= swap_alone && s.swap_share[image] == 1.F &&
+            s.group[image] >= group_clear && !against_swap;
+        if (s.group[image] > -image_veto && ((s.swap_groups >= 2U && s.total >= total_clear) || image_alone)) return 1;
         if (s.keep_groups >= 2U && s.total <= -total_clear) return 0;
+        // Keeping the evaluation order needs one unanimous group, so games
+        // where only one check answers still confirm their eyes quickly.
+        if (!against_keep)
+            for (unsigned i = 0; i < eye_identity_group_count; ++i)
+                if (s.verdicts[i] >= keep_alone && s.swap_share[i] == 0.F && s.group[i] <= -group_clear) return 0;
         return -1;
+    }
+    // A check that is rarely wrong (image match, atlas position) contradicts
+    // the mapping and no check supports it: the eyes may be swapped
+    // provisionally, before the vote decides. Returns the signal, or
+    // eye_identity_signal_count for none.
+    unsigned provisional(std::uint64_t now_ms) const noexcept {
+        unsigned found = eye_identity_signal_count;
+        for (unsigned i = 0; i < eye_identity_signal_count; ++i) {
+            const auto signal = static_cast<EyeIdentitySignal>(i);
+            if (weight(signal) <= 0.F) continue;
+            unsigned swap{}, keep{};
+            count(signal, now_ms, swap, keep);
+            if (keep) return eye_identity_signal_count;
+            if (swap && found == eye_identity_signal_count &&
+                (signal == EyeIdentitySignal::thumbnail_match || signal == EyeIdentitySignal::atlas_subrect)) found = i;
+        }
+        return found;
     }
     // Verdicts before now were given against another assignment.
     void restart(std::uint64_t now_ms) noexcept { window_start_ = now_ms; }

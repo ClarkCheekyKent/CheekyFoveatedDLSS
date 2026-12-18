@@ -445,7 +445,8 @@ inline void eye_identity(Group& g, std::string_view summary) {
             g.add("  Vote by group", print("Image %.1f, scene %.1f, camera %.1f\nLayout %.1f, order %.1f\nTotal %.1f (swap above 3, keep below -3)",
                 summary_field(line, "image"), summary_field(line, "scene"), summary_field(line, "camera"),
                 summary_field(line, "layout"), summary_field(line, "order"), summary_field(line, "total")));
-            g.add("  Swaps / kept", print("%.0f / %.0f", summary_field(line, "swaps"), summary_field(line, "confirms")));
+            g.add("  Swaps / kept", print("%.0f / %.0f, %.0f provisional", summary_field(line, "swaps"), summary_field(line, "confirms"),
+                summary_field(line, "provisional")));
             if (summary_field(line, "inconsistent") > 0) g.add("  Checks split", "A group is split; it cannot swap the eyes");
             if (summary_field(line, "would_swap") > 0) g.add("  Would have swapped", print("%.0f", summary_field(line, "would_swap")));
             g.add("  Not counted while settling", print("%.0f", summary_field(line, "settle_skipped")));

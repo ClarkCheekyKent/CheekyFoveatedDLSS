@@ -2146,9 +2146,13 @@ const char* eye_calibration_status(const EyeCalibrationStats& stats) noexcept {
     if (!stats.enabled) {
         const auto settings = current_settings();
         if (settings.manual_stereo_mapping || settings.eye_marker_calibration) return "Disabled";
-        const int vote = stereo_eye_vote_state();
-        return vote == 1 ? "Eye identity checks: eyes swapped" : vote == 0 ? "Eye identity checks: eyes confirmed" :
-            "Eye identity checks: deciding";
+        switch (stereo_eye_vote_state()) {
+        case 0: return "Confirmed";
+        case 1: return "Swapped";
+        case 2: return stereo_eye_provisional_signal() == static_cast<unsigned>(EyeIdentitySignal::atlas_subrect)
+            ? "Provisional (atlas position)" : "Provisional (image match)";
+        default: return "Guess: render order";
+        }
     }
     if (!stats.runtime_active)
         return "Waiting for OpenVR, OpenXR or LibOVR";
