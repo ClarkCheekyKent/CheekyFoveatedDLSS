@@ -126,14 +126,18 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         values["@look"] = 1;
         require(on(rows::dlss5(), "NrAutomaticMask") && !on(rows::dlss5(), "NrPaperWhiteScale"), "An open fold shows its rows");
         require(!on(rows::headset(), "@view1") && on(rows::headset(), "AutoStereoAlignment"), "Views are for games that draw them");
-        require(!on(rows::headset(), "AfwManualCoverage") && !on(rows::headset(), "AfwWarpMargin") && !on(rows::dlss5(), "D3D11D3D12Transport"), "AFW and the transport are for UEVR games");
-        values[fact::uevr] = values[fact::afw] = 1; values["AutoStereoAlignment"] = 1;
-        require(on(rows::dlss5(), "D3D11D3D12Transport") && on(rows::headset(), "AfwManualCoverage") && !on(rows::headset(), "AfwWarpMargin") && on(rows::headset(), "AlignedHeightOffset"), "Per eye, AFW changes nothing");
-        parts::write_afw(values, 1);
-        require(on(rows::headset(), "AfwWarpMargin") && on(rows::headset(), "XOffset") && on(rows::headset(), "HeightOffset") && !on(rows::headset(), "AlignedHeightOffset") &&
-            !on(rows::headset(), "AutoStereoAlignment"), "Manual coverage is placed by hand");
+        require(!on(rows::upscaling(), "@focus_advanced") && !on(rows::dlss5(), "D3D11D3D12Transport"), "AFW and the transport are for UEVR games");
+        values[fact::uevr] = values[fact::afw] = 1; values["AutoStereoAlignment"] = 0;
+        bool afw_choice{};
+        for (const auto& row : rows::headset()) afw_choice |= row.key && std::string_view(row.key) == "AfwManualCoverage";
+        require(on(rows::upscaling(), "@focus_advanced") && !on(rows::upscaling(), "AfwWarpMargin"), "The AFW margin starts folded away");
+        values["@focus_advanced"] = 1;
+        require(on(rows::dlss5(), "D3D11D3D12Transport") && on(rows::upscaling(), "AfwWarpMargin") && !afw_choice &&
+            on(rows::headset(), "AlignedHeightOffset") && !on(rows::headset(), "XOffset") && !on(rows::headset(), "HeightOffset") &&
+            !on(rows::headset(), "AutoStereoAlignment"), "AFW covers both eyes; its margin sits with the focus area");
         values["CenterMode"] = 1;
-        require(on(rows::headset(), "XOffset") && !on(rows::headset(), "HeightOffset"), "Also the place without eye tracking");
+        require(on(rows::upscaling(), "AfwWarpMargin") && !on(rows::headset(), "AlignedHeightOffset"), "Also with eye tracking");
+        values["AutoStereoAlignment"] = 1;
         {
             // Eye identity method: one list over the two ini switches.
             auto eyes = settings_values(Settings{});
@@ -158,9 +162,7 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
             require(!old_swap, "The old eye swap is gone from the companion");
             values = saved;
         }
-        values["CenterMode"] = 0; values["AfwAutomaticCoverage"] = 1;
-        require(parts::read_afw(values) == 2 && !on(rows::headset(), "XOffset") && on(rows::headset(), "AlignedHeightOffset"), "Automatic wins when both are on");
-        parts::write_afw(values, 0);
+        values["CenterMode"] = 0;
         values[fact::quad] = values[fact::quad_fg] = 1; values[fact::view(1)] = 3; values[fact::view(2)] = 0; values["ManualQuadViewAssignment"] = 1;
         require(on(rows::headset(), "@view1") && !on(rows::headset(), "@view3") && !on(rows::headset(), "AutoStereoAlignment") && !on(rows::headset(), "@view1.role"), "Quad views get roles");
         require(offered(find(rows::headset(), "@view1"), values, true).size() == 5 && offered(find(rows::headset(), "@view2"), values, true).size() == 4, "Each role is given once");

@@ -2771,12 +2771,12 @@ void test_afw_dispatch_and_settings() {
     saved.center_supersampling = 2.F; saved.center_mode = FoveationCenterMode::simulated_gaze;
     saved.x_offset = .02F; saved.height_offset = -.45F;
     const auto effective = afw_experiment_settings(saved);
-    expect(effective.width == saved.width && effective.height == saved.height && effective.x_offset == saved.x_offset && effective.height_offset == saved.height_offset &&
-        effective.auto_stereo_alignment == saved.auto_stereo_alignment && !effective.eye_independent_coverage && effective.nr_enabled && effective.center_supersampling == 2.F &&
-        effective.center_mode == FoveationCenterMode::simulated_gaze, "AFW without an explicit coverage mode preserves per-eye size, offsets and calibration");
+    expect(effective.eye_independent_coverage && effective.width >= .7F && effective.height == saved.height && effective.x_offset == 0.F &&
+        !effective.auto_stereo_alignment && effective.nr_enabled && effective.center_supersampling == 2.F &&
+        effective.center_mode == FoveationCenterMode::simulated_gaze, "AFW always covers both eyes; without projections it uses the centered region");
     expect(saved.width == .4F && saved.nr_enabled && saved.center_supersampling == 2.F, "AFW overrides leave saved settings intact");
     auto independent = saved;
-    independent.afw_manual_coverage = true; independent.nr_use_sr_foveation = false;
+    independent.nr_use_sr_foveation = false;
     independent.nr_width = .3F; independent.nr_height = .4F;
     const auto nr_envelope = afw_experiment_settings(independent);
     independent.width = .9F;
@@ -2786,39 +2786,16 @@ void test_afw_dispatch_and_settings() {
     const auto linked = afw_experiment_settings(independent);
     expect(linked.afw_nr.width == linked.width && linked.afw_nr.height == linked.height,
         "Linked AFW NR includes the same fixed stereo envelope as SR");
-    for (const auto width : {.2F, .55F, .7F, 1.F})
-    for (const auto height : {.2F, .45F, .7F, 1.F})
-    for (const auto x : {-1.F, -.6F, 0.F, .6F, 1.F})
-    for (const auto y : {-1.F, -.45F, 0.F, .45F, 1.F})
-    for (const auto margin : {0.F, .05F, .25F}) {
-        Settings manual;
-        manual.afw_manual_coverage = true; manual.afw_warp_margin = margin;
-        manual.width = width; manual.height = height;
-        manual.x_offset = x; manual.height_offset = y; manual.roundness = 1.F;
-        const auto envelope = afw_experiment_settings(manual);
-        expect(envelope.roundness == 1.F && envelope.afw_mask.count == 2 && !uses_coordinated_center(envelope),
-            "Manual rounded coverage retains two independent eye masks without an eye assignment");
-        const float left = (1.F - envelope.width) * .5F;
-        const float top = (1.F - envelope.height) * (1.F + envelope.height_offset) * .5F;
-        for (const auto eye_sign : {-1.F, 1.F}) {
-            const float eye_left = (1.F - width) * (1.F + x * eye_sign) * .5F;
-            const float eye_top = (1.F - height) * (1.F + y) * .5F;
-            expect(left <= eye_left + 1e-6F && left + envelope.width + 1e-6F >= eye_left + width &&
-                top <= eye_top + 1e-6F && top + envelope.height + 1e-6F >= eye_top + height,
-                "AFW envelope contains both possible eye rectangles, including image edges");
-        }
-    }
     auto invalid = saved;
-    invalid.afw_manual_coverage = true;
     invalid.afw_warp_margin = invalid.width = invalid.height = invalid.x_offset =
         invalid.height_offset = invalid.center_supersampling = std::numeric_limits<float>::quiet_NaN();
     const auto sanitized = afw_experiment_settings(invalid);
     expect(std::isfinite(sanitized.width) && std::isfinite(sanitized.height_offset) && sanitized.center_supersampling == 1.F,
         "Invalid AFW coverage inputs fail to finite defaults");
     const auto previous_settings = configured_settings();
-    invalid = previous_settings; invalid.afw_manual_coverage = true; invalid.afw_warp_margin = .15F;
+    invalid = previous_settings; invalid.afw_warp_margin = .15F;
     update_settings(invalid);
-    expect(configured_settings().afw_manual_coverage && configured_settings().afw_warp_margin == .15F,
+    expect(configured_settings().afw_warp_margin == .15F,
         "AFW settings survive the render settings snapshot");
     invalid.afw_warp_margin = 5.F; update_settings(invalid);
     expect(configured_settings().afw_warp_margin == .25F, "AFW warp margin is bounded");
@@ -2939,7 +2916,6 @@ void test_afw_projection_and_metadata() {
     expect(afw_projection_matches_output(projection, 256, 256) && !afw_projection_matches_output(projection, 512, 256) &&
         afw_projection_matches_output(projection, 256, 256, 1, 0) && !afw_projection_matches_output(projection, 256, 256, UINT32_MAX, 0), "Projection accepts a complete eye inside a padded allocation, with bounded origins");
     Settings settings;
-    settings.afw_automatic_coverage = settings.afw_manual_coverage = true;
     settings.width = .4F; settings.height = .3F; settings.afw_warp_margin = .05F;
     auto resolved = afw_experiment_settings(settings, &projection);
     expect(std::abs(resolved.width - .8F) < 1e-6F && std::abs(resolved.height - .5F) < 1e-6F &&
@@ -3002,7 +2978,6 @@ void test_afw_gaze_integration() {
     auto publish = [&] { publish_afw_stereo_projection(matrices, 2000, 1600, true); };
     publish();
     Settings requested;
-    requested.afw_automatic_coverage = true;
     requested.center_mode = FoveationCenterMode::openxr_gaze;
     requested.width = requested.height = .2F; requested.afw_warp_margin = .02F;
     requested.gaze_smoothing_ms = 0.F; requested.roundness = 1.F;
@@ -3160,7 +3135,6 @@ void test_afw_source_projection_coverage() {
     publish_afw_stereo_projection(matrices, 2000, 1600, true);
     const auto projection = afw_stereo_projection();
     Settings requested;
-    requested.afw_automatic_coverage = true;
     requested.center_mode = FoveationCenterMode::openxr_gaze;
     requested.width = requested.height = .2F; requested.afw_warp_margin = .13F;
     requested.gaze_smoothing_ms = 0; requested.roundness = 0;
@@ -3241,7 +3215,7 @@ void test_afw_source_projection_coverage() {
             "Optical motion plus crop-origin correction lands on the same center-history pixel");
     }
     // Fixed automatic and independent NR use the same source-space mapping.
-    requested.center_mode = FoveationCenterMode::fixed; requested.afw_automatic_coverage = true;
+    requested.center_mode = FoveationCenterMode::fixed;
     requested.nr_use_sr_foveation = false; requested.nr_width = .3F; requested.nr_height = .25F;
     Settings fixed[2];
     for (unsigned eye = 0; eye < 2; ++eye) { requested.afw_source_eye = eye; fixed[eye] = afw_experiment_settings(requested, &projection); }

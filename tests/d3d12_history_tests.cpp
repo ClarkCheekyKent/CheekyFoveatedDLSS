@@ -132,7 +132,6 @@ void run_alternating(bool low_res_motion, float margin, unsigned feature = 1U, f
     parameters.Set("MV.Scale.X", mv_scale); parameters.Set("MV.Scale.Y", mv_scale);
     parameters.Set("Reset", 0);
     Settings requested;
-    requested.afw_automatic_coverage = true;
     requested.width = requested.height = .2F;
     requested.afw_warp_margin = margin;
     requested.aligned_height_offset = -.044F;

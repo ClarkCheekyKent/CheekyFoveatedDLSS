@@ -271,9 +271,9 @@ void settings_tests(const std::filesystem::path& root) {
         require(nr_pass_settings(p, 0U).nr_preset == 2U && same.nr_preset == 2U && own.nr_preset == 2U,
             "All NR passes must share the selected model preset, including passes with custom tuning");
     }
-    require(set_named_setting(s, "AfwManualCoverage", "true") && set_named_setting(s, "AfwWarpMargin", "0.125"),
-        "Parse AFW manual coverage settings");
-    require(set_named_setting(s, "AfwAutomaticCoverage", "true"), "Parse AFW automatic coverage setting");
+    require(set_named_setting(s, "AfwWarpMargin", "0.125"), "Parse the AFW margin");
+    require(!set_named_setting(s, "AfwManualCoverage", "true") && !set_named_setting(s, "AfwAutomaticCoverage", "true"),
+        "AFW coverage is no longer a choice");
     require(!Settings{}.eye_calibration_continuous, "Default calibration must stop after acquisition");
     require(set_named_setting(s, "EyeCalibrationMethod", "3") &&
         !set_named_setting(s, "EyeCalibrationMethod", "4"), "Validate calibration override enum");
@@ -333,16 +333,15 @@ void settings_tests(const std::filesystem::path& root) {
         "Retired depth setting is ignored when loading older files and omitted on save");
     require(serialize_settings(r).find("GazeJumpResetRatio") == std::string::npos,
         "Retired gaze jump setting is ignored when loading older files and omitted on save");
-    require(!r.afw_manual_coverage && !r.afw_automatic_coverage && r.afw_warp_margin == .05F,
-        "Legacy settings restore centered AFW mode even over existing manual settings");
-    for (const auto key : {"AfwManualCoverage", "AfwAutomaticCoverage", "AfwWarpMargin"})
-        require(setting_group(key) == "gaze", "Shared AFW coverage belongs to the Stereo/gaze reset group");
+    require(r.afw_warp_margin == .05F, "Legacy settings restore the default AFW margin");
+    require(serialize_settings(r).find("AfwManualCoverage") == std::string::npos &&
+        serialize_settings(r).find("AfwAutomaticCoverage") == std::string::npos, "The old AFW coverage keys are not written");
+    require(setting_group("AfwWarpMargin") == "gaze", "The shared AFW margin belongs to the Stereo/gaze reset group");
     auto reset_afw = s;
-    require(reset_settings_group(reset_afw, "sr") && reset_afw.afw_manual_coverage,
-        "SR reset must preserve shared AFW coverage used by NR");
-    require(reset_settings_group(reset_afw, "gaze") && !reset_afw.afw_manual_coverage &&
-        !reset_afw.afw_automatic_coverage && reset_afw.afw_warp_margin == .05F,
-        "Stereo/gaze reset restores all shared AFW controls");
+    require(reset_settings_group(reset_afw, "sr") && reset_afw.afw_warp_margin == .125F,
+        "SR reset must preserve the shared AFW margin used by NR");
+    require(reset_settings_group(reset_afw, "gaze") && reset_afw.afw_warp_margin == .05F,
+        "Stereo/gaze reset restores the AFW margin");
     require(setting_groups_json().find("\"NrProcessingOrder\":\"nr\"") != std::string::npos,
         "Rendering order is missing from NR group metadata");
     r = s;

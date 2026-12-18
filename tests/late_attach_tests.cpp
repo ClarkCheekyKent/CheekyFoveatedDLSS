@@ -1273,7 +1273,7 @@ void verify_afw_gaze_history(CheekyUEVRSnapshotFn get, void (*command)(const cha
         require(ngx_succeeded(f.evaluate()), "AFW gaze evaluation succeeds"); f.finish_gpu();
         require(afw_contract_ok && afw_order_ok, "Gaze preserves full AFW inputs and corrected motion order");
     };
-    command("1\n231\nset\nEnabled=true\nCenterMode=1\nAfwAutomaticCoverage=true\nWidth=0.25\nHeight=0.3\nAfwWarpMargin=0.03\nGazeSmoothingMs=0\nGazeHoldMs=0\nCenterSupersampling=1\nPeripheralDlaa=true");
+    command("1\n231\nset\nEnabled=true\nCenterMode=1\nWidth=0.25\nHeight=0.3\nAfwWarpMargin=0.03\nGazeSmoothingMs=0\nGazeHoldMs=0\nCenterSupersampling=1\nPeripheralDlaa=true");
     evaluate(); // Changing source rejects the publication preceding that change.
     evaluate();
     if (snapshot(get).find("\"afw_fresh_sample\":true") == std::string::npos || snapshot(get).find("\"coverage_mode\":3") == std::string::npos)
@@ -1419,7 +1419,7 @@ void verify_afw_nr(CheekyUEVRSnapshotFn get, void (*command)(const char*)) {
         require(f.params.values == original, "NR restores all game parameters after AFW processing");
         require(afw_contract_ok && afw_order_ok, "NR never changes the contract visible to the AFW core");
     };
-    command("1\n241\nset\nEnabled=true\nPeripheralDlaa=true\nNrEnabled=true\nNrProcessingOrder=0\nNrFoveated=true\nNrUseSrFoveation=false\nNrWidth=0.3\nNrHeight=0.4\nNrWorkingScale=1\nAfwAutomaticCoverage=true\nCenterMode=0");
+    command("1\n241\nset\nEnabled=true\nPeripheralDlaa=true\nNrEnabled=true\nNrProcessingOrder=0\nNrFoveated=true\nNrUseSrFoveation=false\nNrWidth=0.3\nNrHeight=0.4\nNrWorkingScale=1\nCenterMode=0");
     evaluate();
     require(evaluation_order == "ASSN" && nr_reset == 1, "After NR follows AFW preparation, periphery and center exactly once");
     const auto first_nr_creates = creates();
@@ -1537,19 +1537,19 @@ void verify_afw_test(CheekyUEVRSnapshotFn get, void (*command)(const char*)) {
         const auto nr_begin = status.find("\"nr_details\":{");
         require(nr_begin != std::string::npos && status.substr(nr_begin, status.find('}', nr_begin) - nr_begin).find("\"evaluations\":0") != std::string::npos,
             "Disabled NR does not evaluate");
-        // Change coverage and quality while AFW continues to see the same full
-        // game textures. Stable manual placement must retain private handles.
-        command("1\n210\nset\nAfwManualCoverage=true\nAfwWarpMargin=0.05\nXOffset=0.5\nHeightOffset=-0.25\nCenterSupersampling=1.25");
-        require(ngx_succeeded(f.evaluate()), "Manual AFW coverage evaluates"); f.finish_gpu();
-        const auto manual_creates = f.creates();
+        // Change the margin and quality while AFW continues to see the same
+        // full game textures. A stable placement must retain private handles.
+        command("1\n210\nset\nAfwWarpMargin=0.05\nCenterSupersampling=1.25");
+        require(ngx_succeeded(f.evaluate()), "AFW coverage evaluates"); f.finish_gpu();
+        const auto stable_creates = f.creates();
         for (unsigned i = 0; i < 4; ++i) {
-            require(ngx_succeeded(f.evaluate()), "Manual AFW coverage stays active"); f.finish_gpu();
+            require(ngx_succeeded(f.evaluate()), "AFW coverage stays active"); f.finish_gpu();
         }
-        require(f.creates() == manual_creates && afw_contract_ok && afw_order_ok,
-            "Manual envelope retains private history and isolates resolution changes from AFW");
-        require(snapshot(get).find("\"manual_coverage\":true") != std::string::npos,
-            "Report includes effective AFW coverage mode");
-        command("1\n212\nset\nAfwAutomaticCoverage=true\nAlignedHeightOffset=0.1");
+        require(f.creates() == stable_creates && afw_contract_ok && afw_order_ok,
+            "A stable envelope retains private history and isolates resolution changes from AFW");
+        require(snapshot(get).find("\"coverage_observed\":true") != std::string::npos,
+            "Report includes effective AFW coverage");
+        command("1\n212\nset\nAlignedHeightOffset=0.1");
         require(ngx_succeeded(f.evaluate()), "Automatic stereo envelope evaluates below AFW"); f.finish_gpu();
         require(snapshot(get).find("\"coverage_mode\":2") != std::string::npos && afw_contract_ok,
             "Automatic placement uses matching public host projections without resizing AFW inputs");
@@ -1571,9 +1571,8 @@ void verify_afw_test(CheekyUEVRSnapshotFn get, void (*command)(const char*)) {
         require(ngx_succeeded(f.evaluate()), "Fresh matching projection resumes automatic coverage"); f.finish_gpu();
         require(snapshot(get).find("\"coverage_mode\":2") != std::string::npos && afw_contract_ok,
             "Projection reacquisition preserves AFW's full-frame contract");
-        command("1\n213\nset\nAfwAutomaticCoverage=false");
-        command("1\n211\nset\nAfwManualCoverage=false\nCenterSupersampling=2");
-        require(ngx_succeeded(f.evaluate()), "Tested centered AFW mode can be restored"); f.finish_gpu();
+        command("1\n211\nset\nCenterSupersampling=2");
+        require(ngx_succeeded(f.evaluate()), "AFW coverage follows a settings change"); f.finish_gpu();
         // A private failure must restore the original contract and reset the
         // game feature's starved history exactly on the fallback transition.
         proc<void(*)(unsigned)>(f.ngx, "CheekyFakeFailNextEvaluations")(2);
