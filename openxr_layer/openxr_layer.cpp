@@ -4522,7 +4522,11 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
     if (fg_source11) {
         if (quad_output_copy) {
             const auto buffered=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(fg_presenter);
-            if (!buffered || !buffered->capture_native11(swapchain,fg_source11,fg_format,&publication_copy))
+            if (!buffered || !buffered->native11) {
+                if (fg_presenter)
+                    fg_presenter->capture11(swapchain,acquired_index,fg_source11,fg_width,fg_height,fg_array,fg_format);
+                publication_copy=copy_for_quad_output11(fg_source11,fg_format,std::move(publication_copy));
+            } else if (!buffered->capture_native11(swapchain,fg_source11,fg_format,&publication_copy))
                 publication_copy=copy_for_quad_output11(fg_source11,fg_format,std::move(publication_copy));
         } else if (fg_presenter)
             fg_presenter->capture11(swapchain,acquired_index,fg_source11,fg_width,fg_height,fg_array,fg_format);
@@ -4571,10 +4575,11 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
 
 // Caller holds state_mutex; returned resources retire outside that lock.
 std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
-    SessionState& owner, const Dispatch& d, bool requested,bool native_shader11=false,bool native_nr_only=false) {
+    SessionState& owner, const Dispatch& d, bool requested,bool native_shader11=false,bool native_nr_only=false,
+    bool quad_bridge=false) {
     const bool supported=owner.running && (!native_nr_only||!owner.quad_capture) && (owner.graphics_api==12 || owner.graphics_api==11) &&
         (owner.view_configuration==XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO || (!native_nr_only&&owner.quad_capture)) &&
-        (!owner.quad_output || (native_shader11 && !native_nr_only));
+        (!owner.quad_output || native_shader11 || quad_bridge);
     if(owner.quad_capture&&owner.quad_capture->d3d11&&owner.quad_capture->d3d11->fg_guides)
         owner.quad_capture->d3d11->fg_guides->enable(requested&&supported&&bool(owner.fg));
     if (!requested || !supported) {
@@ -4598,11 +4603,8 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
         fn.wait_frame=d.wait_frame;fn.begin_frame=d.begin_frame;
         // The presenter's runtime frames carry the F8 menu's published layer.
         register_presenter_end_frame(owner.session,d.end_frame);fn.end_frame=presenter_end_frame_with_menu;
-        if(owner.graphics_api==11&&native_shader11){
-            // Same buffered pacing as DLSS-G; native D3D11 GPU stages, no bridge.
-            auto candidate=std::make_shared<cheeky::fg::BufferedPresenter>();
-            candidate->quad_input=bool(owner.quad_capture);
-            if (owner.quad_output) candidate->quad_publish11 = [output=owner.quad_output](const auto& textures,
+        auto candidate=std::make_shared<cheeky::fg::BufferedPresenter>();
+        if (owner.quad_output) candidate->quad_publish11 = [output=owner.quad_output](const auto& textures,
                 const auto* stereo,XrSpace space,XrTime time,auto& views) {
                 cheeky::quad_publication::EyeInputs inputs{};
                 for(unsigned eye=0;eye<2;++eye){
@@ -4613,7 +4615,10 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
                     inputs[eye].image.imageRect={{0,0},{int(desc.Width),int(desc.Height)}};
                 }
                 return output->write(inputs,stereo,space,time,views);
-            };
+        };
+        if(owner.graphics_api==11&&native_shader11){
+            // Same buffered pacing as DLSS-G; native D3D11 GPU stages, no bridge.
+            candidate->quad_input=bool(owner.quad_capture);
             if(owner.quad_capture&&owner.quad_capture->d3d11)owner.quad_capture->d3d11->fg_bridge.reset();
             candidate->trace=[](const char* message) noexcept {log_startup("%s\n",message);};
             candidate->retire_chain=[session=owner.session,destroy=d.destroy_swapchain](XrSwapchain chain) noexcept {
@@ -4630,7 +4635,6 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
                 owner.quad_capture->d3d11->fg_guides->enable(bool(owner.fg));
             return {};
         }
-        auto candidate=std::make_shared<cheeky::fg::BufferedPresenter>();
         candidate->native_nr_only=native_nr_only;
         // D3D12 quad presents the composed eyes as stereo; only the D3D11
         // bridge sends raw quad planes.
@@ -4659,6 +4663,11 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
             }
         }
         if (candidate->setup(owner.session,fn,device12,queue12)) {
+            if (candidate->quad_publish11) {
+                candidate->runtime_holds_context11.store(!native_nr_only,std::memory_order_release);
+                log_startup("QUAD-OUTPUT presenter=D3D12-bridge processing=%s multiplier=%u\n",
+                    native_nr_only?"Universal-DLSS5":"Universal-DLSS5+OptiFlow",native_nr_only?1u:2u);
+            }
             candidate->set_native_frame_pending(owner.native_waits_pending!=0||owner.native_frame_begun);
             owner.fg=std::move(candidate);
             owner.fg_state=CheekyFgState::waiting_for_history;
@@ -4742,6 +4751,35 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
         warned_missing_mode_epoch=true;
         log_startup("DLSS-FG UEVR transition counter unavailable; update CheekyFoveatedDLSSRuntime.dll to enable automatic mode reactivation\n");
     }
+    const auto select_frame_owner_locked = [&](SessionState& owner,const Dispatch& dispatch) {
+        if (state) {
+            const bool allow_method = !owner.quad_output || cheeky_fg_image_only(shader_options.center_method,
+                shader_options.peripheral_method,shader_options.foveated!=0);
+            const bool quad_bridge = owner.quad_output && owner.graphics_api == 11 && nr_requested &&
+                (use_native_nr || (requested && allow_method));
+            retired=update_fg_at_frame_boundary(owner,dispatch,fg_requested_now,
+                native_shader11&&!use_native_nr&&allow_method,use_native_nr,quad_bridge);
+            if((paused_for_uevr_mode || (mode_epoch_valid && !mode_allows_fg)) && !fg_requested_now)
+                owner.fg_state=CheekyFgState::paused_rendering_mode;
+        }
+        if (owner.running && state) presenter=owner.fg;
+        if(presenter&&owner.quad_capture&&owner.quad_capture->d3d11){
+            const auto buffered=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(presenter);
+            std::lock_guard fg_lock(presenter->mx);
+            // The native D3D11 backend builds its quad guides per presented
+            // frame and shows native frames until they arrive.
+            if(buffered&&!buffered->started&&!buffered->native11){
+                if(!owner.quad_capture->d3d11->fg_guides->ready()){
+                    presenter->state=CheekyFgState::waiting_for_guides;
+                    strcpy_s(buffered->diagnostic,"Preparing four-view guides; native presentation remains active");presenter.reset();
+                }else buffered->diagnostic[0]=0;
+            }
+        }
+        if (!presenter && downstream && state) {
+            ++owner.native_waits_pending;
+            native_wait_reserved=true;
+        }
+    };
     {
         std::lock_guard lock(state_mutex);
         const auto* instance=find_instance_for_session_locked(session);
@@ -4807,45 +4845,32 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
                     replacing_source_presenter=true;
                 }
             }
-            if (state) {
-                const bool allow_method = !owner.quad_output || cheeky_fg_image_only(shader_options.center_method,
-                    shader_options.peripheral_method,shader_options.foveated!=0);
-                auto disabled=update_fg_at_frame_boundary(owner,instance->dispatch,fg_requested_now,
-                    native_shader11&&!use_native_nr&&allow_method,use_native_nr);
-                if(disabled && !retired)retired=std::move(disabled);
-                if((paused_for_uevr_mode || (mode_epoch_valid && !mode_allows_fg)) && !fg_requested_now)
-                    owner.fg_state=CheekyFgState::paused_rendering_mode;
-            }
-            if (owner.running && state) presenter=owner.fg;
-            if(presenter&&owner.quad_capture&&owner.quad_capture->d3d11){
-                const auto buffered=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(presenter);
-                std::lock_guard fg_lock(presenter->mx);
-                // The native D3D11 backend builds its quad guides per presented
-                // frame and shows native frames until they arrive.
-                if(buffered&&!buffered->started&&!buffered->native11){
-                    if(!owner.quad_capture->d3d11->fg_guides->ready()){
-                        presenter->state=CheekyFgState::waiting_for_guides;
-                        strcpy_s(buffered->diagnostic,"Preparing four-view guides; native presentation remains active");presenter.reset();
-                    }else buffered->diagnostic[0]=0;
-                }
-            }
-            if (!presenter && downstream && state) {
-                ++owner.native_waits_pending;
-                native_wait_reserved=true;
-            }
+            if (!retired) select_frame_owner_locked(owner,instance->dispatch);
         }
     }
-    // Never drain GPU work under state_mutex: callbacks that release captured
-    // color resources also take it. Retire the old presenter fully before the
-    // new presenter's first xrWaitFrame, so its GPU fences and private OpenXR
-    // swapchains are gone before a new frame is submitted.
-    if(retired) {
+    // The old presenter's runtime calls can hold the D3D11 context while
+    // looking up session state. Drain them before the replacement initializes
+    // a D3D11 bridge under state_mutex.
+    const auto drain_retired = [&](bool reset) {
+        if(!retired)return;
         if(const auto buffered=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(retired)){
-            std::lock_guard fg_lock(buffered->mx);native_time_floor=buffered->app_display_time;}
-        if(replacing_source_presenter)retired->reset();
+            std::lock_guard fg_lock(buffered->mx);native_time_floor=std::max(native_time_floor,buffered->app_display_time);}
+        if(reset)retired->reset();
         else retired->invalidate_temporal();
+        finishing_quad.reset();
+        retired.reset();
+    };
+    drain_retired(replacing_source_presenter);
+    if (replacing_source_presenter) {
+        {
+            std::lock_guard lock(state_mutex);
+            const auto* instance=find_instance_for_session_locked(session);
+            const auto owner=sessions.find(session);
+            if (!instance || owner==sessions.end()) return XR_ERROR_HANDLE_INVALID;
+            select_frame_owner_locked(owner->second,instance->dispatch);
+        }
+        drain_retired(false);
     }
-    retired.reset();
     if (presenter) {
         if(const auto native=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(presenter);native&&native->native_nr_only)
             native->native_nr_time_floor=std::max(native->native_nr_time_floor,native_time_floor);

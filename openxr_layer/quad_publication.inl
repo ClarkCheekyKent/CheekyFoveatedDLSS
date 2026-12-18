@@ -124,13 +124,16 @@ void report_publication(XrSession session, const XrCompositionLayerProjection& s
             owner.quad_published = publication;
         }
         if (!owner.vram_adapter) return;
-        mode = (owner.quad_output ? 2u : 0u) + (owner.fg_requested && owner.fg ? 1u : 0u);
+        const auto fg = std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(owner.fg);
+        const bool nr_only = fg && fg->native_nr_only;
+        const bool fg_enabled = owner.fg_requested && owner.fg && !nr_only;
+        mode = (owner.quad_output ? 2u : 0u) | (nr_only ? 4u : 0u) | (fg_enabled ? 1u : 0u);
         if (owner.vram_mode != mode) { owner.vram_mode = mode; owner.vram_frames = 0; }
         sample = ++owner.vram_frames;
         if (sample != 1 && sample != 120 && sample % 300 != 0) return;
         adapter = owner.vram_adapter;
         if (owner.quad_output) output_color = owner.quad_output->estimated_bytes.load();
-        if (const auto fg = std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(owner.fg)) {
+        if (fg) {
             if (!owner.quad_output) output_color = fg->scene_color_bytes11.load();
             std::lock_guard fg_lock(fg->mx);
             generated = fg->generated_count;
@@ -145,9 +148,9 @@ void report_publication(XrSession session, const XrCompositionLayerProjection& s
     DXGI_QUERY_VIDEO_MEMORY_INFO memory{};
     const auto result = adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory);
     log_startup("QUAD-VRAM publication=%s fg=%s sample=%u submitted_views=%u generated_total=%llu game_color_base_bytes=%llu "
-        "private_output_color_base_bytes=%llu local_usage_bytes=%llu local_budget_bytes=%llu query=0x%08x\n",
+        "private_output_color_base_bytes=%llu local_usage_bytes=%llu local_budget_bytes=%llu query=0x%08x nr_only=%u\n",
         mode & 2 ? "quad" : "stereo", mode & 1 ? "on" : "off", sample, submitted.viewCount,
-        generated, game_color, output_color, memory.CurrentUsage, memory.Budget, unsigned(result));
+        generated, game_color, output_color, memory.CurrentUsage, memory.Budget, unsigned(result), unsigned(bool(mode & 4)));
 }
 
 XrResult end_frame_with_publication(XrSession session, const XrFrameEndInfo* info, PFN_xrEndFrame next) {

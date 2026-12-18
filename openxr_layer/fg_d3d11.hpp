@@ -137,13 +137,14 @@ struct D3D11Bridge {
         if(FAILED(queue->Signal(completion.Get(),value)))return false;
         completion_serial=value;return true;
     }
-    bool wait_complete(std::uint64_t value) {
-        if(!value||completion->GetCompletedValue()>=value)return true;
+    bool wait_for12(ID3D12Fence* fence,std::uint64_t value) {
+        if(!value||fence->GetCompletedValue()>=value)return SUCCEEDED(device12->GetDeviceRemovedReason());
         HANDLE event=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!event)return false;
-        const bool good=SUCCEEDED(completion->SetEventOnCompletion(value,event))&&
+        const bool good=SUCCEEDED(fence->SetEventOnCompletion(value,event))&&
             WaitForSingleObject(event,5000)==WAIT_OBJECT_0;
         CloseHandle(event);return good&&SUCCEEDED(device12->GetDeviceRemovedReason());
     }
+    bool wait_complete(std::uint64_t value) {return wait_for12(completion.Get(),value);}
     template<class Capture> bool capture(XrSwapchain chain, ID3D11Texture2D* original, Capture&& consume) {
         auto dispatch=lock_dispatch();
         std::lock_guard lock(mutex);

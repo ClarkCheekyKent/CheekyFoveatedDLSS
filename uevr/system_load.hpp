@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <pdh.h>
 #include <pdhmsg.h>
+#include <tlhelp32.h>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -34,6 +35,8 @@ struct SystemLoadSample {
     double gpu_3d{},gpu_graphics{},gpu_compute{},gpu_flow{},gpu_copy{};
     double gpu_game_3d{},gpu_game_graphics{};           // The game's part of the first two.
     std::uint64_t vram_used{};                          // Bytes of the adapter's own memory, by every program; 0: unknown.
+    std::uint64_t pi_server_vram{};                      // Dedicated bytes attributed to pi_server.exe on this adapter.
+    bool pi_server_vram_valid{};
     double gpu_encode{};                                // Video encode engine (Virtual Desktop streaming).
     char gpu_engine[16]{};                              // Engine type of the busiest render/compute engine.
     double collect_ms{},collect_max_ms{};               // Last and worst PDH collection time.
@@ -101,18 +104,44 @@ private:
         FreeLibraryAndExitThread(self,0);
     }
     static std::uint64_t file_time(const FILETIME& t) noexcept {return (std::uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;}
-    static bool formatted(PDH_HCOUNTER counter,std::vector<unsigned char>& storage,PDH_FMT_COUNTERVALUE_ITEM_W*& items,DWORD& count) {
+    static bool formatted(PDH_HCOUNTER counter,std::vector<unsigned char>& storage,PDH_FMT_COUNTERVALUE_ITEM_W*& items,DWORD& count,
+                          DWORD format=PDH_FMT_DOUBLE|PDH_FMT_NOCAP100) {
         DWORD bytes{};count=0;
-        if(PdhGetFormattedCounterArrayW(counter,PDH_FMT_DOUBLE|PDH_FMT_NOCAP100,&bytes,&count,nullptr)!=PDH_MORE_DATA)return false;
+        if(PdhGetFormattedCounterArrayW(counter,format,&bytes,&count,nullptr)!=PDH_MORE_DATA)return false;
         storage.resize(bytes);items=reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(storage.data());
-        return PdhGetFormattedCounterArrayW(counter,PDH_FMT_DOUBLE|PDH_FMT_NOCAP100,&bytes,&count,items)==ERROR_SUCCESS;
+        return PdhGetFormattedCounterArrayW(counter,format,&bytes,&count,items)==ERROR_SUCCESS;
+    }
+    static void sample_pi_server_memory(PDH_HCOUNTER counter,LUID adapter,std::vector<unsigned char>& storage,SystemLoadSample& sample) {
+        const auto processes=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+        if(processes==INVALID_HANDLE_VALUE)return;
+        std::vector<DWORD> servers;
+        PROCESSENTRY32W entry{sizeof(entry)};
+        for(BOOL more=Process32FirstW(processes,&entry);more;more=Process32NextW(processes,&entry))
+            if(_wcsicmp(entry.szExeFile,L"pi_server.exe")==0)servers.push_back(entry.th32ProcessID);
+        CloseHandle(processes);
+        if(servers.empty())return;
+
+        PDH_FMT_COUNTERVALUE_ITEM_W* items{};DWORD count{};
+        if(!formatted(counter,storage,items,count,PDH_FMT_LARGE))return;
+        for(DWORD i=0;i<count;++i){
+            const auto& value=items[i].FmtValue;
+            if((value.CStatus!=PDH_CSTATUS_VALID_DATA&&value.CStatus!=PDH_CSTATUS_NEW_DATA)||value.largeValue<0)continue;
+            unsigned long pid{},high{},low{};
+            // Windows reports separate process entries for each adapter LUID and physical node.
+            if(swscanf_s(items[i].szName,L"pid_%lu_luid_0x%8lx_0x%8lx",&pid,&high,&low)!=3||
+               high!=static_cast<unsigned long>(adapter.HighPart)||low!=adapter.LowPart||
+               std::find(servers.begin(),servers.end(),pid)==servers.end())continue;
+            sample.pi_server_vram+=static_cast<std::uint64_t>(value.largeValue);
+            sample.pi_server_vram_valid=true;
+        }
     }
     void run() noexcept {
-        PDH_HQUERY query{};PDH_HCOUNTER cores{},engines{},memory{};
+        PDH_HQUERY query{};PDH_HCOUNTER cores{},engines{},memory{},process_memory{};
         if(PdhOpenQueryW(nullptr,0,&query)==ERROR_SUCCESS){
             if(PdhAddEnglishCounterW(query,L"\\Processor(*)\\% Processor Time",0,&cores)!=ERROR_SUCCESS)cores=nullptr;
             if(PdhAddEnglishCounterW(query,L"\\GPU Engine(*)\\Utilization Percentage",0,&engines)!=ERROR_SUCCESS)engines=nullptr;
             if(PdhAddEnglishCounterW(query,L"\\GPU Adapter Memory(*)\\Dedicated Usage",0,&memory)!=ERROR_SUCCESS)memory=nullptr;
+            if(PdhAddEnglishCounterW(query,L"\\GPU Process Memory(*)\\Dedicated Usage",0,&process_memory)!=ERROR_SUCCESS)process_memory=nullptr;
             PdhCollectQueryData(query);
         }
         FILETIME idle0{},kernel0{},user0{},created{},exited{},pkernel0{},puser0{};
@@ -154,6 +183,7 @@ private:
                 if(memory&&luid_tag[0]&&formatted(memory,storage,items,count))
                     for(DWORD i=0;i<count;++i)if(items[i].FmtValue.CStatus==ERROR_SUCCESS&&std::wcsstr(items[i].szName,luid_tag))
                         next.vram_used+=static_cast<std::uint64_t>(items[i].FmtValue.doubleValue);
+                if(process_memory&&luid_tag[0])sample_pi_server_memory(process_memory,adapter,storage,next);
                 if(engines&&formatted(engines,storage,items,count)){
                     // Engine key: everything after "luid_", e.g. luid_..._phys_0_eng_0_engtype_3D.
                     std::map<std::wstring,std::pair<double,double>> per_engine; // total, game

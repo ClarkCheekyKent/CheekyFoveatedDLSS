@@ -533,6 +533,11 @@ while FG is off. At VR session start, Cheeky reads the saved **Frame Gen →
 Periphery → Scale** for the wide views. The scale applies to both dimensions.
 The focus views use the pixels in their source crop. Each view is capped by
 the runtime's maximum. For generated frames, use **Optiflow** at **2×**.
+For DLSS 5 with quad publication, use the **Headset image** processing order.
+With Frame Gen off, Cheeky processes and publishes each native frame. With
+2× Optiflow on, DLSS 5 runs before interpolation. Both modes use the D3D12
+bridge and submit through the same four Pimax swapchains. The
+`QUAD-OUTPUT presenter=D3D12-bridge` log shows which mode is selected.
 
 For the VRAM comparison, relaunch for each combination of stereo or quad
 publication and FG on or off. Keep the scene, render resolution, and refresh
@@ -541,6 +546,12 @@ has settled. `local_usage_bytes` is the game's process-local DXGI VRAM usage,
 including allocations made there by the runtime. The color byte counts are
 estimates for the app and publication swapchain images. Check that `submitted_views`
 is 2 or 4 as expected and that `generated_total` is rising in the FG runs.
+
+In the game's `CheekyFoveatedDLSS-OpenXR.log`, each `SYSTEM load` line also
+records `pi_server_vram_bytes`, the dedicated GPU memory Windows attributes
+to the Pimax server on the game's graphics adapter. Use samples with
+`pi_server_vram_valid=1`. The per-process figures may share textures, so
+compare `vram_total_used_mb` for the GPU total.
 
 DLSS-vector methods need captured game inputs: simple warping uses motion vectors and
 previous/current color; bidirectional interpolation also uses depth history and

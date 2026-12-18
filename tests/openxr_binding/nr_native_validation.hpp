@@ -3,11 +3,16 @@
 struct NativeNrBackendFixture final : cheeky::fg::FrameBackend {
     cheeky::fg::BufferedPresenter& owner;
     unsigned processed{},generated{},published{};bool fail{};
+    std::array<cheeky::fg::Image,2> source{};
+    std::unique_ptr<cheeky::fg::FrameBackend> output;
     explicit NativeNrBackendFixture(cheeky::fg::BufferedPresenter& p):owner(p){}
     bool ready(std::uint64_t) const override{return true;}
     cheeky::fg::CaptureOutcome capture(const std::shared_ptr<cheeky::fg::BufferedNative>& job,
         const XrCompositionLayerProjection* projection,bool,const CheekyFgPair*,std::uint64_t(*)(unsigned)) override {
-        for(unsigned eye=0;eye<2;++eye){job->color[eye]=std::make_shared<cheeky::fg::TransportImage>();job->views[eye]=projection->views[eye];}
+        for(unsigned eye=0;eye<2;++eye){
+            job->color[eye]=source[eye]?source[eye]:std::make_shared<cheeky::fg::TransportImage>();
+            job->views[eye]=projection->views[eye];
+        }
         return cheeky::fg::CaptureOutcome::captured;
     }
     cheeky::fg::GenerationOutcome generate(const std::shared_ptr<cheeky::fg::BufferedNative>&,
@@ -17,12 +22,14 @@ struct NativeNrBackendFixture final : cheeky::fg::FrameBackend {
         const std::shared_ptr<cheeky::fg::BufferedNative>& job,cheeky::fg::BufferedPair&) override {
         ++processed;job->universal_nr=!fail;return !fail;
     }
-    bool publish(const cheeky::fg::BufferedPair&,const std::array<cheeky::fg::Image,2>&,
-        std::array<XrCompositionLayerProjectionView,2>& views,cheeky::fg::FrameLayers&,bool generated_frame) override {
+    bool publish(const cheeky::fg::BufferedPair& pair,const std::array<cheeky::fg::Image,2>& images,
+        std::array<XrCompositionLayerProjectionView,2>& views,cheeky::fg::FrameLayers& layers,bool generated_frame) override {
         check(!generated_frame,"Native NR must never publish an interpolated image");++published;
+        if(output)return output->publish(pair,images,views,layers,generated_frame);
         for(auto& v:views)v.subImage.swapchain=h<XrSwapchain>(950);return true;
     }
-    void retire() override{}void finish_generation() override{}
+    void retire() override{if(output)output->retire();}
+    void finish_generation() override{if(output)output->finish_generation();}
     void retire_guides(cheeky::fg::BufferedNative&) override{}void discard_captures(bool) override{}
     void reset_generation() override{}void reset_statistics(bool) override{}
     cheeky::fg::GenerationStatus generation_status() const override{return {};}

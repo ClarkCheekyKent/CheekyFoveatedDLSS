@@ -1226,6 +1226,7 @@ void diagnostic_lifetime_test() {
 #endif
 #include "quad_capture_validation.hpp"
 #include "quad_version_validation.hpp"
+#include "nr_native_validation.hpp"
 #include "quad_capture_d3d11_validation.hpp"
 #include "quad_role_mapping_validation.hpp"
 #include "fg_shader11_validation.hpp"
@@ -1239,7 +1240,6 @@ void diagnostic_lifetime_test() {
 #include "stereo_alignment_validation.hpp"
 #include "submission_diagnostics_validation.hpp"
 #include "color_scale_bias_validation.hpp"
-#include "nr_native_validation.hpp"
 int main(int argc,char** argv) {
     std::cout.setf(std::ios::unitbuf);
     try {

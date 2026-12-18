@@ -12,8 +12,12 @@
         XrSpace,XrTime,QuadViews11&)> quad_publish11;
     std::array<Image,2> quad_resolved11;
     std::array<std::uint64_t,2> quad_resolved_ids11{};
+    std::array<D3D11Bridge::Image,2> quad_bridge_eyes;
+    std::uint64_t quad_bridge_failures{};
     std::atomic<std::uint64_t> scene_color_bytes11{};
     bool publish_quad11(const Pair&,const std::array<Image,2>&,const XrCompositionLayerProjectionView*,
+        XrTime,QuadViews11&,FrameLayers&);
+    bool publish_bridged_quad11(const Pair&,const std::array<Image,2>&,const XrCompositionLayerProjectionView*,
         XrTime,QuadViews11&,FrameLayers&);
     bool capture_composed11(XrSwapchain sc,ID3D11Texture2D* source,DXGI_FORMAT format);
     bool prepare_native11(Native& job,const XrCompositionLayerProjection* projection,bool inference_slot);

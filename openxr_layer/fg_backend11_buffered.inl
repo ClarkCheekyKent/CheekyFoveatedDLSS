@@ -41,6 +41,7 @@ inline bool BufferedPresenter::capture_native11(XrSwapchain sc,ID3D11Texture2D* 
 
 inline bool BufferedPresenter::publish_quad11(const Pair& pair,const std::array<Image,2>& images,
     const XrCompositionLayerProjectionView* stereo,XrTime time,QuadViews11& views,FrameLayers& layers) {
+    if(!native11)return publish_bridged_quad11(pair,images,stereo,time,views,layers);
     std::vector<std::pair<ID3D11Texture2D*,Image>> resolve;
     std::array<ID3D11Texture2D*,2> textures{};
     for(unsigned eye=0;eye<2;++eye){

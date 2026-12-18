@@ -348,7 +348,12 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
     void finish_application_frame() noexcept {
         // A following xrWaitFrame may overlap the preceding xrEndFrame.
         // Preserve its presenter until every accepted application frame ends.
-        std::unique_lock lock(mx);changed.wait(lock,[&]{return stopping||(native_nr_only?!native_nr_ending:waited==ended);});
+        std::unique_lock lock(mx);
+        changed.wait(lock,[&]{
+            if(stopping)return true;
+            if(native_nr_only)return !native_nr_ending&&(!quad_publish11||begun<=ended);
+            return waited==ended;
+        });
     }
     void runtime_failure(const char* stage,XrResult result) noexcept {
         std::lock_guard lock(mx);

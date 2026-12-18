@@ -44,7 +44,7 @@ inline bool BufferedPresenter::setup(XrSession s,const XrFns& f,ID3D12Device* de
     upload_order_fence.Reset();upload_order_value=0;
     // XrFns then forward image waits/releases without a game-queue handoff, so
     // the presenter must not fall back to uploading on the game queue.
-    if(runtime_queue&&FAILED(dev->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&upload_order_fence))))return false;
+    if((runtime_queue||quad_publish11)&&FAILED(dev->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&upload_order_fence))))return false;
     if(runtime_queue&&trace)trace("Runtime queue: presenter uploads on runtime queue (GPU waits on capture/FG/NR fences; direct XR output off)");
     return producer.initialize(dev,q)&&output.initialize(dev,q)&&uploads.initialize(dev,runtime_queue?runtime_queue.Get():q);
 }
@@ -104,6 +104,8 @@ inline void BufferedPresenter::measure_presenter_memory() {
     const auto now=GetTickCount64();if(now<next_presenter_memory)return;
     CheekyFgMemory value;fg_memory::Collector collect(device.Get());
     value.categories[fg_memory::upload_pool]=uploads.memory(collect);
+    for(const auto& eye:quad_bridge_eyes)
+        collect.add(value.categories[fg_memory::upload_pool],eye.shared12.Get());
     for(const auto& chain:scene_chains)for(const auto& image:chain.images)
         collect.add(value.categories[fg_memory::swapchain_native],image.texture);
     for(const auto& chain:scene_chains)for(const auto& image:chain.images11)
@@ -224,7 +226,7 @@ inline bool BufferedPresenter::capture(XrSwapchain sc,unsigned,ID3D12Resource* o
     capture_tokens[sc]=token;capture_frames[sc]=stamp.render_frame;capture_times[sc]=captured_at;capture_ready[sc]=ready_stamp;return true;
 }
 
-inline bool BufferedPresenter::ensure_chain(Chain& chain,const Image& image,bool scene) {
+inline D3D12_RESOURCE_DESC publication_desc(const Image& image,bool scene) {
     auto d=image->texture->GetDesc();
     if(image->presentation_format!=DXGI_FORMAT_UNKNOWN)d.Format=image->presentation_format;
     if(scene){
@@ -232,6 +234,11 @@ inline bool BufferedPresenter::ensure_chain(Chain& chain,const Image& image,bool
         const bool srgb=srgb_color(d.Format);d.Format=inference_color_format(d.Format);
         if(srgb&&d.Format==DXGI_FORMAT_R8G8B8A8_UNORM)d.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
     }
+    return d;
+}
+
+inline bool BufferedPresenter::ensure_chain(Chain& chain,const Image& image,bool scene) {
+    auto d=publication_desc(image,scene);
     const auto target_key=direct_target_key(unsigned(d.Width),d.Height,inference_color_format(d.Format));
     // Direct output writes XR images on the generation queue; the runtime's
     // own queue is not ordered behind it.
@@ -405,6 +412,7 @@ struct BufferedBackend12 final : FrameBackend {
     void begin_application_frame(bool measure) override {application_timer.begin(owner.producer,measure);}
     ApplicationTiming application_timing() const override {return application_timer.sample();}
     unsigned maximum_multiplier(const BufferedNative& frame) const override {
+        if(owner.quad_publish11)return 2u;
         const auto* payload=guides12(frame);
         return payload&&cheeky_fg_needs_ngx(payload->pair)?std::min(4u,owner.worker.max_generated_frames+1):4u;
     }
@@ -430,7 +438,7 @@ struct BufferedBackend12 final : FrameBackend {
         owner.subimages(job->layers,[&](XrSwapchainSubImage& sub){next_plans[sub.swapchain].full_required=true;return true;});
         owner.capture_plans=std::move(next_plans);
         job->latency_diagnostics=owner.latency_diagnostics!=0;
-        job->direct_output_mode=owner.quad_input||owner.runtime_queue?0u:owner.direct_output_mode.load();
+        job->direct_output_mode=owner.quad_input||owner.quad_publish11||owner.runtime_queue?0u:owner.direct_output_mode.load();
         auto* c=owner.producer.begin(job->id,true);
         if(!c){
             if(inference_slot&&hookless_complete)hookless_complete(0);
@@ -611,7 +619,7 @@ struct BufferedBackend12 final : FrameBackend {
         const std::shared_ptr<BufferedNative>& job,BufferedPair& pair,
         bool& reset_history,std::uint64_t& logged_samples,
         std::shared_ptr<BufferedDirectRequest>& direct_job) override {
-        pair.generated_count=std::clamp(job->multiplier,2u,4u)-1;
+        pair.generated_count=std::clamp(job->multiplier,2u,owner.quad_publish11?2u:4u)-1;
         GenerationOutcome total{true,true,false};
         for(unsigned index=0;index<pair.generated_count;++index){
             pair.generated_index=index;
@@ -925,7 +933,7 @@ struct BufferedBackend12 final : FrameBackend {
     bool publish(const BufferedPair& pair,const std::array<Image,2>& images,
         std::array<XrCompositionLayerProjectionView,2>& views,FrameLayers& layers,bool generated) override {
         std::vector<std::pair<Chain*,Image>> batch;
-        for(unsigned eye=0;eye<2;++eye) {
+        for(unsigned eye=0;eye<2&&!owner.quad_publish11;++eye) {
             auto& chain=owner.scene_chains[eye];
             if(!(generated&&pair.direct_xr)){if(!owner.ensure_chain(chain,images[eye],true))return false;batch.push_back({&chain,images[eye]});}
             views[eye].type=XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;views[eye].next=nullptr;
@@ -978,5 +986,65 @@ struct BufferedBackend12 final : FrameBackend {
     bool service_direct_output(double position,BufferedPair& result) override {return owner.service_direct_output(position,result);}
     bool supports_direct_output() const override {return !owner.interop11&&!owner.runtime_queue;}
 };
+
+inline bool BufferedPresenter::publish_bridged_quad11(const Pair& pair,const std::array<Image,2>& images,
+    const XrCompositionLayerProjectionView* stereo,XrTime time,QuadViews11& views,FrameLayers& layers) {
+    if(!interop11)return false;
+    const auto failed=[&](const char* reason) {
+        const auto count=++quad_bridge_failures;
+        if(trace&&(count<=4||(count&(count-1))==0))trace(reason);
+        return false;
+    };
+    struct Upload {DXGI_FORMAT format;Image source;};
+    std::array<Upload,2> sources{};
+    std::array<ID3D11Texture2D*,2> textures{};
+    for(unsigned eye=0;eye<2;++eye){
+        if(!images[eye]||!images[eye]->texture)return false;
+        const auto desc=publication_desc(images[eye],true);
+        auto& bridge_eye=quad_bridge_eyes[eye];
+        D3D11_TEXTURE2D_DESC old{};
+        if(bridge_eye.shared11)bridge_eye.shared11->GetDesc(&old);
+        if(old.Width!=desc.Width||old.Height!=desc.Height||old.Format!=desc.Format){
+            D3D11_TEXTURE2D_DESC shared{};
+            shared.Width=unsigned(desc.Width);shared.Height=desc.Height;shared.MipLevels=shared.ArraySize=1;
+            shared.Format=desc.Format;shared.SampleDesc.Count=1;
+            D3D11Bridge::Image replacement;
+            if(!interop11->image11(shared,replacement))
+                return failed("QUAD-OUTPUT D3D12 bridge could not allocate a shared eye texture");
+            bridge_eye=std::move(replacement);
+        }
+        sources[eye]={desc.Format,images[eye]};
+        textures[eye]=bridge_eye.shared11.Get();
+    }
+    auto* commands=uploads.begin(ticks);
+    if(!commands)return failed("QUAD-OUTPUT D3D12 bridge has no available upload context");
+    for(unsigned eye=0;eye<2;++eye)if(!uploads.record_upload(*commands,sources[eye].source,
+        quad_bridge_eyes[eye].shared12.Get(),sources[eye].format,false,D3D12_RESOURCE_STATE_COMMON)){
+        commands->list->Close();
+        return failed("QUAD-OUTPUT D3D12 bridge could not prepare an eye upload");
+    }
+    if(!order_uploads(sources)){
+        commands->list->Close();
+        return failed("QUAD-OUTPUT D3D12 bridge could not order the eye upload");
+    }
+    std::uint64_t ticket{};
+    if(!uploads.execute(*commands,ticket))
+        return failed("QUAD-OUTPUT D3D12 bridge could not submit the eye upload");
+    // Do not hold the game context or the dispatch gate while D3D12 finishes.
+    if(!interop11->wait_for12(uploads.fence.Get(),ticket))
+        return failed("QUAD-OUTPUT D3D12 bridge eye upload did not complete");
+    std::array<XrCompositionLayerProjectionView,2> auxiliary_views{};
+    if(!backend->publish(pair,images,auxiliary_views,layers,false))return false;
+    auto dispatch=interop11->lock_dispatch();
+    const bool published=quad_publish11(textures,stereo,pair.space,time,views);
+    // The next bridge upload must follow the D3D11 quad draws, including if
+    // a draw was recorded but the runtime rejected a subsequent release.
+    std::lock_guard lock(interop11->mutex);
+    if(!interop11->from11()){
+        quad_bridge_eyes={};
+        return failed("QUAD-OUTPUT D3D12 bridge could not fence the quad draws");
+    }
+    return published;
+}
 
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include <d3d11sdklayers.h>
+#include <future>
 namespace {
 struct Quad11Chain {Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;bool acquired{},waited{};};
 std::unordered_map<XrSwapchain,Quad11Chain> quad11_chains;
@@ -246,6 +247,112 @@ void quad_publication_d3d11_validation() {
         check(extent.width == expected_size && extent.height == expected_size, "Periphery scale affects only the wide views");
     }
     check(output->estimated_bytes == 2ull * (12 * 12 + 6 * 6) * 4, "Scaled quad bytes include the full focus crop");
+    {
+        using namespace cheeky::fg;
+        session.running=true;
+        session.view_configuration=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+        session.quad_output=output;
+        d.wait_frame=[](XrSession,const XrFrameWaitInfo*,XrFrameState* frame) -> XrResult {
+            frame->predictedDisplayTime=700;frame->predictedDisplayPeriod=11;frame->shouldRender=XR_TRUE;
+            return XR_SUCCESS;
+        };
+        d.begin_frame=[](XrSession,const XrFrameBeginInfo*) -> XrResult {return XR_SUCCESS;};
+        d.end_frame=quad11_end;
+        update_fg_at_frame_boundary(session,d,true);
+        check(!session.fg,"Quad publication rejects other D3D12 FG modes");
+        update_fg_at_frame_boundary(session,d,true,false,false,true);
+        const auto buffered=std::dynamic_pointer_cast<BufferedPresenter>(session.fg);
+        check(buffered&&buffered->interop11&&buffered->quad_publish11&&!buffered->native11,
+            "The combined mode selects a D3D12 bridge and quad output");
+        const auto capture_eyes=[&](BufferedPresenter& presenter) {
+            std::array<Image,2> eyes{};
+            check(presenter.interop11->capture(h<XrSwapchain>(501),packed.Get(),[&](ID3D12Resource* shared){
+                auto* commands=presenter.producer.begin();
+                if(!commands)return false;
+                const auto captured=presenter.producer.copy(*commands,shared,D3D12_RESOURCE_STATE_COMMON,DXGI_FORMAT_R8G8B8A8_UNORM);
+                if(!captured){commands->list->Close();return false;}
+                for(unsigned eye=0;eye<2;++eye)eyes[eye]=presenter.producer.crop(*commands,captured,{{8,4},{24,24}},eye);
+                std::uint64_t ticket{};
+                return presenter.producer.execute(*commands,ticket)&&eyes[0]&&eyes[1];
+            }),"Capture a stereo pair into D3D12");
+            return eyes;
+        };
+        auto& presenter=*buffered;
+        auto eyes=capture_eyes(presenter);
+        std::array<XrSwapchain,4> chains{};
+        for(unsigned i=0;i<4;++i)chains[i]=views[i].subImage.swapchain;
+        BufferedPair pair;
+        FrameLayers layers;
+        check(presenter.publish_quad11(pair,eyes,stereo.data(),500,views,layers),"Publish D3D12 native eyes into four runtime views");
+        const auto shared=presenter.quad_bridge_eyes[0].shared11;
+        std::swap(eyes[0],eyes[1]);
+        check(presenter.publish_quad11(pair,eyes,stereo.data(),600,views,layers),"Publish later D3D12 eyes through the same bridge");
+        check(quad11_chains.size()==4&&presenter.quad_bridge_eyes[0].shared11.Get()==shared.Get(),
+            "Bridged frames reuse the staging pair and do not allocate stereo swapchains");
+        constexpr uint32_t expected[]{0xff00ff00,0xff0000ff,0xff00ffff,0xffff0000};
+        for(unsigned i=0;i<4;++i){
+            check(views[i].subImage.swapchain==chains[i],"Bridged frames reuse the session's four quad swapchains");
+            const auto& texture=quad11_chains.at(chains[i]).texture;
+            texture->GetDesc(&desc);
+            desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            ComPtr<ID3D11Texture2D> staging;
+            check(SUCCEEDED(device->CreateTexture2D(&desc,nullptr,&staging)),"Bridged quad readback texture");
+            context->CopyResource(staging.Get(),texture.Get());
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            check(SUCCEEDED(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped)),"Bridged quad readback");
+            const auto pixel=*static_cast<const uint32_t*>(mapped.pData);
+            context->Unmap(staging.Get(),0);
+            check(pixel==expected[i],"Bridged quad draws sample the new source in the correct eye and crop");
+        }
+        update_fg_at_frame_boundary(session,d,false);
+        check(!session.fg&&quad11_chains.size()==4,"Disabling FG leaves the session's quad output active");
+
+        update_fg_at_frame_boundary(session,d,true,false,true,true);
+        const auto native=std::dynamic_pointer_cast<BufferedPresenter>(session.fg);
+        check(native&&native->native_nr_only&&native->interop11&&native->quad_publish11,
+            "DLSS 5 alone selects the native-cadence quad bridge");
+        auto nr=std::make_unique<NativeNrBackendFixture>(*native);
+        const auto* model=nr.get();
+        nr->source=capture_eyes(*native);
+        nr->output=std::move(native->backend);
+        native->backend=std::move(nr);
+        static unsigned native_ends{};
+        native_ends=0;
+        native->xr.end_frame=[](XrSession,const XrFrameEndInfo* end) -> XrResult {
+            if(end->displayTime!=700||end->layerCount!=1)return XR_ERROR_VALIDATION_FAILURE;
+            const auto* projection=reinterpret_cast<const XrCompositionLayerProjection*>(end->layers[0]);
+            if(projection->viewCount!=4)return XR_ERROR_VALIDATION_FAILURE;
+            for(unsigned i=0;i<4;++i){
+                const auto& sub=projection->views[i].subImage;
+                const auto chain=quad11_chains.find(sub.swapchain);
+                const auto expected_extent=i<2?12:6;
+                if(chain==quad11_chains.end()||chain->second.acquired||sub.imageRect.extent.width!=expected_extent)
+                    return XR_ERROR_VALIDATION_FAILURE;
+            }
+            ++native_ends;
+            return XR_SUCCESS;
+        };
+        XrFrameState native_frame{XR_TYPE_FRAME_STATE};
+        check(native->wait_frame(nullptr,&native_frame)==XR_SUCCESS&&native_frame.predictedDisplayPeriod==11,
+            "DLSS 5 quad mode keeps the runtime frame period");
+        check(native->begin_frame(nullptr)==XR_SUCCESS,"DLSS 5 quad mode begins one native frame");
+        XrCompositionLayerProjection scene{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+        scene.viewCount=2;scene.views=stereo.data();
+        scene.space=h<XrSpace>(701);
+        sessions[handle].instance=instance;
+        sessions.at(handle).calibration_local_space=scene.space;
+        const auto* header=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&scene);
+        XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
+        end.displayTime=native_frame.predictedDisplayTime;end.layerCount=1;end.layers=&header;
+        auto finishing=std::async(std::launch::async,[&]{native->finish_application_frame();});
+        const bool held=finishing.wait_for(std::chrono::milliseconds(20))==std::future_status::timeout;
+        const auto result=native->end_frame(&end,{},&scene);
+        finishing.get();
+        check(held,"Switching modes waits for the native DLSS 5 quad frame to finish");
+        check(result==XR_SUCCESS&&native_ends==1&&model->processed==1&&model->generated==0&&!native->started&&
+            quad11_chains.size()==4,"DLSS 5 alone processes and submits one native frame through the existing quad swapchains");
+        update_fg_at_frame_boundary(session,d,false);
+    }
     session.running = true;
     session.quad_output = output;
     sessions.insert_or_assign(handle, std::move(session));
@@ -262,6 +369,6 @@ void quad_publication_d3d11_validation() {
     sessions.erase(handle);
     output.reset();
     quad11_device = nullptr;
-    std::cout << "PASS native D3D11 quad publication, view order, pixels, array slices, bytes and wait recovery (WARP)\n";
+    std::cout << "PASS native and D3D12-bridged quad publication, view order, pixels, reuse and wait recovery (WARP)\n";
 }
 }
