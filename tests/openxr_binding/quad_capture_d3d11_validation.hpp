@@ -7,8 +7,11 @@ std::unordered_map<XrSwapchain,Quad11Chain> quad11_chains;
 ID3D11Device* quad11_device{};
 unsigned quad11_ends{},quad11_acquires{};
 XrResult quad11_wait_result=XR_SUCCESS;
+int quad11_create_fail_after=-1;
 std::array<XrSwapchain,2> quad11_submitted{};
 XrResult XRAPI_CALL quad11_create(XrSession,const XrSwapchainCreateInfo* info,XrSwapchain* chain) {
+    if(quad11_create_fail_after==0){quad11_create_fail_after=-1;return XR_ERROR_RUNTIME_FAILURE;}
+    if(quad11_create_fail_after>0)--quad11_create_fail_after;
     D3D11_TEXTURE2D_DESC desc{};desc.Width=info->width;desc.Height=info->height;desc.ArraySize=info->arraySize;desc.MipLevels=1;
     // OpenXR may expose a typed SRGB view backed by a typeless image.
     desc.Format=info->format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB?DXGI_FORMAT_R8G8B8A8_TYPELESS:static_cast<DXGI_FORMAT>(info->format);
@@ -234,8 +237,10 @@ void quad_publication_d3d11_validation() {
         context->Unmap(readback.Get(), 0);
     }
     for (auto& input : inputs) input.image.imageRect.extent = {24, 24};
-    check(output->write(inputs, stereo.data(), XR_NULL_HANDLE, 300, views) && quad11_chains.size() == 4,
-        "Changing source resolution replaces the four output chains without retaining old chains");
+    check(output->write(inputs, stereo.data(), XR_NULL_HANDLE, 300, views) && quad11_chains.size() == 8,
+        "Changing source resolution retains the old chains until the GPU retires their draws");
+    output->collect_retired(true);
+    check(quad11_chains.size() == 4, "Completed quad chains retire after resizing");
     check(output->estimated_bytes == 2ull * (24 * 20 + 6 * 6) * 4, "Quad bytes follow the new source size");
     output.reset();
     check(quad11_chains.empty(), "Quad output swapchains retired");
@@ -247,6 +252,31 @@ void quad_publication_d3d11_validation() {
         check(extent.width == expected_size && extent.height == expected_size, "Periphery scale affects only the wide views");
     }
     check(output->estimated_bytes == 2ull * (12 * 12 + 6 * 6) * 4, "Scaled quad bytes include the full focus crop");
+    std::array<XrSwapchain,4> initial{};
+    for(unsigned i=0;i<4;++i)initial[i]=views[i].subImage.swapchain;
+    output->requested_wide_percent=25;
+    quad11_create_fail_after=1;
+    check(output->write(inputs,stereo.data(),XR_NULL_HANDLE,410,views)&&quad11_chains.size()==4,
+        "Failure to allocate the right wide view keeps the old set usable");
+    for(unsigned i=0;i<4;++i)check(views[i].subImage.swapchain==initial[i],"No partial live resize after allocation failure");
+    output->requested_wide_percent=75;
+    check(output->write(inputs,stereo.data(),XR_NULL_HANDLE,420,views)&&quad11_chains.size()==6,
+        "A new scale retries immediately and replaces only the wide pair");
+    for(unsigned i=0;i<4;++i){
+        const auto& sub=views[i].subImage;
+        const int size=i<2?18:6;
+        check(sub.imageRect.extent.width==size&&sub.imageRect.extent.height==size&&
+            (sub.swapchain==initial[i])==(i>=2),"Live scale changes both dimensions of both wide views and reuses focus chains");
+    }
+    output->collect_retired(true);
+    check(quad11_chains.size()==4,"Live resize releases the previous wide pair after GPU completion");
+    output->requested_wide_percent=25;
+    check(output->write(inputs,stereo.data(),XR_NULL_HANDLE,430,views)&&output->estimated_bytes==4ull*6*6*4,
+        "Switching to 25 percent live reduces the wide allocation");
+    output->collect_retired(true);
+    output->requested_wide_percent=50;
+    check(output->write(inputs,stereo.data(),XR_NULL_HANDLE,440,views),"Reapply the original scale in the same session");
+    output->collect_retired(true);
     {
         using namespace cheeky::fg;
         session.running=true;

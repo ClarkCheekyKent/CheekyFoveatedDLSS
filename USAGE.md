@@ -529,9 +529,10 @@ In Cheeky Companion, select Zero Caliber 2 and open **Headset → Quad views**.
 Enable **Allow quad-view publication if supported** and restart the game with
 Pimax OpenXR and Pimax Quad Views enabled. The game renders stereo. Cheeky
 publishes two wide views and two fixed focus views to the runtime, including
-while FG is off. At VR session start, Cheeky reads the saved **Frame Gen →
-Periphery → Scale** for the wide views. The scale applies to both dimensions.
-The focus views use the pixels in their source crop. Each view is capped by
+while FG is off. The publication toggle applies when the game starts a VR
+session. Change **Frame Gen → Periphery → Scale** during play to resize the
+wide views in both dimensions, including with FG off. The focus views use
+the pixels in their source crop. Each view is capped by
 the runtime's maximum. For generated frames, use **Optiflow** at **2×**.
 For DLSS 5 with quad publication, use the **Headset image** processing order.
 With Frame Gen off, Cheeky processes and publishes each native frame. With

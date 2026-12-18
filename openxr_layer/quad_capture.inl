@@ -55,7 +55,7 @@ XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEnumerateViewConfigurations(XrInstance i
     };
     {std::lock_guard lock(state_mutex);auto it=instances.find(instance);if(it==instances.end())return finish(XR_ERROR_HANDLE_INVALID);
         dispatch=it->second.dispatch;enabled=it->second.quad_capture_enabled;prefer_quad=it->second.quad_capture_prefer_quad;
-        stereo_application=it->second.quad_output_requested;}
+        stereo_application=it->second.quad_output_host;}
     if(!dispatch.enumerate_view_configurations)return finish(XR_ERROR_FUNCTION_UNSUPPORTED);
     if(!enabled&&!stereo_application)return finish(dispatch.enumerate_view_configurations(instance,system,capacity,count,output));
     uint32_t n{};auto result=dispatch.enumerate_view_configurations(instance,system,0,&n,nullptr);if(XR_FAILED(result))return finish(result);

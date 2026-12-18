@@ -766,7 +766,7 @@ void note_runtime_queue_counters_locked(SessionState& session) noexcept {
 struct InstanceState {
     bool quad_capture_enabled{};
     bool quad_capture_prefer_quad{};
-    bool quad_output_requested{}, quad_output_extension{};
+    bool quad_output_host{}, quad_output_extension{};
     bool msfs_version_bridge{};
     XrInstance instance{XR_NULL_HANDLE};
     Dispatch dispatch{};
@@ -2771,8 +2771,9 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
     start_layer_host();
 
     const auto next_gipa = layer_info->nextInfo->nextGetInstanceProcAddr;
-    const bool quad_output_requested = quad_publication_requested();
-    bool quad_output_extension = quad_output_requested &&
+    // Enabling the extension at instance creation allows the next VR session
+    // to pick up the toggle even when the first session used stereo.
+    bool quad_output_extension = zero_caliber_publication_host() &&
         extension_availability(next_gipa, XR_VARJO_QUAD_VIEWS_EXTENSION_NAME) != ExtensionAvailability::absent;
     const bool msfs_capture_host=msfs_quad_version_bridge_host();
     const bool prefer_quad_host=msfs_capture_host||dcs_quad_capture_host();
@@ -2914,7 +2915,6 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
     state.instance = *instance;
     state.quad_capture_enabled = quad_requested;
     state.quad_capture_prefer_quad = quad_requested&&prefer_quad_host;
-    state.quad_output_requested = quad_output_requested;
     state.quad_output_extension = quad_output_extension || downstream_api >= XR_MAKE_VERSION(1,1,0);
     state.msfs_version_bridge = msfs_version_bridge;
     state.il2_input_compatibility = il2_host();
@@ -2935,6 +2935,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
             state.runtime_name = properties.runtimeName;
         }
     }
+    state.quad_output_host = zero_caliber_publication_host() && runtime_needs_context11(state.runtime_name);
     static_cast<void>(create_gaze_action(state));
     static_cast<void>(create_menu_actions(state));
 
@@ -3428,7 +3429,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginSession(
     std::shared_ptr<cheeky::quad_publication::Output11> quad_output;
     Microsoft::WRL::ComPtr<IDXGIAdapter3> vram_adapter;
     XrSessionBeginInfo forwarded{};
-    const auto wide_percent = zero_caliber_publication_host() ? quad_publication_wide_percent() : 100u;
+    const bool quad_output_requested = quad_publication_requested();
+    const auto wide_percent = quad_output_requested ? quad_publication_wide_percent() : 100u;
     log_startup("QUAD-CAPTURE begin_request session=%p app_configuration=%d\n",session,info?int(info->primaryViewConfigurationType):-1);
     const auto rejected=[&](XrResult result){log_startup("QUAD-CAPTURE begin_rejected session=%p app_configuration=%d result=%d stage=provider_preflight\n",
         session,info?int(info->primaryViewConfigurationType):-1,int(result));return result;};
@@ -3441,7 +3443,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginSession(
         if (zero_caliber_publication_host() && owner.graphics_api == 11) {
             vram_adapter = cheeky::quad_publication::adapter_for(static_cast<ID3D11Device*>(owner.graphics_device));
             if (info && info->primaryViewConfigurationType == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO &&
-                instance->quad_output_requested && instance->quad_output_extension && runtime_needs_context11(instance->runtime_name)) {
+                quad_output_requested && instance->quad_output_extension && instance->quad_output_host) {
                 quad_output = prepare_quad_output11(instance->instance, instance->dispatch, owner, wide_percent);
                 if (quad_output) {
                     forwarded = *info;
@@ -3449,7 +3451,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginSession(
                 }
             }
             log_startup("QUAD-OUTPUT requested=%u preflight=%u runtime=%s\n",
-                unsigned(instance->quad_output_requested), unsigned(bool(quad_output)), instance->runtime_name.c_str());
+                unsigned(quad_output_requested), unsigned(bool(quad_output)), instance->runtime_name.c_str());
         }
         if(info && cheeky::quad_capture::is_quad(info->primaryViewConfigurationType)) {
             if(!instance->quad_capture_enabled)return rejected(XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED);
@@ -4708,6 +4710,12 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
     // latched here, so one application frame keeps the same cadence throughout.
     CheekyFgControl control;
     const auto runtime=GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll");
+    unsigned live_quad_wide_percent{};
+    if (runtime && zero_caliber_publication_host()) {
+        const auto query = reinterpret_cast<CheekyFgStorageOptionsFn>(GetProcAddress(runtime,"CheekyFG_GetStorageOptionsV1"));
+        CheekyFgStorageOptions options;
+        if (query && query(&options)) live_quad_wide_percent = options.peripheral_percent;
+    }
     const auto get_control=runtime?reinterpret_cast<CheekyFgControlFn>(GetProcAddress(runtime,"CheekyFG_GetControl")):nullptr;
     const bool requested=get_control && get_control(&control) && control.enabled;
     CheekyNrUniversalOptionsV1 nr_options;
@@ -4753,6 +4761,8 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
     }
     const auto select_frame_owner_locked = [&](SessionState& owner,const Dispatch& dispatch) {
         if (state) {
+            if (owner.quad_output && live_quad_wide_percent)
+                owner.quad_output->requested_wide_percent.store(live_quad_wide_percent,std::memory_order_relaxed);
             const bool allow_method = !owner.quad_output || cheeky_fg_image_only(shader_options.center_method,
                 shader_options.peripheral_method,shader_options.foveated!=0);
             const bool quad_bridge = owner.quad_output && owner.graphics_api == 11 && nr_requested &&

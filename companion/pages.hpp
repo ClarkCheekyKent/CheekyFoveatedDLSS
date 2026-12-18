@@ -174,6 +174,7 @@ inline bool quad_fg(V v) { return is_on(v, fact::quad_fg); }
 inline bool not_quad_fg(V v) { return !quad_fg(v); }
 // With separate center views, the outer ones always are the periphery.
 inline bool fg_foveated(V v) { return is_on(v, "FgFoveated") || quad_fg(v); }
+inline bool fg_periphery_scale(V v) { return fg_foveated(v) || is_on(v, "QuadPublication"); }
 inline bool fg_region(V v) { return fg_foveated(v) && !quad_fg(v); }
 inline bool fg_own_region(V v) { return fg_region(v) && !is_on(v, "FgMatchSrRegion"); }
 inline bool dlssg(V v) { return method_of(v, "FgCenterMethod") == 0 || (fg_foveated(v) && method_of(v, "FgPeripheralMethod") == 0); }
@@ -323,7 +324,7 @@ inline const std::vector<Row>& frame_gen() {
         part(choice("FgPeripheralMethod.type", L"Type", choices::fg_periphery_type, L"", shown::fg_foveated), read_type<periphery>, write_type<periphery>),
         part(choice("FgPeripheralMethod.interpolation", L"Method", choices::fg_interpolation, L"", shown::periphery_shader),
             read_interpolation<periphery>, write_interpolation<periphery>),
-        choice("FgPeripheralPercent", L"Scale", choices::quarter, L"", shown::fg_foveated),
+        choice("FgPeripheralPercent", L"Scale", choices::quarter, L"", shown::fg_periphery_scale),
         choice("FgOpticalPeripheralPreset", L"Optical flow", choices::flow_speed, L"", shown::periphery_flow),
         choice("FgOpticalPeripheralPercent", L"Optical flow resolution", choices::quarter, L"", shown::periphery_flow),
         toggle("FgMatchSrRegion", L"Use the shared focus area", L"", shown::fg_region),
@@ -446,7 +447,7 @@ inline const std::vector<Row>& headset() {
         slider("AfwWarpMargin", L"Extra margin per edge", 0, .25F, .01F, Unit::percent, L"Share of the whole image. More costs more GPU work.", shown::afw_margin),
         heading(L"Quad views"),
         toggle("QuadPublication", L"Allow quad-view publication if supported",
-            L"Experimental for Zero Caliber 2 on Pimax OpenXR (DX11). Wide views use the Frame Gen periphery scale at game launch."),
+            L"Experimental for Zero Caliber 2 on Pimax OpenXR (DX11). Applies when VR starts. The Frame Gen periphery scale resizes wide views during play."),
         when(shown::quad, note(L"This game draws four views: a wide one and a sharp center one for each eye. Cheeky has to know which is which.")),
         info("@quad_status", L"Assignment", {}, shown::quad),
         toggle("ShowQuadViewNumbers", L"Show view numbers", L"Prints each view's number in the headset.", shown::quad),

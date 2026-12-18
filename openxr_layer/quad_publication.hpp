@@ -35,12 +35,18 @@ inline ComPtr<IDXGIAdapter3> adapter_for(ID3D11Device* device) {
 
 // Output chains live for the XR session and are shared by FG and native frames.
 struct Output11 : quad_capture::Compositor11 {
-    explicit Output11(unsigned percent) : wide_percent(percent) {}
+    explicit Output11(unsigned percent) : requested_wide_percent(percent) {}
 
-    const unsigned wide_percent;
+    std::atomic<unsigned> requested_wide_percent;
+    unsigned applied_wide_percent{};
     PFN_xrLocateViews locate{};
     std::array<XrViewConfigurationView, 4> sizes{};
     std::array<XrExtent2Di, 4> source_extents{};
+    std::array<XrSwapchain, 4> retired_chains{};
+    ComPtr<ID3D11Query> retirement_query;
+    bool retirement_pending{};
+    unsigned failed_wide_percent{};
+    ULONGLONG retry_resize_at{};
     std::atomic<std::uint64_t> estimated_bytes{};
     void (*log)(const char*, ...){};
     ComPtr<ID3D11DeviceContext1> context1;
@@ -50,19 +56,39 @@ struct Output11 : quad_capture::Compositor11 {
         if (!Compositor11::initialize(false) || FAILED(immediate.As(&context1))) return false;
         ComPtr<ID3D11Device1> device1;
         const auto level = device->GetFeatureLevel();
-        return SUCCEEDED(device.As(&device1)) && SUCCEEDED(device1->CreateDeviceContextState(
+        const D3D11_QUERY_DESC query{D3D11_QUERY_EVENT, 0};
+        return SUCCEEDED(device->CreateQuery(&query, &retirement_query)) &&
+            SUCCEEDED(device.As(&device1)) && SUCCEEDED(device1->CreateDeviceContextState(
             0, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device), nullptr, &draw_state));
+    }
+
+    void collect_retired(bool drain = false) {
+        if (!retirement_pending) return;
+        HRESULT status;
+        do {
+            status = immediate->GetData(retirement_query.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            if (status != S_FALSE || !drain || FAILED(device->GetDeviceRemovedReason())) break;
+            Sleep(1);
+        } while (true);
+        if (status == S_FALSE && SUCCEEDED(device->GetDeviceRemovedReason())) return;
+        for (auto& chain : retired_chains) if (chain && XR_SUCCEEDED(destroy(chain))) chain = XR_NULL_HANDLE;
+        retirement_pending = std::any_of(retired_chains.begin(), retired_chains.end(), [](auto chain) { return chain != XR_NULL_HANDLE; });
     }
 
     void close() {
         std::lock_guard gate(quad_capture::d3d11_dispatch_mutex);
-        if (multithread) {
-            fg::D3D11Bridge::ContextGuard guard(multithread.Get());
-            for (auto& eye : eyes) if (eye.chain) {
-                destroy(eye.chain);
-                eye = {};
+        collect_retired(true);
+        if (std::any_of(eyes.begin(), eyes.end(), [](const auto& eye) { return eye.chain != XR_NULL_HANDLE; })) {
+            // The presenter has stopped. Include every draw made after the
+            // previous resize before destroying the current set.
+            {
+                fg::D3D11Bridge::ContextGuard guard(multithread.Get());
+                immediate->End(retirement_query.Get());
+                immediate->Flush();
             }
-            immediate->Flush();
+            while (immediate->GetData(retirement_query.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_FALSE &&
+                   SUCCEEDED(device->GetDeviceRemovedReason())) Sleep(1);
+            for (auto& eye : eyes) if (eye.chain && XR_SUCCEEDED(destroy(eye.chain))) eye = {};
         }
         source_extents = {};
         estimated_bytes = 0;
@@ -92,48 +118,67 @@ struct Output11 : quad_capture::Compositor11 {
         return result;
     }
 
-    bool ensure_output(unsigned view, const Input& input, const std::array<float, 4>& crop) {
-        auto& current = eyes[view];
-        const auto source = input.image.imageRect.extent;
-        const auto& previous = source_extents[view];
-        // Keep the allocation stable as the projection moves. A new source
-        // size or format can change how many source pixels the view contains.
-        if (current.chain && current.format == input.format &&
-            ((previous.width == source.width && previous.height == source.height) || current.acquired)) return true;
-
-        const double scale = view < 2 ? double(wide_percent) / 100.0 : 1.0;
-        const auto dimension = [scale](int source_pixels, float span, unsigned limit) {
-            const auto pixels = std::lround(double(source_pixels) * std::min(span, 1.f) * scale);
+    bool ensure_outputs(const EyeInputs& inputs, const std::array<std::array<float, 4>, 4>& crops) {
+        const auto percent = requested_wide_percent.load(std::memory_order_relaxed);
+        const auto dimension = [](int source_pixels, float span, unsigned scale, unsigned limit) {
+            const auto pixels = std::lround(double(source_pixels) * std::min(span, 1.f) * scale / 100.0);
             return std::min(unsigned(std::max(1L, pixels)), limit);
         };
-        const unsigned width = dimension(source.width, crop[2], sizes[view].maxImageRectWidth);
-        const unsigned height = dimension(source.height, crop[3], sizes[view].maxImageRectHeight);
-        if (current.acquired) {
-            XrSwapchainImageWaitInfo wait_info{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-            if (!current.waited && wait(current.chain, &wait_info) != XR_SUCCESS) return false;
-            current.waited = true;
-            XrSwapchainImageReleaseInfo release_info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-            if (release(current.chain, &release_info) != XR_SUCCESS) return false;
-            current.acquired = current.waited = false;
-        }
-        if (!current.chain || current.width != width || current.height != height || current.format != input.format) {
-            Eye replacement;
-            if (!create_output(replacement, input.format, width, height)) return false;
-            if (current.chain && XR_FAILED(destroy(current.chain))) {
-                destroy(replacement.chain);
-                return false;
+        std::array<XrExtent2Di, 4> sources{};
+        std::array<unsigned, 4> widths{}, heights{};
+        bool needs_swap{}, can_draw = true, acquired{};
+        for (unsigned i = 0; i < eyes.size(); ++i) {
+            const auto& input = inputs[i % 2];
+            const auto& current = eyes[i];
+            const auto source = sources[i] = input.image.imageRect.extent;
+            const bool format_matches = current.chain && current.format == input.format;
+            can_draw &= current.chain != XR_NULL_HANDLE;
+            acquired |= current.acquired;
+            const unsigned scale = i < 2 ? percent : 100u;
+            // Keep the allocation stable as the projection moves.
+            if (format_matches && (i >= 2 || percent == applied_wide_percent) &&
+                source_extents[i].width == source.width && source_extents[i].height == source.height) continue;
+            const auto width = dimension(source.width, crops[i][2], scale, sizes[i].maxImageRectWidth);
+            const auto height = dimension(source.height, crops[i][3], scale, sizes[i].maxImageRectHeight);
+            if (!format_matches || current.width != width || current.height != height) {
+                widths[i] = width;
+                heights[i] = height;
+                needs_swap = true;
             }
-            current = std::move(replacement);
-            if (log) log("QUAD-OUTPUT view=%u allocated=%ux%u images=%zu source=%dx%d scale_percent=%u\n",
-                view, width, height, current.images.size(), source.width, source.height, view < 2 ? wide_percent : 100u);
         }
-        source_extents[view] = source;
+        if (needs_swap) {
+            // Continue using the current set while an old image is acquired
+            // or a previous set is still retiring. Keep at most one old set.
+            if (acquired || retirement_pending ||
+                (can_draw && failed_wide_percent == percent && GetTickCount64() < retry_resize_at)) return can_draw;
+            std::array<Eye, 4> replacements{};
+            for (unsigned i = 0; i < eyes.size(); ++i) {
+                if (!widths[i] || create_output(replacements[i], inputs[i % 2].format, widths[i], heights[i])) continue;
+                for (const auto& candidate : replacements) if (candidate.chain) destroy(candidate.chain);
+                failed_wide_percent = percent;
+                retry_resize_at = GetTickCount64() + 500;
+                if (log && can_draw) log("QUAD-OUTPUT resize deferred scale_percent=%u failed_view=%u\n", percent, i);
+                return can_draw;
+            }
+            for (unsigned i = 0; i < eyes.size(); ++i) if (replacements[i].chain) {
+                retired_chains[i] = eyes[i].chain;
+                retirement_pending |= retired_chains[i] != XR_NULL_HANDLE;
+                eyes[i] = std::move(replacements[i]);
+                if (log) log("QUAD-OUTPUT view=%u allocated=%ux%u images=%zu source=%dx%d scale_percent=%u\n",
+                    i, widths[i], heights[i], eyes[i].images.size(), sources[i].width, sources[i].height, i < 2 ? percent : 100u);
+            }
+            if (retirement_pending) immediate->End(retirement_query.Get());
+        }
+        source_extents = sources;
+        applied_wide_percent = percent;
+        retry_resize_at = 0;
         return true;
     }
 
     bool write(const EyeInputs& inputs, const XrCompositionLayerProjectionView* stereo,
                XrSpace space, XrTime time, Views& views) {
         std::lock_guard gate(quad_capture::d3d11_dispatch_mutex);
+        collect_retired();
         fg::D3D11Bridge::ContextGuard guard(multithread.Get());
         XrViewLocateInfo info{XR_TYPE_VIEW_LOCATE_INFO};
         info.space = space;
@@ -154,8 +199,7 @@ struct Output11 : quad_capture::Compositor11 {
                 r[0] < -.002f || r[1] < -.002f || r[2] <= 0 || r[3] <= 0 ||
                 r[0] + r[2] > 1.002f || r[1] + r[3] > 1.002f) return false;
         }
-        for (unsigned i = 0; i < views.size(); ++i)
-            if (!ensure_output(i, inputs[i % 2], rects[i])) return false;
+        if (!ensure_outputs(inputs, rects)) return false;
         std::uint64_t bytes{};
         for (const auto& e : eyes) bytes += color_bytes(e.format, e.width, e.height, unsigned(e.images.size()));
         estimated_bytes = bytes;
