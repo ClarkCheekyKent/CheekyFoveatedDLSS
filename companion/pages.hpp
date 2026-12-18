@@ -117,7 +117,8 @@ inline constexpr Option center_mode[]{{0, L"Fixed"}, {1, L"Eye tracking"}, {2, L
 inline constexpr Option overlay[]{{0, L"Off"}, {1, L"Compact"}, {2, L"Detailed"}, {3, L"Full"}};
 inline constexpr Option afw[]{{0, L"Per eye (calibrated)"}, {2, L"Automatic"}, {1, L"Manual"}};
 inline constexpr Option pattern[]{{0, L"Figure eight (8 s)"}, {1, L"Slow sweep (20 s)"}, {2, L"Jump every 2 s"}, {3, L"Jump every 8 s"}, {4, L"Tracking loss"}, {5, L"Hold center"}};
-inline constexpr Option calibration[]{{0, L"Automatic"}, {1, L"Standard corners"}, {2, L"Timing tolerant corners"}, {3, L"Full crop search"}, {4, L"By hand"}};
+inline constexpr Option eye_identity[]{{0, L"Consensus"}, {1, L"Marker (Legacy)"}, {2, L"Manual"}};
+inline constexpr Option marker_method[]{{0, L"Automatic"}, {1, L"Standard corners"}, {2, L"Timing tolerant corners"}, {3, L"Full crop search"}};
 inline constexpr Option learned[]{{0, L"Nothing yet"}, {1, L"Standard corners"}, {2, L"Timing tolerant corners"}, {3, L"Full crop search"}};
 inline constexpr Option view_role[]{{0, L"Not assigned"}, {1, L"Periphery, left"}, {2, L"Periphery, right"}, {3, L"Center, left"}, {4, L"Center, right"}};
 inline constexpr Option release[]{{5, L"Nothing, never held"}, {0, L"FG is submitted"}, {4, L"4 ms after that"}, {8, L"Color is captured"}, {1, L"GPU preparation"},
@@ -148,18 +149,14 @@ template<int pass> void write_same(Values& v, int same) {
         v[pass_key<pass>(name)] = value_of(v, std::string("Nr") + name);
 }
 
-inline int read_calibration(const Values& v) { return is_on(v, "ManualStereoMapping") ? 4 : static_cast<int>(value_of(v, "EyeCalibrationMethod")); }
-inline void write_calibration(Values& v, int method) {
-    v["ManualStereoMapping"] = method == 4;
-    if (method != 4) v["EyeCalibrationMethod"] = method;
-    v["EyeMarkerCalibration"] = 1;
+// Eye identity method: 0 consensus of the checks, 1 markers, 2 manual order.
+// Manual wins over markers, as at run time.
+inline int read_eye_identity(const Values& v) {
+    return is_on(v, "ManualStereoMapping") ? 2 : is_on(v, "EyeMarkerCalibration") ? 1 : 0;
 }
-// The legacy switch also shows on for a file that maps the eyes by hand, so
-// its method list (where By hand is) stays in view. Off clears both.
-inline int read_legacy_calibration(const Values& v) { return is_on(v, "EyeMarkerCalibration") || is_on(v, "ManualStereoMapping"); }
-inline void write_legacy_calibration(Values& v, int on) {
-    v["EyeMarkerCalibration"] = on != 0;
-    if (!on) v["ManualStereoMapping"] = 0;
+inline void write_eye_identity(Values& v, int method) {
+    v["ManualStereoMapping"] = method == 2;
+    v["EyeMarkerCalibration"] = method == 1;
 }
 // Older files can have both on; Automatic then wins.
 inline int read_afw(const Values& v) { return is_on(v, "AfwAutomaticCoverage") ? 2 : is_on(v, "AfwManualCoverage"); }
@@ -246,7 +243,6 @@ inline bool eyes_by_hand(V v) { return !quad(v) && is_on(v, "ManualStereoMapping
 inline bool eyes_measured(V v) { return !quad(v) && !is_on(v, "ManualStereoMapping"); }
 inline bool calibration_state(V v) { return is_on(v, fact::live) && eyes_measured(v); }
 inline bool markers(V v) { return eyes_measured(v) && is_on(v, "EyeMarkerCalibration"); }
-inline bool legacy_calibration(V v) { return !quad(v) && (is_on(v, "EyeMarkerCalibration") || is_on(v, "ManualStereoMapping")); }
 inline bool full_crop(V v) {
     return markers(v) && (value_of(v, "EyeCalibrationMethod") == 3 || (value_of(v, "EyeCalibrationMethod") == 0 && is_on(v, fact::full_crop)));
 }
@@ -475,11 +471,10 @@ inline const std::vector<Row>& headset() {
         toggle("IndependentOpenXRGaze", L"Separate eye-tracking input", L"Only for games without OpenXR input. Restart the game after changing it."),
         // Tells which eye the game's DLSS is working on. Quad views have their own section.
         heading(L"Eye calibration"),
-        needs_game(part(toggle("EyeMarkerCalibration", L"Use marker calibration (Legacy)",
-            L"Off: the eye identity checks decide which image is which eye, no markers drawn. Turn on if the focus area sits wrong in a game.",
-            shown::not_quad), read_legacy_calibration, write_legacy_calibration)),
-        needs_game(part(choice("EyeCalibrationMethod", L"Marker method", choices::calibration, L"", shown::legacy_calibration),
-            read_calibration, write_calibration)),
+        needs_game(part(choice("EyeMarkerCalibration", L"Eye identity method", choices::eye_identity,
+            L"Combines the eye identity checks. If the focus area sits wrong in a game, try Marker (Legacy).", shown::not_quad),
+            read_eye_identity, write_eye_identity)),
+        needs_game(choice("EyeCalibrationMethod", L"Marker method", choices::marker_method, L"", shown::markers)),
         needs_game(toggle("ManualStereoRightFirst", L"The right eye comes first", L"Assumes one whole image per eye. Check both with the red border.", shown::eyes_by_hand)),
         needs_game(toggle("EyeCalibrationContinuous", L"Keep checking", L"Off: checks again only when the game's images change.", shown::full_crop)),
         needs_game(info("EyeCalibrationLearnedMethod", L"Learned for this game", choices::learned, shown::markers)),

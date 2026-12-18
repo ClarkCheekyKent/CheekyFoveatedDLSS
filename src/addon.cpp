@@ -1945,31 +1945,26 @@ void draw_settings_overlay(reshade::api::effect_runtime*) {
                 quad_view_configure(settings.quad_manual_assignment,settings.quad_show_numbers,settings.quad_saved_roles.data(),0);quad_view_recalibrate();}
         }else{
         ImGui::SeparatorText("Stereo Eye Mapping");
-        // On also for a file that maps the eyes by hand, so Manual stays in view.
-        bool legacy = settings.eye_marker_calibration || settings.manual_stereo_mapping;
-        if (ImGui::Checkbox("Use marker calibration (Legacy)", &legacy)) {
-            settings.eye_marker_calibration = legacy;
-            if (!legacy) settings.manual_stereo_mapping = false;
+        // Manual wins over markers, as at run time.
+        int identity = settings.manual_stereo_mapping ? 2 : settings.eye_marker_calibration ? 1 : 0;
+        if (ImGui::Combo("Eye identity method", &identity, "Consensus\0Marker (Legacy)\0Manual\0")) {
+            settings.manual_stereo_mapping = identity == 2;
+            settings.eye_marker_calibration = identity == 1;
             eye_calibration_enable(marker_calibration_wanted(settings));
             changed = true;
         }
-        if (!legacy)
-            ImGui::TextWrapped("Off: the eye identity checks decide which image is which eye, no markers drawn. Turn on if the focus area sits wrong in a game.");
-        if (legacy) {
-        int method = settings.manual_stereo_mapping ? 4 : int(settings.eye_calibration_method);
-        if (ImGui::Combo("Marker method", &method, "Auto\0Standard corners\0Timing tolerant corners\0Full crop search\0Manual\0")) {
-            settings.manual_stereo_mapping = method == 4;
-            settings.eye_marker_calibration = true;
-            if (method != 4) settings.eye_calibration_method = static_cast<EyeCalibrationMethod>(method);
-            eye_calibration_enable(marker_calibration_wanted(settings));
-            changed = true;
-        }
-        ImGui::BeginDisabled(!settings.manual_stereo_mapping);
-        changed |= ImGui::Checkbox("First DLSS view is right eye", &settings.manual_stereo_right_first);
-        ImGui::EndDisabled();
-        if (settings.manual_stereo_mapping)
+        if (identity == 0)
+            ImGui::TextWrapped("Combines the eye identity checks. If the focus area sits wrong in a game, try Marker (Legacy).");
+        if (identity == 2) {
+            changed |= ImGui::Checkbox("The right eye comes first", &settings.manual_stereo_right_first);
             ImGui::TextWrapped("Manual assumes full-eye images with matching XR coordinates: no crop, flip or projection changes. Off means left eye first. Check both eyes and image edges with the red border.");
-        ImGui::BeginDisabled(settings.manual_stereo_mapping);
+        }
+        if (identity == 1) {
+        int method = int(settings.eye_calibration_method);
+        if (ImGui::Combo("Marker method", &method, "Automatic\0Standard corners\0Timing tolerant corners\0Full crop search\0")) {
+            settings.eye_calibration_method = static_cast<EyeCalibrationMethod>(method);
+            changed = true;
+        }
         ImGui::Text("Learned starting method: %s", settings.eye_calibration_learned_method ?
             eye_calibration_method_name(static_cast<EyeCalibrationMethod>(settings.eye_calibration_learned_method)) : "Not learned yet");
         if (settings.eye_calibration_learned_method == 2 && settings.eye_calibration_learned_sessions < 2)
@@ -1985,8 +1980,7 @@ void draw_settings_overlay(reshade::api::effect_runtime*) {
                 ImGui::TextWrapped("Recalibrates only when views, dimensions, submission bounds, or the VR session change. Same-view eye swaps and image crop changes are not detected.");
         }
         if (ImGui::Button("Recalibrate now")) eye_calibration_recalibrate();
-        ImGui::EndDisabled();
-        } // legacy
+        } // markers
         }
     }
     if (ImGui::CollapsingHeader("DLSS-SR", ImGuiTreeNodeFlags_DefaultOpen)) {

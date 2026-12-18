@@ -1,16 +1,19 @@
 # Automatic eye calibration
 
-By default Cheeky tells the eyes apart with the eye identity checks described
-under **Eye identity** below, without drawing markers. **Use marker calibration
-(Legacy)** (`EyeMarkerCalibration=1`, default `0`; at the top of Eye calibration
-in the companion, the F8 menu and ReShade, and in the UEVR settings) selects the
-marker calibration this section describes instead. Markers also measure where
-each eye's image lands, so turn it on if the focus area sits wrong in a game.
-Only with it on is **Marker method** shown: Automatic, Standard corners, Timing
-tolerant corners, Full crop search or By hand (`ManualStereoMapping=1`, which
-turns both markers and checks off), together with **Keep checking**, the learned
-method and the recalibrate buttons. A file with `ManualStereoMapping=1` shows the
-switch on with By hand selected; turning the switch off clears both keys.
+**Eye identity method** (at the top of Eye calibration in the companion, the F8
+menu and ReShade; the same settings in UEVR) chooses how Cheeky tells the eyes
+apart:
+
+- **Consensus** (default): the eye identity checks described under **Eye
+  identity** below vote; no markers are drawn.
+- **Marker (Legacy)** (`EyeMarkerCalibration=1`): the marker calibration this
+  section describes. Markers also measure where each eye's image lands, so try
+  it if the focus area sits wrong in a game. Only here are **Marker method**
+  (Automatic, Standard corners, Timing tolerant corners, Full crop search),
+  **Keep checking**, the learned method and the recalibrate buttons shown.
+- **Manual** (`ManualStereoMapping=1`, which wins over the marker key): the
+  first evaluated view is the left eye, or the right with **The right eye comes
+  first**; neither markers nor checks run.
 
 With markers selected, Cheeky follows marked DLSS outputs to the physical eyes submitted to OpenVR,
 OpenXR or LibOVR. The sharp region can then follow the correct eye when videos, menus or
@@ -25,7 +28,7 @@ It does not rewrite saved stereo or gaze offsets.
 ### Calibration controls
 
 In the standalone and OptiScaler overlay, **Stereo / Gaze > Eye calibration**
-contains, with the legacy switch on, **Marker method**, **Recalibration** and
+contains, with Marker (Legacy) chosen, **Marker method**, **Recalibration** and
 **Recalibrate now**. Detailed counters remain in Diagnostics. Auto acquisition
 and **Only on view or dimension changes** are the defaults. Previously saved
 continuous-validation preferences are preserved.

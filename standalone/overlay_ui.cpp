@@ -697,30 +697,24 @@ void draw_view_details(std::string_view snapshot) {
 
 void draw_calibration_controls(OverlayUiState& r, const OverlayRuntime& runtime) {
     ImGui::SeparatorText("Stereo Eye Mapping");
-    // On also for a file that maps the eyes by hand, so Manual stays in view.
-    bool legacy = r.draft.eye_marker_calibration || r.draft.manual_stereo_mapping;
-    if (ImGui::Checkbox("Use marker calibration (Legacy)", &legacy)) {
-        r.draft.eye_marker_calibration = legacy;
-        if (!legacy) r.draft.manual_stereo_mapping = false;
+    // Manual wins over markers, as at run time.
+    int identity = r.draft.manual_stereo_mapping ? 2 : r.draft.eye_marker_calibration ? 1 : 0;
+    if (ImGui::Combo("Eye identity method", &identity, "Consensus\0Marker (Legacy)\0Manual\0")) {
+        r.draft.manual_stereo_mapping = identity == 2;
+        r.draft.eye_marker_calibration = identity == 1;
     }
-    if (!legacy) {
-        ImGui::TextWrapped("Off: the eye identity checks decide which image is which eye, no markers drawn. Turn on if the focus area sits wrong in a game.");
+    if (identity == 0) {
+        ImGui::TextWrapped("Combines the eye identity checks. If the focus area sits wrong in a game, try Marker (Legacy).");
         return;
     }
-    int method = r.draft.manual_stereo_mapping ? 4 : int(r.draft.eye_calibration_method);
-    if (ImGui::Combo("Marker method", &method,
-            "Auto\0Standard corners\0Timing tolerant corners\0Full crop search\0Manual\0")) {
-        r.draft.manual_stereo_mapping = method == 4;
-        r.draft.eye_marker_calibration = true;
-        if (method != 4) r.draft.eye_calibration_method = static_cast<EyeCalibrationMethod>(method);
-    }
-    ImGui::BeginDisabled(!r.draft.manual_stereo_mapping);
-    ImGui::Checkbox("First DLSS view is right eye", &r.draft.manual_stereo_right_first);
-    ImGui::EndDisabled();
-    if (r.draft.manual_stereo_mapping) {
+    if (identity == 2) {
+        ImGui::Checkbox("The right eye comes first", &r.draft.manual_stereo_right_first);
         ImGui::TextWrapped("Manual assumes full-eye images with matching XR coordinates: no crop, flip or projection changes. Off means left eye first. Check both eyes and image edges with the red border.");
         return;
     }
+    int method = int(r.draft.eye_calibration_method);
+    if (ImGui::Combo("Marker method", &method, "Automatic\0Standard corners\0Timing tolerant corners\0Full crop search\0"))
+        r.draft.eye_calibration_method = static_cast<EyeCalibrationMethod>(method);
     const auto learned = unsigned(number(member(r.snapshot, "settings"), "EyeCalibrationLearnedMethod"));
     ImGui::Text("Learned starting method: %s", learned ? eye_calibration_method_name(static_cast<EyeCalibrationMethod>(learned)) : "Not learned yet");
     if (learned == 2 && number(member(r.snapshot, "settings"), "EyeCalibrationLearnedSessions") < 2)
