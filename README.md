@@ -25,17 +25,20 @@ Please help maintain and expand this list by submitting if a game has worked for
 
 Close the game and choose **one** Cheeky integration. Do not load multiple Cheeky loaders together.
 
+### Native OpenXR
+
+Run **CheekyOpenXRSetup.exe** and turn the game on in **Cheeky Companion**.
+The installed OpenXR layer starts Cheeky in D3D11 and D3D12 games without
+adding files to the game folder. SteamVR can be the OpenXR runtime for this
+setup. [Companion setup](standalone/README.md#openxr-games-without-a-game-folder-loader-experimental)
+
 ### Standalone
 
-Use the **Standalone** ZIP for native DLSS games: extract `dxgi.dll` and the
-`CheekyFoveatedDLSS` folder beside the game executable. If `dxgi.dll` already
-exists, do not overwrite it.
-
-Press **F8** by default for Cheeky's in-game controls. The menu key
-can be changed on its Overview page. [Installation, layout and limitations](standalone/README.md)
-
-Complete the OpenXR setup below when using OpenXR. The overlay controls appear on
-the desktop; an in-headset settings menu is not included.
+Use the **Standalone** ZIP for games that need a per-game loader, including
+flat-screen games and games using OpenVR or LibOVR directly. Copy the
+`CheekyFoveatedDLSS` folder and **one** loader beside the game executable.
+Use `dxgi.dll` by default or `version.dll` if another mod owns `dxgi.dll`.
+Press **F8** for Cheeky's in-game controls. [Standalone setup](standalone/README.md#standalone-installation)
 
 ### UEVR
 
@@ -122,9 +125,9 @@ eye tracker, use [Simulated gaze](DEVELOPMENT.md#simulated-gaze-no-eye-tracker-r
 
 ## Updating and removing
 
-Close the game. For **ReShade**, replace the `.addon64` in the game folder. For **OpenXR** and **UEVR**, run the new `CheekyOpenXRSetup.exe`; for UEVR, then press **Update for UEVR** in Cheeky Companion. Keep existing settings.
+Close the game. For **OpenXR** and **UEVR**, run the new `CheekyOpenXRSetup.exe`; for UEVR, then press **Update for UEVR** in Cheeky Companion. Keep existing settings.
 
-To remove the shared layer, uninstall **Cheeky OpenXR Support** in Windows **Settings → Apps**. Remove the add-on or plugin separately. OpenXR stereo calibration requires the layer to remain installed.
+To remove the shared layer, uninstall **Cheeky OpenXR Support** in Windows **Settings → Apps**. Remove any per-game Standalone installation or UEVR plugin separately. OpenXR stereo calibration requires the shared layer.
 
 ## Compatibility and help
 

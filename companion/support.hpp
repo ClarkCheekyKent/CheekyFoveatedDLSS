@@ -47,7 +47,7 @@ inline std::string file_date(const std::filesystem::path& file) {
 }
 
 // ---- Cheeky's older installations in a game's folder ----
-// The standalone loader under one of the names it takes, or the ReShade add-on.
+// Find standalone loaders and legacy Cheeky add-ons left in a game folder.
 // Another mod's dxgi.dll does not have Cheeky's name in it.
 inline std::vector<std::filesystem::path> cheeky_loaders(const std::filesystem::path& folder) {
     std::vector<std::filesystem::path> found;

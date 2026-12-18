@@ -51,8 +51,8 @@ Source: "..\companion\fonts\alfaslabone\OFL.txt"; DestDir: "{app}"; DestName: "A
 Source: "..\companion\fonts\dmsans\OFL.txt"; DestDir: "{app}"; DestName: "DMSans-LICENSE.txt"
 Source: "..\companion\fonts\jost\OFL.txt"; DestDir: "{app}"; DestName: "Jost-LICENSE.txt"
 Source: "..\LICENSE"; DestDir: "{app}"
-Source: "..\third_party\reshade\deps\minhook\LICENSE.txt"; DestDir: "{app}"; DestName: "MinHook-LICENSE.txt"
-Source: "..\third_party\reshade\deps\imgui\LICENSE.txt"; DestDir: "{app}"; DestName: "DearImGui-LICENSE.txt"
+Source: "..\third_party\minhook\LICENSE.txt"; DestDir: "{app}"; DestName: "MinHook-LICENSE.txt"
+Source: "..\third_party\imgui\LICENSE.txt"; DestDir: "{app}"; DestName: "DearImGui-LICENSE.txt"
 Source: "..\third_party\openvr\LICENSE"; DestDir: "{app}"; DestName: "OpenVR-LICENSE.txt"
 Source: "..\third_party\openxr\LICENSE.txt"; DestDir: "{app}"; DestName: "OpenXR-LICENSE.txt"
 Source: "..\third_party\ngx-sdk\LICENSE.txt"; DestDir: "{app}"; DestName: "NVIDIA-NGX-LICENSE.txt"
@@ -71,5 +71,5 @@ Filename: "{app}\CheekyCompanion.exe"; Flags: nowait runasoriginaluser skipifnot
 Root: HKLM64; Subkey: "SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit"; ValueType: dword; ValueName: "{app}\XR_APILAYER_CHEEKY_foveated_dlss.json"; ValueData: "0"; Flags: createvalueifdoesntexist uninsdeletevalue
 
 [Messages]
-WelcomeLabel2=This installs shared OpenXR support for Cheeky Foveated DLSS: DLSS frame generation, automatic stereo alignment, eye calibration and eye tracking.%n%nClose your OpenXR games before installing or updating.%n%nThen turn your games on in Cheeky Companion, which this adds to the Start menu. For games you play with UEVR, press Set up for UEVR there. The Cheeky standalone loader and ReShade add-on are installed separately for each game.
+WelcomeLabel2=This installs shared OpenXR support for Cheeky Foveated DLSS: DLSS frame generation, automatic stereo alignment, eye calibration and eye tracking.%n%nClose your OpenXR games before installing or updating.%n%nThen turn your games on in Cheeky Companion, which this adds to the Start menu. For games you play with UEVR, press Set up for UEVR there. Games without an OpenXR or UEVR startup path use a per-game Cheeky Standalone loader.
 FinishedLabel=Cheeky OpenXR support is installed.%n%nOpen Cheeky Companion from the Start menu to enable Cheeky for your game. If the game is already running, restart it to load Cheeky. Press F8 in a standalone OpenXR game to open the Cheeky menu.

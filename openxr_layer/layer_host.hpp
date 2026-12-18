@@ -28,7 +28,7 @@ inline std::filesystem::path module_path(HMODULE module) {
 }
 
 // Only one Cheeky may own a process. A game-folder loader can be present
-// before its worker has loaded the host, so check for the loader as well.
+// before its worker has loaded the host, so check for it and retired loaders.
 inline const wchar_t* loaded_cheeky_module() noexcept {
     for (const auto* name : {L"CheekyFoveatedDLSSHost.dll", L"CheekyFoveatedDLSSRuntime.dll", L"CheekyFoveatedDLSS.addon64"})
         if (GetModuleHandleW(name)) return name;

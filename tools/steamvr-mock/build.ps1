@@ -42,7 +42,7 @@ New-Item -ItemType Directory -Force "$package/driver/bin/win64", "$package/probe
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 $msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
 if (!$msbuild) { throw 'Visual C++ build tools were not found.' }
-$includes = "$sourceRoot/ThirdParty/openvr/headers;$sourceRoot/CustomHeadsetOpenVR/src/Helpers;$sourceRoot/CustomHeadsetOpenVR/src/Driver;$repoRoot/src;$repoRoot/shared;$repoRoot/third_party/reshade/deps/minhook/include;$repoRoot/third_party/reshade/deps/minhook/src"
+$includes = "$sourceRoot/ThirdParty/openvr/headers;$sourceRoot/CustomHeadsetOpenVR/src/Helpers;$sourceRoot/CustomHeadsetOpenVR/src/Driver;$repoRoot/src;$repoRoot/shared;$repoRoot/third_party/minhook/include;$repoRoot/third_party/minhook/src"
 function Write-Project($name, $type, $outDir, $files, $dependencies) {
     $items = ($files | ForEach-Object { '<ClCompile Include="' + [Security.SecurityElement]::Escape($_) + '" />' }) -join "`n"
     $xml = @'
@@ -67,7 +67,7 @@ function Write-Project($name, $type, $outDir, $files, $dependencies) {
     & $msbuild $project /nologo /verbosity:minimal /p:Configuration=Release /p:Platform=x64
     if ($LASTEXITCODE) { throw "Build failed: $name" }
 }
-Write-Project 'adapter-probe' 'Application' "$package/probe" @("$PSScriptRoot/adapter_probe.cpp", "$repoRoot/src/openvr_gaze.cpp", "$repoRoot/shared/gaze_math.cpp", "$repoRoot/third_party/reshade/deps/minhook/src/buffer.c", "$repoRoot/third_party/reshade/deps/minhook/src/hook.c", "$repoRoot/third_party/reshade/deps/minhook/src/trampoline.c", "$repoRoot/third_party/reshade/deps/minhook/src/hde/hde64.c") "$sourceRoot/ThirdParty/openvr/lib/win64/openvr_api.lib;d3d11.lib;d3d12.lib;dxgi.lib;dxguid.lib"
+Write-Project 'adapter-probe' 'Application' "$package/probe" @("$PSScriptRoot/adapter_probe.cpp", "$repoRoot/src/openvr_gaze.cpp", "$repoRoot/shared/gaze_math.cpp", "$repoRoot/third_party/minhook/src/buffer.c", "$repoRoot/third_party/minhook/src/hook.c", "$repoRoot/third_party/minhook/src/trampoline.c", "$repoRoot/third_party/minhook/src/hde/hde64.c") "$sourceRoot/ThirdParty/openvr/lib/win64/openvr_api.lib;d3d11.lib;d3d12.lib;dxgi.lib;dxguid.lib"
 Write-Project 'vtable-tests' 'Application' "$package/tests" @("$PSScriptRoot/vtable_tests.cpp") ''
 & "$package/tests/vtable-tests.exe"
 if ($LASTEXITCODE) { throw "Vtable regression tests failed: $LASTEXITCODE" }

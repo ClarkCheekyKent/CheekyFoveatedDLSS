@@ -17,8 +17,7 @@ UEVR and Standalone ZIPs. It does not publish a GitHub release.
 5. Add an artifact configuration with slug **`binaries`**, using the custom XML
    from [.github/signpath/binaries.xml](.github/signpath/binaries.xml).
    It signs seven explicitly named, project-built PE files inside one ZIP,
-   covering UEVR, Standalone and the shared OpenXR layer. ReShade and OptiScaler
-   binaries are excluded from this signing bundle.
+   covering UEVR, Standalone and the shared OpenXR layer.
    Add a second configuration with slug **`installer`**, using
    [.github/signpath/installer.xml](.github/signpath/installer.xml).
    Check that the `test-signing` policy allows both configurations.

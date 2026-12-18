@@ -6,7 +6,7 @@ with OpenVR (SteamVR) Cheeky stays off and says so in UEVR's menu.
 ## Installation
 
 1. Close the game. Use UEVR with plugin API **2.39.0 or compatible newer 2.x**.
-2. If ReShade or an older Cheeky is in the game's own folder, remove it.
+2. Remove any older Cheeky add-on or loader from the game folder.
 3. Run `CheekyOpenXRSetup.exe`, and open **Cheeky Companion** from the Start menu.
 4. Press **Set up for UEVR** at the left. The page shows what it will do:
    - It copies `CheekyUEVRBridge.dll` and `cheeky_foveated_dlss.lua` to UEVR's folder

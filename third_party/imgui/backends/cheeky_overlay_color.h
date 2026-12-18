@@ -28,7 +28,7 @@ float3 CheekyOverlayColor(float3 color) {
 }
 )HLSL"
 
-#include "../../../../../shared/fg_precompiled.hpp"
+#include "../../../shared/fg_precompiled.hpp"
 inline HRESULT cheeky_overlay_vertex11_blob(ID3DBlob** output) {
     return cheeky::fg::bytecode::blob(cheeky::fg::bytecode::overlay_vertex11_main_vs_4_0,output);
 }

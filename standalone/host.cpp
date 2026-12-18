@@ -31,7 +31,7 @@ std::atomic<bool> started{};
 std::uint32_t active_host{};
 constexpr auto layer_host=static_cast<std::uint32_t>(CheekyRuntimeHost::openxr_layer);
 const char* host_name() noexcept {
-    return active_host==2 ? "OptiScaler" : active_host==layer_host ? "OpenXR layer" : "Standalone";
+    return active_host==layer_host ? "OpenXR layer" : "Standalone";
 }
 std::atomic<ULONGLONG> last_present{};
 bool openxr_ticking{}; // frame_mutex
@@ -328,7 +328,7 @@ template<class T> bool load(HMODULE dll,const char* name,T& out) {
 
 bool start_host(std::uint32_t host,bool vulkan,const wchar_t* config_directory=nullptr) {
     try {
-        if (config_directory ? host!=layer_host || !*config_directory : host!=1 && host!=2) return false;
+        if (config_directory ? host!=layer_host || !*config_directory : host!=static_cast<std::uint32_t>(CheekyRuntimeHost::standalone)) return false;
         HMODULE resident{};
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
                 reinterpret_cast<LPCWSTR>(&start_host),&resident)) return false;
@@ -342,7 +342,7 @@ bool start_host(std::uint32_t host,bool vulkan,const wchar_t* config_directory=n
             host_log=CreateFileW((settings/L"CheekyFoveatedDLSS-Host.log").c_str(),FILE_APPEND_DATA,
                 FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
             cheeky::startup::identity(log_host,"host",module);
-            for (const auto* name : {L"dxgi.dll",L"version.dll",L"CheekyFoveatedDLSS.asi"}) {
+            for (const auto* name : {L"dxgi.dll",L"version.dll"}) {
                 const auto loader=GetModuleHandleW(name);
                 if (loader && GetProcAddress(loader,"CheekyBootstrap_Status")) {
                     wchar_t path[32768]{}; GetModuleFileNameW(loader,path,32768);
@@ -356,7 +356,7 @@ bool start_host(std::uint32_t host,bool vulkan,const wchar_t* config_directory=n
         std::lock_guard lock(start_mutex);
         waiting.end();
         if (started) return host==active_host;
-        log_host(host==2 ? "Initializing OptiScaler host" : host==layer_host ? "Initializing OpenXR layer host" : "Initializing standalone host");
+        log_host(host==layer_host ? "Initializing OpenXR layer host" : "Initializing standalone host");
         if (config_directory) cheeky::standalone::set_menu_config_directory(settings.wstring());
         auto runtime=cheeky::startup::win32(log_host,"host_load_runtime",[&] {
             return LoadLibraryExW((directory/L"CheekyFoveatedDLSSRuntime.dll").c_str(),nullptr,

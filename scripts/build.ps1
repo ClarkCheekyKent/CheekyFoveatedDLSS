@@ -48,7 +48,7 @@ $toolset = if ($availableToolsets -contains "v143") {
 # SkipTests also avoids building test executables, including any still open
 # from a local diagnostic run. Production payloads are built normally.
 $buildTarget = if ($SkipTests) {
-    '/t:CheekyFoveatedDLSS;CheekyOpenXRLayer;CheekyFoveatedDLSSRuntime;CheekyFoveatedDLSSUEVR;CheekyFoveatedDLSSHost;CheekyStandaloneProxy;CheekyOptiScaler;CheekyVulkanLayer;CheekyVersionProxy;CheekyCtl;CheekyCompanion'
+    '/t:CheekyOpenXRLayer;CheekyFoveatedDLSSRuntime;CheekyFoveatedDLSSUEVR;CheekyFoveatedDLSSHost;CheekyStandaloneProxy;CheekyVulkanLayer;CheekyVersionProxy;CheekyCtl;CheekyCompanion'
 } else { '/t:Build' }
 & $msbuild `
     (Join-Path $projectRoot "CheekyFoveatedDLSS.sln") `
@@ -163,7 +163,7 @@ foreach ($mode in @("native", "native-c", "streamline", "missing-lower", "public
 }
 
 $runtimeHostTest = Join-Path $projectRoot "bin\$Configuration\CheekyRuntimeHostTests.exe"
-foreach ($arguments in @(@(), @('--dx11'), @('--optiscaler'), @('--optiscaler','--dx11'), @('--conflict'), @('--transport'), @('--uevr','--transport'), @('--transport-init-failure'), @('--transport-release-drain'), @('--optiscaler','--transport'), @('--transport-forwarded'), @('--optiscaler','--transport-forwarded'))) {
+foreach ($arguments in @(@(), @('--dx11'), @('--conflict'), @('--transport'), @('--uevr','--transport'), @('--transport-init-failure'), @('--transport-release-drain'), @('--transport-forwarded'))) {
     & $runtimeHostTest @arguments
     if ($LASTEXITCODE -ne 0) { throw "Generic runtime tests failed: $arguments" }
 }
@@ -171,31 +171,25 @@ $standaloneHostTest = Join-Path $projectRoot "bin\$Configuration\CheekyStandalon
 foreach ($mode in @('native','native-c','streamline','missing-lower','public-first','public-first-c','ota','ota-c','ota-streamline','ota-ambiguous')) {
     & $uevrTest "--realvr-$mode"
     if ($LASTEXITCODE -ne 0) { throw "R.E.A.L. VR runtime routing failed: $mode" }
-    & $standaloneHostTest "realvr-$mode" standalone
+    & $standaloneHostTest "realvr-$mode"
     if ($LASTEXITCODE -ne 0) { throw "R.E.A.L. VR standalone routing failed: $mode" }
 }
 foreach ($mode in @('libovr','libovr-legacy','libovr-late','libovr-borrowed','libovr-copied-table')) {
     & $runtimeHostTest "--$mode"
     if ($LASTEXITCODE -ne 0) { throw "Standalone LibOVR/Pimax PVR gaze failed: $mode" }
-    & $runtimeHostTest --optiscaler "--$mode"
-    if ($LASTEXITCODE -ne 0) { throw "OptiScaler LibOVR/Pimax PVR gaze failed: $mode" }
 }
 foreach ($abi in @('022','027','028','029')) {
     & $runtimeHostTest "--openvr-late-$abi"
     if ($LASTEXITCODE -ne 0) { throw "Standalone cached OpenVR compositor failed: $abi" }
-    & $runtimeHostTest --optiscaler "--openvr-late-$abi"
-    if ($LASTEXITCODE -ne 0) { throw "OptiScaler cached OpenVR compositor failed: $abi" }
 }
-foreach ($hostKind in @('standalone','optiscaler')) {
-    foreach ($mode in @('dx11','dx11-c','dx12','dx12-c','streamline','streamline-dx11','fg','fg-dx11')) {
-        & $standaloneHostTest $mode $hostKind
-        if ($LASTEXITCODE -ne 0) { throw "Standalone host tests failed: $hostKind $mode" }
-    }
+foreach ($mode in @('dx11','dx11-c','dx12','dx12-c','streamline','streamline-dx11','fg','fg-dx11')) {
+    & $standaloneHostTest $mode
+    if ($LASTEXITCODE -ne 0) { throw "Standalone host tests failed: $mode" }
 }
 $bootstrapTest = Join-Path $projectRoot "bin\$Configuration\CheekyBootstrapTests.exe"
-foreach ($mode in @('proxy','version','version-local-dxgi','asi','missing','chain','broken-chain','loop-chain','device-chain')) {
+foreach ($mode in @('proxy','version','version-local-dxgi','missing','chain','broken-chain','loop-chain','device-chain')) {
     $proxyInput = if ($mode -like 'version*') { 'version-loader\version.dll' } else { 'standalone-loader\dxgi.dll' }
-    & $bootstrapTest $mode (Join-Path $projectRoot "bin\$Configuration\$proxyInput") (Join-Path $projectRoot "bin\$Configuration\CheekyFoveatedDLSS.asi") (Join-Path $projectRoot "bin\$Configuration\CheekyBootstrapFakeHost.dll")
+    & $bootstrapTest $mode (Join-Path $projectRoot "bin\$Configuration\$proxyInput") (Join-Path $projectRoot "bin\$Configuration\CheekyBootstrapFakeHost.dll")
     if ($LASTEXITCODE -ne 0) { throw "Bootstrap tests failed: $mode" }
 }
 $overlayTest = Join-Path $projectRoot "bin\$Configuration\CheekyOverlayTests.exe"
@@ -228,7 +222,7 @@ foreach ($api in @('dx11','dx12','vulkan')) {
 foreach ($rrMode in @('dx12-rr', 'dx12-rr-c', 'dx12-rr-ota', 'dx12-rr-streamline', 'dx12-rr-streamline-c', 'dx12-rr-ota-streamline')) {
     & $uevrTest "--realvr-$rrMode"
     if ($LASTEXITCODE -ne 0) { throw "RR runtime test failed: $rrMode" }
-    & $standaloneHostTest "realvr-$rrMode" standalone
+    & $standaloneHostTest "realvr-$rrMode"
     if ($LASTEXITCODE -ne 0) { throw "Standalone RR runtime test failed: $rrMode" }
 }
 
@@ -238,10 +232,8 @@ if ($LASTEXITCODE -ne 0) { throw "Higher-hook Streamline RR test failed." }
 Write-Host "Built and tested:"
 Write-Host (Join-Path $projectRoot "bin\$Configuration\standalone-loader\dxgi.dll")
 Write-Host (Join-Path $projectRoot "bin\$Configuration\version-loader\version.dll")
-Write-Host (Join-Path $projectRoot "bin\$Configuration\CheekyFoveatedDLSS.asi")
 Write-Host (Join-Path $projectRoot "bin\$Configuration\CheekyFoveatedDLSS\CheekyFoveatedDLSSHost.dll")
 Write-Host (Join-Path $projectRoot "bin\$Configuration\CheekyUEVRBridge.dll")
 Write-Host (Join-Path $projectRoot "bin\$Configuration\CheekyFoveatedDLSS\CheekyFoveatedDLSSRuntime.dll")
-Write-Host (Join-Path $projectRoot "bin\$Configuration\CheekyFoveatedDLSS.addon64")
 Write-Host (Join-Path $projectRoot "bin\$Configuration\CheekyOpenXRLayer.dll")
 Write-Host (Join-Path $projectRoot "bin\$Configuration\XR_APILAYER_CHEEKY_foveated_dlss.json")

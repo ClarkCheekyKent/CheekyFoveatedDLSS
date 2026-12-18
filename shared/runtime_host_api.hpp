@@ -10,7 +10,7 @@ constexpr std::size_t cheeky_runtime_message_capacity = 32768;
 enum class CheekyRuntimeHost : std::uint32_t {
     uevr = 0,
     standalone = 1,
-    optiscaler = 2,
+    // Value 2 was used by the retired ASI host.
     openxr_layer = 3, // Host started by the OpenXR layer; per-user settings folder.
 };
 struct CheekyRuntimeStart {

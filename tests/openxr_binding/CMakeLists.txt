@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(CheekyOpenXRBindingRegression LANGUAGES CXX)
+    project(CheekyOpenXRBindingRegression LANGUAGES C CXX)
 endif()
 set(root "${CMAKE_CURRENT_LIST_DIR}/../..")
 enable_testing()
@@ -10,8 +10,12 @@ if(NOT TARGET CheekyOpenXRLayer)
     set(binding_layer_target CheekyOpenXRLayer)
 endif()
 add_executable(CheekyOpenXRBindingTests binding_tests.cpp "${root}/shared/gaze_math.cpp"
-    "${root}/openxr_layer/dlssg_worker.cpp" "${root}/openxr_layer/fg_focus.cpp")
+    "${root}/openxr_layer/dlssg_worker.cpp" "${root}/openxr_layer/fg_focus.cpp"
+    "${root}/third_party/minhook/src/buffer.c" "${root}/third_party/minhook/src/hook.c"
+    "${root}/third_party/minhook/src/trampoline.c" "${root}/third_party/minhook/src/hde/hde64.c")
+target_include_directories(CheekyOpenXRBindingTests PRIVATE "${root}/third_party/minhook/include")
 if(MSVC)
+    set_source_files_properties(binding_tests.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
     # Buffered timing fixtures keep several production presenters on the stack.
     target_link_options(CheekyOpenXRBindingTests PRIVATE /STACK:8388608)
 endif()

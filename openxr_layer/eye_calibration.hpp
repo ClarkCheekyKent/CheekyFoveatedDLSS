@@ -15,8 +15,7 @@ inline const CheekyEyeCalibrationBridgeV1* bridge() noexcept {
     static HMODULE retained{};
     if (retained)
         return &api;
-    for (const wchar_t* name : std::array<const wchar_t*, 3>{L"CheekyFoveatedDLSSRuntime.dll",
-                                                             L"CheekyFoveatedDLSS.addon64", nullptr}) {
+    for (const wchar_t* name : std::array<const wchar_t*, 2>{L"CheekyFoveatedDLSSRuntime.dll", nullptr}) {
         const auto module = GetModuleHandleW(name);
         if (!module)
             continue;

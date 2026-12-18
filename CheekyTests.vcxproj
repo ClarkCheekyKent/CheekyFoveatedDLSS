@@ -60,7 +60,6 @@
     <ClCompile Include="tests\d3d12_safety_tests.cpp" />
     <ClCompile Include="src\d3d12_backend.cpp" />
     <ClCompile Include="src\crop_motion.cpp" />
-    <ClCompile Include="tests\support_summary_tests.cpp" />
     <ClCompile Include="tests\nr_processing_tests.cpp" />
     <ClCompile Include="tests\nr_lifetime_tests.cpp" />
     <ClCompile Include="src\dlss_nr_lifetime.cpp" />

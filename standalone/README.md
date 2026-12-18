@@ -1,9 +1,8 @@
-# Cheeky standalone and OptiScaler integration
+# Cheeky standalone integration
 
-These two packages use Cheeky's shared processing runtime and desktop settings
-overlay. The standalone package offers `dxgi.dll` and `version.dll` loaders; the OptiScaler package
-loads as an ASI plugin through an existing OptiScaler installation. Neither needs
-ReShade or the Cheeky UEVR plugin.
+The Standalone package starts Cheeky through a DLL beside the game executable.
+It includes `dxgi.dll` and `version.dll` as alternative loaders for the same
+processing runtime and settings overlay.
 
 This is an experimental Windows x64 integration. Actual game support depends on
 the graphics loading path and whether Cheeky can observe the game's DLSS calls.
@@ -39,7 +38,7 @@ readback; actual NVIDIA inference and headset behavior still need game testing.
 
 **Do not overwrite another mod's loader.** Both choices use the same shared
 folder and desktop controls. The game must load the selected local DLL for Cheeky to
-start. For OptiScaler, use the ASI package below.
+start.
 
 ### OpenXR games without a game-folder loader (experimental)
 
@@ -55,8 +54,7 @@ powershell -ExecutionPolicy Bypass -File "C:\Program Files\CheekyFoveatedDLSS\Op
 Add `-Disable` to turn it off again. Restart the game after either change.
 
 - **Use one Cheeky per game.** Do not enable a game here if it has a Cheeky
-  `dxgi.dll`, `version.dll` or ASI loader, the ReShade add-on, or the Cheeky UEVR
-  plugin. The layer does nothing when it finds another Cheeky already loaded, but
+  game-folder loader or the Cheeky UEVR plugin. The layer does nothing when it finds another Cheeky already loaded, but
   one that loads later, as the UEVR plugin does, is refused.
 - Settings, logs and support ZIPs are kept per game in
   `%LOCALAPPDATA%\CheekyFoveatedDLSS\<executable name without .exe>`.
@@ -90,8 +88,7 @@ The desktop app lists games that are on, running, or have saved settings. Use
   Cheeky is turned off for it, and its settings stay for when it is added again.
 - Games that Cheeky's UEVR plugin runs in appear after their first start. See
   [Games with UEVR](../USAGE.md#games-with-uevr).
-- Games that start Cheeky another way (`dxgi.dll`, ASI or ReShade) are not
-  controlled by the app.
+- Use the F8 menu for games started by a Standalone loader.
 
 #### Control from another program
 
@@ -148,40 +145,6 @@ covered. Luke Ross/R.E.A.L. VR compatibility still
 requires testing in the specific game. To undo chaining, remove Cheeky's loader
 and restore the other mod's original `dxgi.dll` filename.
 
-## OptiScaler installation
-
-1. Keep your working OptiScaler installation and close the game.
-2. Extract the **OptiScaler** package beside the game executable. Its default
-   layout is:
-
-   ```text
-   Game.exe
-   OptiScaler.ini
-   <existing OptiScaler loader DLL>
-   OptiScaler/
-     plugins/
-       CheekyFoveatedDLSS.asi
-       CheekyFoveatedDLSS/
-         CheekyFoveatedDLSSHost.dll
-         CheekyFoveatedDLSSRuntime.dll
-   ```
-
-3. Set `LoadAsiPlugins=true` in the existing `[Plugins]` section of
-   `OptiScaler.ini`. If you set a custom `Path`, put the ASI and its sibling
-   `CheekyFoveatedDLSS` folder in that directory instead. Preserve the rest of
-   your OptiScaler configuration.
-4. Start the game and use OptiScaler's **DLSS output backend**. Cheeky operates on
-   DLSS evaluation calls; selecting FSR or XeSS output does not give those
-   backends Cheeky's foveated DLSS processing.
-
-This package contains no OptiScaler binaries and does not replace OptiScaler's
-loader. The ASI uses the `InitializeASI` entry point from
-[OptiScaler's plugin loader](https://github.com/optiscaler/OptiScaler/blob/master/OptiScaler/dllmain.cpp).
-The folder and enable option follow
-[OptiScaler's configuration](https://github.com/optiscaler/OptiScaler/blob/master/OptiScaler.ini).
-Use the regular ASI filename: delayed loading can miss the game's initial D3D12
-swap-chain creation.
-
 ## Settings and diagnostics
 
 Press **F8** by default to open or close Cheeky's menu. Its pages are those of the
@@ -201,7 +164,7 @@ where runtime logs and support reports are written. Settings are shared by the
 runtime, but each installation has its own settings file.
 
 Permanent startup diagnostics are written to `CheekyFoveatedDLSS-Host.log` and
-`CheekyFoveatedDLSS-Standalone.log` (or `CheekyFoveatedDLSS-OptiScaler.log`) in
+`CheekyFoveatedDLSS-Standalone.log` in
 that directory. They identify each launch, thread, loader and component build
 (including the matching PDB identifier when available), then record startup operations with begin/end markers, return
 codes and elapsed milliseconds. A begin without an end identifies an operation
@@ -211,17 +174,15 @@ configured menu hotkey are recorded once per process. These diagnostics require
 no switch and add no continuous frame/input trace or automatic memory dumps.
 Include both logs when the menu never opens.
 
-Both hosts expose the shared settings, including D3D11 direct/transport, center
+The overlay exposes the shared settings, including D3D11 direct/transport, center
 and peripheral SR, full/foveated NR before or after upscaling, gaze, calibration,
 presets and diagnostics. D3D11 NR uses the existing D3D12 transport path.
 The overlay renders SDR, scRGB and HDR10 with the game's presentation color
 space; HDR10 alpha blending is approximate.
 
 The **DLSS-SR** tab compares SR on/off FPS, FPS gain (including percent), and
-frame-time change using the same comparison formulas as the add-on. Sample
-both modes for about two seconds each in the same scene; each mode retains its
-last sample. Standalone uses presentation cadence, while the add-on uses
-ReShade's FPS counter. GPU-time savings are a separate comparison. SR and NR
+frame-time change from presentation cadence. Sample both modes for about two
+seconds each in the same scene. Each mode retains its last sample. SR and NR
 GPU timings, resolutions, and crop pixel percentages live in their respective tabs.
 
 DLSS-NR is experimental and off by default. Its compatible NVIDIA and Streamline
@@ -239,9 +200,9 @@ when the game's NGX initialization paths are unavailable. A log entry such as
 creation failed before after-upscaling NR could run; it is not evidence of a
 missing NR DLL. Include the nested runtime log when reporting this failure.
 
-The resident runtime enforces one active Cheeky host per process. Install one
-Cheeky loader for a game: standalone, OptiScaler ASI, UEVR plugin, or ReShade
-add-on. Restart the game after changing loaders or DLLs. The loader, host and
+The resident runtime enforces one active Cheeky host per process. Choose
+Standalone, the OpenXR layer, or the UEVR plugin for each game. Restart the
+game after changing loaders or DLLs. The loader, host and
 runtime intentionally stay resident until game exit.
 
 For native OpenVR/SteamVR games using D3D11 or D3D12, the F8 menu also appears
@@ -272,7 +233,7 @@ for Pimax eye tracking, its existing PVR session; see
 
 ## Experimental OpenXR DLSS Frame Generation
 
-Standalone and OptiScaler expose the same 2x DLSS-FG processing and OpenXR
+Standalone exposes 2x DLSS-FG processing and OpenXR
 presenter as the UEVR package. Install the matching **Cheeky OpenXR support**
 from the package's `OpenXR/CheekyOpenXRSetup.exe`, restart the game, and use a
 **D3D11 or D3D12 OpenXR stereo** session with native DLSS depth and motion-vector guides.
@@ -318,26 +279,26 @@ frames; actual NVIDIA inference and headset pacing need game testing.
   standalone factory creation waits up to ten seconds for this startup to
   finish before returning the factory to the game. Recursive factory creation
   by the host bypasses that wait. Failed DXGI calls retain their original error.
-- VERSION and ASI startup are asynchronous; duplicate `InitializeASI` calls are harmless.
+- VERSION startup is asynchronous.
   Temporary D3D11/D3D12 presentation-hook discovery uses WARP software devices
   to avoid initializing an extra hardware device during game startup. The
   factory hooks observe the game's actual device and swapchains independently.
   A D3D12 swap chain created before the host hooks are ready may not provide a
-  usable presentation queue. In that case, restart with normal early ASI
-  loading; the host must observe a supported swap-chain creation path.
+  usable presentation queue. If the game also loads `dxgi.dll` locally, try
+  the DXGI loader so startup can finish before the factory is returned.
 - Chain selection is recorded in `CheekyFoveatedDLSS-Loader.log`; other loader
   startup diagnostics are sent to the Windows debug output. If no host
   log appears, check the nested DLL layout and whether the selected loader was
   loaded at all.
-- Native NGX, Streamline, OptiScaler backend changes, multiple swap chains,
+- Native NGX, Streamline, multiple swap chains,
   HDR, and other injected overlays should be validated in the target game.
 
 ## Uninstall or update
 
 Exit the game first. Remove the **Cheeky** loader you installed (`dxgi.dll`,
-`version.dll`, or `CheekyFoveatedDLSS.asi`, only if it is Cheeky's) and its sibling
+`version.dll`) and its sibling
 `CheekyFoveatedDLSS` directory. Keep that directory's INI if you want your settings
-for a later install. Leave OptiScaler's loader and configuration in place.
+for a later install.
 
 Build and package standalone in one command, including the matching OpenXR
 installer:
@@ -347,14 +308,13 @@ installer:
 ```
 
 This builds Release, runs the tests, builds the OpenXR installer, and creates
-the verified ZIP in `bin/Release`. Use `-Mode OptiScaler` or `-Mode Both` for
-the ASI package or both packages. Like the UEVR wrapper, it accepts `-SkipTests`
+the verified ZIP in `bin/Release`. It accepts `-SkipTests`
 and `-IsccPath` for a custom Inno Setup compiler location.
 
 To package binaries that have already been built, use
-`.\scripts\package-standalone.ps1 -Configuration Release -Mode Standalone -Label my-build`.
-Packaging verifies each ZIP entry against its staged SHA-256 hash and refuses
-to overwrite an existing archive. `-BinaryRoot` can point to a CMake output
+`.\scripts\package-standalone.ps1 -Configuration Release -Label my-build`.
+Packaging verifies each ZIP entry against its staged SHA-256 hash and replaces an earlier archive
+with the same label. `-BinaryRoot` can point to a CMake output
 directory. `-IncludeOpenXRSetup` includes the separately built matching OpenXR
 installer.
 

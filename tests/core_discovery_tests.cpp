@@ -352,12 +352,12 @@ int wmain(int argc, wchar_t** argv) {
         std::uint64_t attachment{};
         CheekyRuntimeStart input;
         input.config_directory = directory_text.c_str(); input.renderer = 1;
-        input.host = CheekyRuntimeHost::optiscaler; input.attachment = &attachment;
-        require(start(&input), "start runtime for OptiScaler alias discovery");
+        input.host = CheekyRuntimeHost::standalone; input.attachment = &attachment;
+        require(start(&input), "start standalone runtime for NVIDIA core alias discovery");
         require(snapshot(get).find("\"d3d12_lower_hook_active\":false") != std::string::npos,
                 "core discovery uses the higher D3D12 hook");
         const auto log_contains = [&](const char* part) {
-            std::ifstream log(directory / L"CheekyFoveatedDLSS-OptiScaler.log");
+            std::ifstream log(directory / L"CheekyFoveatedDLSS-Standalone.log");
             const std::string text((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
             return text.find(part) != text.npos;
         };

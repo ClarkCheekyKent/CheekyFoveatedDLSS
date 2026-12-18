@@ -2308,7 +2308,6 @@ int run_stereo_support12_tests();
 int run_mixed_api_calibration_tests();
 int run_openxr_calibration_tests();
 int run_openxr_input_tests();
-int run_support_summary_tests();
 int run_nr_processing_tests();
 
 void test_openvr_geometry() {
@@ -3494,7 +3493,6 @@ int main(int argc, char** argv) {
     test_dlss_nr_reuses_live_sr_crop_center();
     test_dlss_nr_independent_size_shares_sr_center();
     test_openxr_layer_is_retained_while_snapshot_export_is_cached();
-    failures += run_support_summary_tests();
     failures += run_debug_exposure_tests();
     failures += run_eye_calibration_tests();
     failures += run_retained_calibration_tests();

@@ -4,8 +4,6 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CheekyOpenXRBindingTests", "CheekyOpenXRBindingTests.vcxproj", "{21418C6A-92A3-4FD6-9D85-733611452106}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CheekyFoveatedDLSS", "CheekyFoveatedDLSS.vcxproj", "{8E5E7809-E2C2-44CE-991E-2A39896DA08B}"
-EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CheekyOpenXRLayer", "CheekyOpenXRLayer.vcxproj", "{FD60ACB6-2F8A-4ED2-A210-A80D5970D166}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CheekyTests", "CheekyTests.vcxproj", "{66A24D10-BA28-4E06-A33E-F3C20301B260}"
@@ -31,8 +29,6 @@ EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CheekyFoveatedDLSSHost", "CheekyFoveatedDLSSHost.vcxproj", "{514AE60D-49DA-46DE-8541-4A8F45833201}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CheekyStandaloneProxy", "CheekyStandaloneProxy.vcxproj", "{514AE60D-49DA-46DE-8541-4A8F45833202}"
-EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CheekyOptiScaler", "CheekyOptiScaler.vcxproj", "{514AE60D-49DA-46DE-8541-4A8F45833203}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CheekyRuntimeHostTests", "CheekyRuntimeHostTests.vcxproj", "{514AE60D-49DA-46DE-8541-4A8F45833204}"
 EndProject
@@ -110,10 +106,6 @@ Global
 		{514AE60D-49DA-46DE-8541-4A8F45833202}.Debug|x64.Build.0 = Debug|x64
 		{514AE60D-49DA-46DE-8541-4A8F45833202}.Release|x64.ActiveCfg = Release|x64
 		{514AE60D-49DA-46DE-8541-4A8F45833202}.Release|x64.Build.0 = Release|x64
-		{514AE60D-49DA-46DE-8541-4A8F45833203}.Debug|x64.ActiveCfg = Debug|x64
-		{514AE60D-49DA-46DE-8541-4A8F45833203}.Debug|x64.Build.0 = Debug|x64
-		{514AE60D-49DA-46DE-8541-4A8F45833203}.Release|x64.ActiveCfg = Release|x64
-		{514AE60D-49DA-46DE-8541-4A8F45833203}.Release|x64.Build.0 = Release|x64
 		{514AE60D-49DA-46DE-8541-4A8F45833204}.Debug|x64.ActiveCfg = Debug|x64
 		{514AE60D-49DA-46DE-8541-4A8F45833204}.Debug|x64.Build.0 = Debug|x64
 		{514AE60D-49DA-46DE-8541-4A8F45833204}.Release|x64.ActiveCfg = Release|x64
@@ -150,10 +142,6 @@ Global
 		{A73087E1-1CD8-4313-AE49-8C0000000005}.Debug|x64.Build.0 = Debug|x64
 		{A73087E1-1CD8-4313-AE49-8C0000000005}.Release|x64.ActiveCfg = Release|x64
 		{A73087E1-1CD8-4313-AE49-8C0000000005}.Release|x64.Build.0 = Release|x64
-		{8E5E7809-E2C2-44CE-991E-2A39896DA08B}.Debug|x64.ActiveCfg = Debug|x64
-		{8E5E7809-E2C2-44CE-991E-2A39896DA08B}.Debug|x64.Build.0 = Debug|x64
-		{8E5E7809-E2C2-44CE-991E-2A39896DA08B}.Release|x64.ActiveCfg = Release|x64
-		{8E5E7809-E2C2-44CE-991E-2A39896DA08B}.Release|x64.Build.0 = Release|x64
 		{FD60ACB6-2F8A-4ED2-A210-A80D5970D166}.Debug|x64.ActiveCfg = Debug|x64
 		{FD60ACB6-2F8A-4ED2-A210-A80D5970D166}.Debug|x64.Build.0 = Debug|x64
 		{FD60ACB6-2F8A-4ED2-A210-A80D5970D166}.Release|x64.ActiveCfg = Release|x64

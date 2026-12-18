@@ -33,7 +33,7 @@
     <ClCompile>
       <WarningLevel>Level4</WarningLevel><SDLCheck>true</SDLCheck><ConformanceMode>true</ConformanceMode><LanguageStandard>stdcpp20</LanguageStandard><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <PreprocessorDefinitions>CHEEKY_NR_NATIVE_OBSERVER;WIN32_LEAN_AND_MEAN;NOMINMAX;UNICODE;_UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)src;$(MSBuildThisFileDirectory)shared;$(MSBuildThisFileDirectory)third_party\reshade\deps\minhook\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)src;$(MSBuildThisFileDirectory)shared;$(MSBuildThisFileDirectory)third_party\minhook\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -49,10 +49,10 @@
     <ClCompile Include="src\graphics_observer.cpp" />
     <ClCompile Include="src\d3d12_ngx_dispatch.cpp" />
     <ClCompile Include="src\fg_capture.cpp" />
-    <ClCompile Include="third_party\reshade\deps\minhook\src\buffer.c" />
-    <ClCompile Include="third_party\reshade\deps\minhook\src\hook.c" />
-    <ClCompile Include="third_party\reshade\deps\minhook\src\trampoline.c" />
-    <ClCompile Include="third_party\reshade\deps\minhook\src\hde\hde64.c" />
+    <ClCompile Include="third_party\minhook\src\buffer.c" />
+    <ClCompile Include="third_party\minhook\src\hook.c" />
+    <ClCompile Include="third_party\minhook\src\trampoline.c" />
+    <ClCompile Include="third_party\minhook\src\hde\hde64.c" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

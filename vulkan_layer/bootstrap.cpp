@@ -1,5 +1,6 @@
 #include <Windows.h>
 #include <cwchar>
+#include "../shared/runtime_host_api.hpp"
 #define VK_NO_PROTOTYPES
 #include "../third_party/vulkan/include/vulkan/vk_layer.h"
 
@@ -19,24 +20,22 @@ BOOL CALLBACK initialize(PINIT_ONCE,void*,void**) {
     // An implicit layer is discovered globally, but its processing host only
     // loads in the installation directory. No hooks or GPU discovery elsewhere.
     if(_wcsicmp(library,executable)!=0)return TRUE;
-    const wchar_t* roots[]={L"CheekyFoveatedDLSS",L"OptiScaler\\plugins\\CheekyFoveatedDLSS"};
-    for(unsigned i=0;i<2;++i) {
-        wchar_t path[32768]{};
-        if(swprintf_s(path,L"%s\\%s\\CheekyFoveatedDLSSHost.dll",library,roots[i])<0)continue;
-        const auto host=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if(!host)continue;
-        using Start=bool(*)(unsigned);
-        const auto start=reinterpret_cast<Start>(GetProcAddress(host,"CheekyHost_StartVulkan"));
-        if(!start || !start(i+1))return TRUE;
-        if(swprintf_s(path,L"%s\\%s\\CheekyFoveatedDLSSRuntime.dll",library,roots[i])<0)return TRUE;
-        const auto runtime=GetModuleHandleW(path);
-        if(!runtime)return TRUE;
-        negotiate=reinterpret_cast<Negotiate>(GetProcAddress(runtime,"CheekyVkNegotiateLoaderLayerInterfaceVersion"));
-        HMODULE pinned{};
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(self),&pinned);
+    wchar_t path[32768]{};
+    if(swprintf_s(path,L"%s\\CheekyFoveatedDLSS\\CheekyFoveatedDLSSHost.dll",library)<0)return TRUE;
+    const auto host=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!host) {
+        OutputDebugStringW(L"Cheeky Vulkan: matching host/runtime pair was not found.\n");
         return TRUE;
     }
-    OutputDebugStringW(L"Cheeky Vulkan: matching host/runtime pair was not found.\n");
+    using Start=bool(*)(unsigned);
+    const auto start=reinterpret_cast<Start>(GetProcAddress(host,"CheekyHost_StartVulkan"));
+    if(!start || !start(static_cast<unsigned>(CheekyRuntimeHost::standalone)))return TRUE;
+    if(swprintf_s(path,L"%s\\CheekyFoveatedDLSS\\CheekyFoveatedDLSSRuntime.dll",library)<0)return TRUE;
+    const auto runtime=GetModuleHandleW(path);
+    if(!runtime)return TRUE;
+    negotiate=reinterpret_cast<Negotiate>(GetProcAddress(runtime,"CheekyVkNegotiateLoaderLayerInterfaceVersion"));
+    HMODULE pinned{};
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(self),&pinned);
     return TRUE;
 }
 }

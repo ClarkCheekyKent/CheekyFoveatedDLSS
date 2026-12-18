@@ -51,7 +51,7 @@ void start_layer_runtime() {
         static std::uint64_t attachment{};
         CheekyRuntimeStart input; input.host=CheekyRuntimeHost::standalone;
         input.config_directory=directory.c_str(); input.attachment=&attachment;
-        // A pre-existing OptiScaler/standalone host retains ownership. The layer
+        // A pre-existing standalone host retains ownership. The layer
         // observes graphics independently and never detaches another host.
         start(&input);
     });

@@ -1,7 +1,7 @@
 # Automatic eye calibration
 
 **Eye identity method** (at the top of Eye calibration in the companion, the F8
-menu and ReShade; the same settings in UEVR) chooses how Cheeky tells the eyes
+menu and UEVR) chooses how Cheeky tells the eyes
 apart:
 
 - **Consensus** (default): the eye identity checks described under **Eye
@@ -34,7 +34,7 @@ It does not rewrite saved stereo or gaze offsets.
 
 ### Calibration controls
 
-In the standalone and OptiScaler overlay, **Stereo / Gaze > Eye calibration**
+In the F8 menu, **Stereo / Gaze > Eye calibration**
 contains, with Marker (Legacy) chosen, **Marker method**, **Recalibration** and
 **Recalibrate now**. Detailed counters remain in Diagnostics. Auto acquisition
 and **Only on view or dimension changes** are the defaults. Previously saved
@@ -81,7 +81,7 @@ deliberately not detected; use **Recalibrate now** if alignment is wrong.
 The mode is saved per game as `EyeCalibrationContinuous=0`; `1` restores continuous
 validation. Resetting gaze defaults restores `0`. The automatic calibration
 enable switch remains session-only. Resetting diagnostic counters does not
-recalibrate. UEVR and ReShade expose the same policy as **Continuously validate
+recalibrate. UEVR exposes the same policy as **Continuously validate
 eye calibration** in their Stereo / Gaze controls. A support ZIP requested while
 calibration is retained may have no new calibration images until acquisition is
 requested or a monitored change occurs.
@@ -97,9 +97,8 @@ is the image release where patches are captured, and `ovr_EndFrame` (or
 `ovr_SubmitFrame`) closes the interval with the first stereo EyeFov-family
 layer. When a frame commits only one eye and resubmits the other eye's previous
 image (R.E.A.L. VR's legacy AER), the interval stays open for one more frame so
-the other eye's commit completes the pair. It is built into the add-on, plugin
-and standalone runtime; no layer is installed. Layers with a bottom-left
-texture origin are not used.
+the other eye's commit completes the pair. The resident runtime provides this
+calibration. It uses layers with a top-left texture origin.
 
 The LibOVR column describes the submitted swap-chain API. D3D12-rendered
 sources transferred into D3D11 LibOVR swap chains use the existing mixed-API
@@ -107,9 +106,9 @@ calibration path; this is distinct from native D3D12 LibOVR submissions.
 Vulkan-to-LibOVR and native Vulkan LibOVR submissions have not been validated;
 Vulkan support work is deferred.
 
-The same calibration core is shared by ReShade, UEVR, standalone and OptiScaler. Native OpenXR needs the
+The same calibration core is shared by the OpenXR layer, UEVR and Standalone. Native OpenXR needs the
 **matching updated Cheeky OpenXR layer** installed using
-`CheekyOpenXRSetup.exe`, in addition to the new add-on or plugin/runtime.
+`CheekyOpenXRSetup.exe`.
 Close the game before installing and restart it afterward. Copying the layer DLL
 beside the game does not register an OpenXR API layer.
 
@@ -250,7 +249,7 @@ prevent acquisition. No hidden-area mask or REALVR-specific integration is used.
 
 Open **Stereo and gaze > Eye calibration** in UEVR for the runtime, status and
 session enable switch. Detailed calibration data is included in support ZIPs.
-ReShade's **Diagnostics > Eye calibration** panel shows:
+The F8 menu’s eye calibration diagnostics show the following.
 
 - Detected VR backend, graphics API, status and session enable switch.
 - **Corrections applied:** changes to an existing eye assignment. Swapping the
@@ -272,8 +271,8 @@ D3D11 marker refreshes while awaiting both sources. GPU/latency averages use the
 256 samples; CPU is cumulative since reset. Missing timestamps show unavailable.
 Separate-device D3D11 samples do not publish a combined GPU timing measurement.
 
-ReShade's support ZIP includes calibration in `diagnostics.txt`; UEVR includes
-`eye_calibration` in `diagnostics.json`. Both report marker-based crop routing.
+Runtime support ZIPs report marker-based crop routing under
+`eye_calibration` in `diagnostics.json`.
 Additional allocation, mismatch and maximum-cost counters remain in reports.
 Reports also include rejected-capture counts by check: capture/readback errors,
 evaluation count, eye submissions, submission results, incomplete patches,
@@ -295,8 +294,7 @@ the eye mapping; with markers it only reports what it would do.
 Each signal counts agreements, disagreements, abstentions and evaluations
 without an eye assignment (`unassigned`: the signal decided, but the view has
 no eye yet), with calibrated agreements and disagreements kept separately. The
-counts appear as `[Eye identity shadow]` in the ReShade support report and as
-`eye_identity_shadow` in UEVR `diagnostics.json`. The first eight
+counts appear as `eye_identity_shadow` in `diagnostics.json`. The first eight
 disagreements, then every thousandth, are logged as `EYEID shadow
 disagreement` with the signal's name.
 
@@ -451,7 +449,7 @@ per cycle (average and maximum) and CPU recording time per cycle for depth
 disparity, thumbnail match and the motion vector vote, counted over cycles
 whose passes were all timed, then `thumbnail_compare` with how many
 comparisons ran on the GPU and on the CPU. The Eye calibration section of the
-detailed diagnostics (companion, F8 menu and ReShade) shows the same counts and
+detailed diagnostics (Companion and F8 menu) shows the same counts and
 costs as a table.
 
 The GPU signals never stop the game. The first error, a removed device or an

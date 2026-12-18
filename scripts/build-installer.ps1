@@ -70,5 +70,5 @@ if ($manifest.api_layer.name -ne 'XR_APILAYER_CHEEKY_foveated_dlss' -or
 if ($LASTEXITCODE -ne 0) {
     throw "Installer compilation failed with exit code $LASTEXITCODE."
 }
-Write-Host 'Built standalone OpenXR installer (no ReShade add-on included):'
+Write-Host 'Built OpenXR installer:'
 Write-Host (Join-Path $projectRoot 'bin\installer\CheekyOpenXRSetup.exe')

@@ -5,7 +5,7 @@
 #include <string_view>
 
 namespace cheeky::foveated_dlss {
-// Same keys as the ReShade add-on, independent of either host's UI API.
+// Persisted settings shared by the runtime and Companion.
 bool set_named_setting(Settings&, std::string_view key, std::string_view value);
 std::string serialize_settings(const Settings&);
 bool read_settings_file(const std::filesystem::path&, Settings&, std::string& error);
@@ -20,7 +20,7 @@ inline constexpr bool debug_controls = true;
 #else
 inline constexpr bool debug_controls = false;
 #endif
-// Offered only by builds with debug_controls. UEVR and ReShade have their own
+// Offered only by builds with debug_controls. The menus have their own
 // menus and are not affected.
 bool debug_only_setting(std::string_view key);
 // For settings read from a file: puts everything this build has no control for

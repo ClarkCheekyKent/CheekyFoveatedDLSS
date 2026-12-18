@@ -2,8 +2,7 @@
 param(
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9.-]*$')]
     [string]$Label = "build",
-    [ValidateSet("Standalone", "OptiScaler", "Both")]
-    [string]$Mode = "Standalone",
+    [ValidateSet("Standalone")][string]$Mode = "Standalone",
     [string]$IsccPath,
     [switch]$SkipTests
 )

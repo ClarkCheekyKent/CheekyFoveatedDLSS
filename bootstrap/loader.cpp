@@ -1,4 +1,5 @@
 #include "loader.hpp"
+#include "../shared/runtime_host_api.hpp"
 
 #include <cwchar>
 
@@ -6,7 +7,6 @@ namespace {
 HMODULE g_module{};
 volatile LONG g_state{};
 volatile LONG g_factory_wait_timed_out{};
-CheekyBootstrapHost g_host{};
 PVOID volatile g_worker{};
 thread_local bool g_inside_worker{};
 
@@ -48,7 +48,7 @@ DWORD WINAPI start_host(void*) noexcept {
     g_inside_worker = true;
     // Windows serializes thread startup against DllMain notifications. The
     // thread is never waited for from an entry point, so host loading cannot
-    // run under the entry point's loader lock, including an ASI loader's lock.
+    // run under the entry point's loader lock.
     wchar_t path[32768]{};
     const DWORD length = GetModuleFileNameW(g_module, path, ARRAYSIZE(path));
     if (length == 0 || length >= ARRAYSIZE(path)) {
@@ -70,8 +70,7 @@ DWORD WINAPI start_host(void*) noexcept {
     // dxgi.dll proxy from another mod beside the game never loads in games
     // that load DXGI late. If no dxgi.dll is loaded yet and one sits beside the
     // executable, load it first so the host's import binds to it, as the game
-    // itself would have. A Cheeky or ASI loader named dxgi.dll is already
-    // loaded and is left alone.
+    // itself would have. An already loaded DXGI module is left alone.
     if (GetModuleHandleW(L"dxgi.dll") == nullptr) {
         wchar_t local[32768]{};
         const DWORD local_length = GetModuleFileNameW(nullptr, local, ARRAYSIZE(local));
@@ -84,7 +83,7 @@ DWORD WINAPI start_host(void*) noexcept {
     }
 
     // No current-working-directory or PATH search. The runtime and its private
-    // dependencies live beneath this loader, including when it is an ASI.
+    // dependencies live beneath this loader.
     HMODULE host = LoadLibraryExW(path, nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (host == nullptr) {
@@ -97,7 +96,7 @@ DWORD WINAPI start_host(void*) noexcept {
     const auto start = reinterpret_cast<StartFn>(GetProcAddress(host, "CheekyHost_Start"));
     // Retain the reference even on initialization failure. A host may already
     // have installed process-resident hooks before reporting its error.
-    const bool started = start != nullptr && start(static_cast<unsigned>(g_host));
+    const bool started = start != nullptr && start(static_cast<unsigned>(CheekyRuntimeHost::standalone));
     if (!started) report(L"Cheeky: host initialization failed; see the Cheeky host log.\n");
     InterlockedExchange(&g_state, started ? 2 : 3);
     return 0;
@@ -109,18 +108,16 @@ void cheeky_bootstrap_attach(HMODULE module) noexcept {
     enable_local_vulkan(module);
 }
 
-void cheeky_bootstrap_start(CheekyBootstrapHost host) noexcept {
+void cheeky_bootstrap_start() noexcept {
     if (InterlockedCompareExchange(&g_state, 1, 0) != 0) return;
 
-    // Keep the worker's code mapped even if a host calls FreeLibrary straight
-    // after InitializeASI. This neither loads a DLL nor waits for any thread.
+    // Keep the worker's code mapped if the caller releases the loader DLL.
     HMODULE pinned{};
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(&cheeky_bootstrap_start), &pinned)) {
         InterlockedExchange(&g_state, 3);
         return;
     }
-    g_host = host;
     const HANDLE worker = CreateThread(nullptr, 0, start_host, nullptr, 0, nullptr);
     if (worker == nullptr) {
         report(L"Cheeky: could not start the host worker.\n");

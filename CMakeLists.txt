@@ -7,7 +7,7 @@ string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" CHEEKY_VERSION "${CHEEKY_VERSION_L
 project(
     CheekyFoveatedDLSS
     VERSION ${CHEEKY_VERSION}
-    DESCRIPTION "Foveated DLSS-SR and DLSS-NR ReShade add-on"
+    DESCRIPTION "Foveated DLSS-SR and DLSS-NR"
     LANGUAGES C CXX
 )
 
@@ -26,78 +26,23 @@ if(CHEEKY_DEBUG_CONTROLS)
 endif()
 
 file(
-    GLOB CHEEKY_FOVEATED_DLSS_SOURCES
+    GLOB CHEEKY_RUNTIME_SOURCES
     CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
 )
 
 list(
-    APPEND CHEEKY_FOVEATED_DLSS_SOURCES
+    APPEND CHEEKY_RUNTIME_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/shared/gaze_math.cpp"
 )
 
 list(
-    APPEND CHEEKY_FOVEATED_DLSS_SOURCES
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/reshade/deps/minhook/src/buffer.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/reshade/deps/minhook/src/hook.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/reshade/deps/minhook/src/trampoline.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/reshade/deps/minhook/src/hde/hde64.c"
+    APPEND CHEEKY_RUNTIME_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/minhook/src/buffer.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/minhook/src/hook.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/minhook/src/trampoline.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/minhook/src/hde/hde64.c"
 )
-
-add_library(CheekyFoveatedDLSS MODULE ${CHEEKY_FOVEATED_DLSS_SOURCES})
-
-target_compile_features(CheekyFoveatedDLSS PRIVATE cxx_std_20)
-target_include_directories(
-    CheekyFoveatedDLSS
-    PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/reshade/include"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/reshade/deps/imgui"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/reshade/deps/minhook/include"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/reshade/deps/minhook/src"
-        "${CMAKE_CURRENT_SOURCE_DIR}/shared"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/openvr/include"
-)
-target_compile_definitions(
-    CheekyFoveatedDLSS
-    PRIVATE
-        WIN32_LEAN_AND_MEAN
-        NOMINMAX
-        UNICODE
-        _UNICODE
-)
-
-target_link_libraries(
-    CheekyFoveatedDLSS
-    PRIVATE
-        d3d11
-        d3d12
-        d3dcompiler
-        dxgi
-        dxguid
-        shell32
-        version
-)
-
-set_target_properties(
-    CheekyFoveatedDLSS
-    PROPERTIES
-        CXX_EXTENSIONS OFF
-        PREFIX ""
-        OUTPUT_NAME "CheekyFoveatedDLSS"
-        SUFFIX ".addon64"
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>"
-        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>"
-)
-
-if(MSVC)
-    target_compile_options(
-        CheekyFoveatedDLSS
-        PRIVATE
-            /W4
-            /permissive-
-            /utf-8
-    )
-endif()
 
 add_library(
     CheekyOpenXRLayer
@@ -188,7 +133,6 @@ add_executable(
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/d3d12_safety_tests.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12_backend.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/crop_motion.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/support_summary_tests.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/nr_processing_tests.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/nr_lifetime_tests.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/dlss_nr_lifetime.cpp"
@@ -264,13 +208,13 @@ add_executable(CheekyNrObserverTests
     src/d3d12_output_contract.cpp src/foveation.cpp src/settings.cpp src/graphics_observer.cpp
     src/d3d12_ngx_dispatch.cpp
     src/fg_capture.cpp
-    third_party/reshade/deps/minhook/src/buffer.c
-    third_party/reshade/deps/minhook/src/hook.c
-    third_party/reshade/deps/minhook/src/trampoline.c
-    third_party/reshade/deps/minhook/src/hde/hde64.c)
+    third_party/minhook/src/buffer.c
+    third_party/minhook/src/hook.c
+    third_party/minhook/src/trampoline.c
+    third_party/minhook/src/hde/hde64.c)
 target_compile_features(CheekyNrObserverTests PRIVATE cxx_std_20)
 target_compile_definitions(CheekyNrObserverTests PRIVATE CHEEKY_NR_NATIVE_OBSERVER WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-target_include_directories(CheekyNrObserverTests PRIVATE src shared third_party/reshade/deps/minhook/include)
+target_include_directories(CheekyNrObserverTests PRIVATE src shared third_party/minhook/include)
 target_link_libraries(CheekyNrObserverTests PRIVATE d3d11 d3d12 dxgi d3dcompiler)
 set_target_properties(CheekyNrObserverTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
 if(MSVC)
@@ -295,25 +239,23 @@ set_target_properties(CheekyCtl PROPERTIES OUTPUT_NAME cheeky-ctl CXX_EXTENSIONS
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 add_executable(CheekyCompanion WIN32 companion/main.cpp companion/ui/canvas.cpp companion/companion.rc
-    companion/companion.manifest uevr/settings_io.cpp src/settings.cpp src/foveation.cpp)
+    companion/fonts.rc companion/companion.manifest uevr/settings_io.cpp src/settings.cpp src/foveation.cpp)
 target_compile_features(CheekyCompanion PRIVATE cxx_std_20)
 target_compile_definitions(CheekyCompanion PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-target_include_directories(CheekyCompanion PRIVATE src shared uevr)
+target_include_directories(CheekyCompanion PRIVATE companion src shared uevr)
 target_link_libraries(CheekyCompanion PRIVATE advapi32 bcrypt comdlg32 d2d1 dwmapi dwrite gdi32 ole32 shell32 user32 version winhttp)
 set_target_properties(CheekyCompanion PROPERTIES CXX_EXTENSIONS OFF
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(CHEEKY_BUILD_UEVR "Build the UEVR plugin, resident runtime and host harness" ON)
-option(CHEEKY_BUILD_STANDALONE "Build standalone DXGI and OptiScaler ASI integrations" ON)
+option(CHEEKY_BUILD_STANDALONE "Build the standalone integration" ON)
 if(CHEEKY_BUILD_UEVR OR CHEEKY_BUILD_STANDALONE)
-    set(CHEEKY_RUNTIME_SOURCES ${CHEEKY_FOVEATED_DLSS_SOURCES})
-    list(FILTER CHEEKY_RUNTIME_SOURCES EXCLUDE REGEX "/(addon|support_report)\\.cpp$")
     add_library(CheekyFoveatedDLSSRuntime MODULE ${CHEEKY_RUNTIME_SOURCES}
         uevr/runtime.cpp uevr/settings_io.cpp)
     target_compile_features(CheekyFoveatedDLSSRuntime PRIVATE cxx_std_20)
     target_compile_definitions(CheekyFoveatedDLSSRuntime PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
     target_include_directories(CheekyFoveatedDLSSRuntime PRIVATE src shared uevr
-        third_party/openvr/include third_party/reshade/deps/minhook/include)
+        third_party/openvr/include third_party/minhook/include)
     target_link_libraries(CheekyFoveatedDLSSRuntime PRIVATE d3d11 d3d12 d3dcompiler dxgi dxguid version)
     set_target_properties(CheekyFoveatedDLSSRuntime PROPERTIES CXX_EXTENSIONS OFF PREFIX ""
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
@@ -325,9 +267,9 @@ if(CHEEKY_BUILD_UEVR OR CHEEKY_BUILD_STANDALONE)
 endif()
 if(CHEEKY_BUILD_UEVR)
     add_library(CheekyFoveatedDLSSUEVR MODULE uevr/plugin.cpp)
-    add_executable(CheekyUEVRTests tests/uevr_tests.cpp tests/late_attach_tests.cpp uevr/settings_io.cpp src/settings.cpp src/foveation.cpp
-        third_party/reshade/deps/minhook/src/buffer.c third_party/reshade/deps/minhook/src/hook.c
-        third_party/reshade/deps/minhook/src/trampoline.c third_party/reshade/deps/minhook/src/hde/hde64.c)
+    add_executable(CheekyUEVRTests tests/uevr_tests.cpp tests/uevr_menu_tests.cpp tests/late_attach_tests.cpp uevr/settings_io.cpp src/settings.cpp src/foveation.cpp
+        third_party/minhook/src/buffer.c third_party/minhook/src/hook.c
+        third_party/minhook/src/trampoline.c third_party/minhook/src/hde/hde64.c)
     add_library(CheekyFakeNGX MODULE tests/fake_ngx.cpp)
     add_library(CheekyFakeStreamline MODULE tests/fake_streamline.cpp)
     add_library(CheekyFakeOpenVR MODULE tests/fake_openvr.cpp)
@@ -349,7 +291,7 @@ if(CHEEKY_BUILD_UEVR)
         target_compile_features(${target} PRIVATE cxx_std_20)
         target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
         target_include_directories(${target} PRIVATE src shared uevr third_party/uevr/include
-            third_party/openvr/include third_party/reshade/deps/minhook/include)
+            third_party/openvr/include third_party/minhook/include)
         target_link_libraries(${target} PRIVATE d3d11 d3d12 d3dcompiler dxgi dxguid)
         set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF PREFIX ""
             MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"

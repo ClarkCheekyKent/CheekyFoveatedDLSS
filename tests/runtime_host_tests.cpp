@@ -600,7 +600,7 @@ int main(int argc, char** argv) {
         wchar_t own_path[MAX_PATH]{}; GetModuleFileNameW(nullptr, own_path, MAX_PATH);
         SetEnvironmentVariableW(L"LOCALAPPDATA", (std::filesystem::path(own_path).parent_path() / "test-local-app-data").c_str()); // Not the DLSS 5 file that the user downloaded.
         bool ota_transport{}, ota_only{};
-        bool uevr{}, dx11{}, conflict{}, optiscaler{}, transport{}, forwarded_transport{},depth24{},backpressure{},init_failure{},release_drain{};
+        bool uevr{}, dx11{}, conflict{}, transport{}, forwarded_transport{},depth24{},backpressure{},init_failure{},release_drain{};
         unsigned openvr_version{}, libovr_mode{};
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
@@ -612,7 +612,6 @@ int main(int argc, char** argv) {
             else if (arg == "--libovr-late") libovr_mode = 5;
             else if (arg == "--conflict") conflict = true;
             else if (arg == "--uevr") uevr = true;
-            else if (arg == "--optiscaler") optiscaler = true;
             else if (arg == "--transport-ota-only") { ota_only = ota_transport = transport = dx11 = true; }
             else if (arg == "--transport-ota") { ota_transport = transport = dx11 = true; }
             else if (arg == "--transport") { transport = true; dx11 = true; }
@@ -720,7 +719,7 @@ int main(int argc, char** argv) {
         CheekyRuntimeStart input;
         input.config_directory = directory_text.c_str(); input.attachment = &attachment;
         input.renderer = dx11 ? 0U : 1U;
-        input.host = uevr ? CheekyRuntimeHost::uevr : optiscaler ? CheekyRuntimeHost::optiscaler : CheekyRuntimeHost::standalone;
+        input.host = uevr ? CheekyRuntimeHost::uevr : CheekyRuntimeHost::standalone;
         auto bad = input; ++bad.abi; require(!start(&bad), "Reject unknown ABI");
         bad = input; --bad.size; require(!start(&bad), "Reject invalid Start size");
         bad = input; bad.renderer = UINT32_MAX; require(!start(&bad), "Reject unsupported renderer");
@@ -776,7 +775,7 @@ int main(int argc, char** argv) {
         auto text = snapshot(get);
         require(contains(text, "\"attached\":true") && contains(text, "\"ready\":false") &&
             contains(text, "\"processing\":false"), "Pending graphics keeps processing paused");
-        require(contains(text, uevr ? "\"host\":\"uevr\"" : optiscaler ? "\"host\":\"optiscaler\"" : "\"host\":\"standalone\""), "Snapshot identifies the actual host");
+        require(contains(text, uevr ? "\"host\":\"uevr\"" : "\"host\":\"standalone\""), "Snapshot identifies the actual host");
         require(contains(text, uevr ? "\"host_supports_afw_projection\":true" : "\"host_supports_afw_projection\":false"), "Projection capability matches host");
         require(command(attachment, "1\n1\nset\nEnabled=true\nWidth=0.63"), "Settings available before graphics");
         require(contains(snapshot(get), "\"processing\":false"), "Settings cannot bypass graphics readiness");
@@ -828,7 +827,7 @@ int main(int argc, char** argv) {
             require(contains(snapshot(get), "Cached runtime loaded; use not observed"), "Loading alone does not claim override active");
         }
         if (transport) verify_transport(command, get, attachment, device11.Get(), context11.Get(), fake_ngx,
-            directory / (uevr ? "CheekyFoveatedDLSS-UEVR.log" : optiscaler ? "CheekyFoveatedDLSS-OptiScaler.log" : "CheekyFoveatedDLSS-Standalone.log"),depth24,backpressure,init_failure, ota_only ? directory / "runtime" : std::filesystem::path{}, release_drain);
+            directory / (uevr ? "CheekyFoveatedDLSS-UEVR.log" : "CheekyFoveatedDLSS-Standalone.log"),depth24,backpressure,init_failure, ota_only ? directory / "runtime" : std::filesystem::path{}, release_drain);
         if (ota_transport) {
             require(contains(snapshot(get), "Active (NVIDIA cached runtime)"), "Override status follows actual OTA evaluations");
             detach(attachment);
@@ -876,12 +875,12 @@ int main(int argc, char** argv) {
             if (report.empty()) Sleep(25);
         }
         require(!report.empty(), "Support ZIP finished");
-        require(report.filename().string().starts_with(optiscaler ? "Cheeky-OptiScaler-" : "Cheeky-Standalone-"), "Support filename uses host identity");
+        require(report.filename().string().starts_with("Cheeky-Standalone-"), "Support filename uses host identity");
         std::ifstream zip(report, std::ios::binary);
         const std::string zip_contents((std::istreambuf_iterator<char>(zip)), std::istreambuf_iterator<char>());
         require(contains(zip_contents, "stereo-capture.json") && contains(zip_contents, "\"stereo_capture\":"),
             "Support ZIP must include capture diagnostics even when VR is unavailable");
-        require(contains(zip_contents, optiscaler ? "CheekyFoveatedDLSS-OptiScaler.log" : "CheekyFoveatedDLSS-Standalone.log"), "Support ZIP includes this host's log");
+        require(contains(zip_contents, "CheekyFoveatedDLSS-Standalone.log"), "Support ZIP includes this host's log");
 
         const auto old_attachment = attachment;
         detach(attachment);

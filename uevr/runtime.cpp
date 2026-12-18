@@ -127,7 +127,6 @@ const char* host_id(CheekyRuntimeHost host) noexcept {
     switch (host) {
     case CheekyRuntimeHost::uevr: return "uevr";
     case CheekyRuntimeHost::standalone: return "standalone";
-    case CheekyRuntimeHost::optiscaler: return "optiscaler";
     case CheekyRuntimeHost::openxr_layer: return "openxr_layer";
     }
     return "unknown";
@@ -136,7 +135,6 @@ const char* host_label(CheekyRuntimeHost host) noexcept {
     switch (host) {
     case CheekyRuntimeHost::uevr: return "UEVR plugin";
     case CheekyRuntimeHost::standalone: return "Standalone";
-    case CheekyRuntimeHost::optiscaler: return "OptiScaler integration";
     case CheekyRuntimeHost::openxr_layer: return "OpenXR layer";
     }
     return "Unknown host";
@@ -793,7 +791,6 @@ bool configure_graphics(State& s, std::uint32_t renderer, void* device, void* qu
     return true;
 }
 }
-void set_addon_modules(HMODULE, HMODULE) noexcept {}
 void trace_event(const char* format, ...) noexcept {
     if (!format) return;
     cheeky::startup::PreserveError error;
@@ -827,7 +824,15 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeSta
         if (!input || input->size != sizeof(*input) || input->abi != cheeky_runtime_abi ||
             !input->config_directory || !*input->config_directory || !input->attachment) return false;
         *input->attachment = 0;
-        if (input->renderer > 2 || static_cast<std::uint32_t>(input->host) > static_cast<std::uint32_t>(CheekyRuntimeHost::openxr_layer)) return false;
+        if (input->renderer > 2) return false;
+        switch (input->host) {
+        case CheekyRuntimeHost::uevr:
+        case CheekyRuntimeHost::standalone:
+        case CheekyRuntimeHost::openxr_layer:
+            break;
+        default:
+            return false;
+        }
         auto& s = state();
         cheeky::startup::Step waiting(log_runtime_startup,"runtime_start_lock");
         std::lock_guard lock(s.mutex);

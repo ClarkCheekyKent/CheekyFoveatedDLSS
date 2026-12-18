@@ -193,7 +193,7 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID) {
         cheeky_bootstrap_attach(module);
         // Start early, but perform all DLL loading and graphics work on a worker.
         // In particular, never wait for that worker in this entry point.
-        cheeky_bootstrap_start(CheekyBootstrapHost::standalone);
+        cheeky_bootstrap_start();
     }
     return TRUE;
 }

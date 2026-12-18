@@ -2,6 +2,7 @@
 #include "late_attach_tests.hpp"
 #include "mock_ngx_parameters.hpp"
 #include "../shared/cheeky_fg_bridge.hpp"
+#include "../shared/runtime_host_api.hpp"
 #include "../shared/startup_diagnostics.hpp"
 #include <Windows.h>
 #include <d3d11.h>
@@ -358,7 +359,7 @@ int main(int argc,char** argv) {
         const bool chained_table=mode.find("method-chain")!=std::string::npos;
         const bool streamline=mode.find("streamline")!=std::string::npos;
         const bool c_callback=mode.ends_with("-c");
-        const unsigned host=argc>2 && std::string(argv[2])=="optiscaler" ? 2U : 1U;
+        const auto host=static_cast<unsigned>(CheekyRuntimeHost::standalone);
         wchar_t executable[32768]{}; GetModuleFileNameW(nullptr,executable,32768);
         const auto bin=std::filesystem::path(executable).parent_path();
         SetEnvironmentVariableW(L"LOCALAPPDATA",(bin/"test-local-app-data").c_str()); // Not the DLSS 5 file that the user downloaded.
@@ -400,7 +401,8 @@ int main(int argc,char** argv) {
         const auto get=proc<CheekyHostSnapshotFn>(dll,"CheekyHost_Snapshot");
         send=proc<bool(*)(const char*)>(dll,"CheekyHost_Command");
         require(start(host),"Start actual standalone host");
-        require(start(host),"Start idempotent"); require(!start(host==1 ? 2 : 1),"Reject conflicting loader");
+        require(start(host),"Start idempotent");
+        require(!start(2),"Reject the retired ASI host kind");
         HWND window=CreateWindowExW(0,L"STATIC",L"Cheeky host test",WS_POPUP,0,0,320,240,nullptr,nullptr,nullptr,nullptr);
         require(window!=nullptr,"Test window");
         DXGI_SWAP_CHAIN_DESC1 desc{}; desc.Width=320; desc.Height=240; desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -429,7 +431,7 @@ int main(int argc,char** argv) {
         frame();
         auto state=snapshot(get);
         require(state.find("\"ready\":true")!=state.npos,"Graphics independently discovered");
-        require(state.find(host==2 ? "\"host\":\"optiscaler\"" : "\"host\":\"standalone\"")!=state.npos,"Correct host diagnostics");
+        require(state.find("\"host\":\"standalone\"")!=state.npos,"Correct host diagnostics");
         command("1\n2\nset\nEnabled=true\nPeripheralDlaa=false\nAutoStereoAlignment=false\nCenterMode=0\nNrEnabled=false");
         // Let discovery's bounded late-load stability window expire.
         Sleep(300);
@@ -445,7 +447,7 @@ int main(int argc,char** argv) {
         }
         verify_startup_diagnostics(root);
         chain3.Reset(); chain.Reset(); DestroyWindow(window);
-        std::printf("PASS: actual %s host %s processing, presentation and resize\n",host==2 ? "OptiScaler" : "standalone",mode.c_str());
+        std::printf("PASS: standalone host %s processing, presentation and resize\n",mode.c_str());
         return 0;
     } catch (const std::exception& error) { std::fprintf(stderr,"FAIL: %s\n",error.what()); return 1; }
 }

@@ -1,4 +1,4 @@
-// Persisted settings shared with the ReShade key names.
+// Persisted runtime settings.
 CHEEKY_SETTING("FgEnabled", fg.enabled)
 CHEEKY_SETTING("FgMultiplier", fg.multiplier)
 CHEEKY_SETTING("FgDlssgPreset", fg.dlssg_preset)

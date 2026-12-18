@@ -1038,7 +1038,7 @@ float draw_welcome(float x, float y, float width) {
     if (card.w >= 660) app.canvas.logo({card.right() - 226, y + 25, 200, 200});
     app.canvas.text(L"Add your first game", t::hero, {x + 30, y + 30, card.w - 60, 40}, t::text);
     app.canvas.text(std::wstring(L"Choose an OpenXR game's program file. Cheeky then starts with that game, with no files in its folder. ") +
-        L"Do not add a game that already uses Cheeky's dxgi.dll or the ReShade add-on." + (offers_uevr() ? L" For games you play with UEVR, press " + std::wstring(uevr_label()) + L" at the left." : L""),
+        L"Remove any existing game-folder Cheeky installation before adding the game here." + (offers_uevr() ? L" For games you play with UEVR, press " + std::wstring(uevr_label()) + L" at the left." : L""),
         t::body, {x + 30, y + 80, std::min(card.w - 60, 400.F), 100}, t::text, Align::leading, true);
     app.badge_finish(card);
     app.button("first", {x + 30, y + 190, 150, t::control_height + 4}, L"Add a game...", true, add_game, true);

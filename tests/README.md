@@ -138,8 +138,7 @@ Startup history is persisted in `%TEMP%/CheekyOpenXR-<pid>-<process-start>.log`
 and collected as `CheekyOpenXR-startup.log` in support ZIPs. It includes probe
 stages/results, application-requested extensions, retries and final enabled
 states, including failed instance creation. Tests verify the file and its
-inclusion in UEVR, standalone and OptiScaler bundles. ReShade collects the same
-file. Logging is best effort if the temporary directory cannot be written.
+inclusion in UEVR and Standalone bundles. Logging is best effort if the temporary directory cannot be written.
 
 # Cropped stereo calibration
 
@@ -147,7 +146,7 @@ file. Logging is best effort if the temporary directory cannot be written.
 commits and verifies acquisition across two frames. It also checks that a pair
 can defer only once and that failed, complete, or destroyed frames do not defer.
 The default suite runs it; CTest registers `CheekyLibOVRAERCalibration`.
-`CheekyRuntimeHostTests --libovr`, with and without `--optiscaler`, exercises the
+`CheekyRuntimeHostTests --libovr` exercises the
 actual NGX/LibOVR hooks, rotating image indices, stereo/AER switching, failed
 commits and submissions, and swap-chain recreation while a pair is open.
 
@@ -268,23 +267,22 @@ report when it is unavailable; the explicit state/lifetime assertions and WARP
 execution still run without it. Real NVIDIA DLSS and game/mod compatibility need
 an in-game retest.
 
-# Standalone and OptiScaler
+# Standalone
 
-`CheekyStandaloneHostTests.exe <mode> <host>` uses the actual host DLL and GPU
-swap chains with cached NGX/Streamline fixtures. Hosts are `standalone` and
-`optiscaler`; modes are `dx11`, `dx11-c`, `dx12`, `dx12-c`, `streamline` and
+`CheekyStandaloneHostTests.exe <mode>` uses the Standalone host DLL and GPU
+swap chains with cached NGX/Streamline fixtures. Modes include `dx11`, `dx11-c`, `dx12`, `dx12-c`, `streamline` and
 `streamline-dx11`. Tests exercise private SR and DX12 NR, queue discovery,
-presentation and both resize entry points without ReShade or UEVR.
+presentation and both resize entry points.
 
 `CheekyRuntimeHostTests.exe` checks the generic API and ownership. Options
-`--dx11`, `--optiscaler`, `--transport` and `--openvr-late-022` (also 027/028/029)
+`--dx11`, `--transport` and `--openvr-late-022` (also 027/028/029)
 cover each host, shared DX11/DX12 resources, full/foveated Before/After NR,
 NR-only processing and a compositor cached before Cheeky loaded. The OpenVR
 fixture must remain inactive until its runtime is initialized; Cheeky never
 initializes VR on the game's behalf.
 
 The transport fixture rejects private NGX initialization without an explicit
-search path containing its DLSS library. This covers the nested standalone/ASI
+search path containing its DLSS library. This covers the nested Standalone
 layout that previously failed real NVIDIA feature creation with `0xBAD0000B`.
 Initialization must use the NGX core while private SR feature calls use the
 snippet, bypassing game core feature hooks. The fixture rejects direct snippet
@@ -305,12 +303,12 @@ test-only focus adapter supplies foreground state for headless CI; production
 builds use Windows foreground state. `--capture=<absolute.bmp>` saves an SDR
 frame for visual inspection.
 
-`CheekyStandaloneHostTests.exe fg standalone` (also `fg optiscaler`) exercises
+`CheekyStandaloneHostTests.exe fg` exercises
 the actual host, runtime, NGX hooks and GPU guide snapshots. It checks
 `xrEndFrame` pairing, partial/ambiguous guide rejection,
 recovery, FG disable/re-enable and defaults. `CheekyOverlayTests.exe --ui` also
 checks the FG tab's compatibility status, presented counters, unique FPS and GPU
-timings. `fg-dx11 standalone` and `fg-dx11 optiscaler` exercise automatic DX12
+timings. `fg-dx11` exercises automatic DX12
 transport from DX11 evaluations, full-eye guides with cropped SR, SR-off capture
 and private queue preservation across desktop ticks. `CheekyOpenXRBindingTests.exe
 --fg-d3d11` checks D3D11 OpenXR session setup, non-shareable stereo arrays,
@@ -320,11 +318,11 @@ These tests use fake NGX inference; real NVIDIA inference and headset pacing
 still require a supported D3D11 or D3D12 OpenXR game, including ACC/OpenComposite.
 
 Bootstrap tests stage isolated layouts, validate DXGI exports and ordinals,
-exercise recursive factory creation, concurrent ASI initialization and missing
+exercise recursive factory creation, VERSION export forwarding and missing
 host pass-through. Chaining fixtures exercise missing/unloadable second DLLs,
 export fallback, and a second proxy that calls back into all three Cheeky
 factory exports. The loop fixture bounds recursion so the old loader fails
-without exhausting the test process stack. An optional fifth argument supplies
+without exhausting the test process stack. An optional fourth argument supplies
 an external second DLL for a `proxy` smoke test in an isolated fixture folder.
 Use `device` with that argument to also create a real D3D11 device. The regular
 `device-chain` fixture exports an intentionally unusable `CompatValue` stub to
@@ -336,7 +334,7 @@ DLLs are test fixtures only and must never be included in release packages.
 # Streamline Ray Reconstruction regression
 
 Run `CheekyUEVRTests.exe --lower-dx12-rr-streamline` or
-`CheekyStandaloneHostTests.exe realvr-dx12-rr-streamline standalone`.
+`CheekyStandaloneHostTests.exe realvr-dx12-rr-streamline`.
 The `dx12-rr-streamline-c` and `dx12-rr-ota-streamline` variants cover the C
 callback and NVIDIA OTA runtime discovery. Streamline feature 1001 forwards to
 NGX feature 13 through the actual hooks with lower processing enabled.
@@ -417,11 +415,11 @@ resource description and the single-slice, single-mip private output contract.
 
 This supports mip zero / slice zero of D3D NGX and Streamline resources. It
 does not infer an eye's array slice from its viewport ID or add a nonzero-slice
-API. The D3D resource contract currently consumed by the add-on exposes a
+API. The D3D resource contract currently consumed by the runtime exposes a
 native resource and XY extent, not a slice selector. Additional slices in
 the allocation remain untouched. This does not enable array outputs for NR.
 
-For MSFS 2024 validation, restart the game with the rebuilt add-on and enter
+For MSFS 2024 validation, restart the game with the rebuilt runtime and enter
 the same VR mode. With NR off, enable fixed SR foveation and its red border.
 Check both eyes, vary width/height, and verify the foveated GPU timing becomes
 populated. The log reports `D3D12 SR array output accepted` when allocating
@@ -506,7 +504,7 @@ Shader blits, scaled copies and other array slices are not handled by this route
 
 ## Streamline camera projection mapping
 
-ABI 4 includes OpenXR eye fields of view and head-forward centers; update both the add-on and the layer DLL.
+ABI 4 includes OpenXR eye fields of view and head-forward centers. Use matching runtime and layer builds.
 The fallback compares the unjittered Streamline perspective projection with both
 XR eye frusta. It requires a unique match, matching full-eye output dimensions,
 and two distinct snapshot display times. Symmetric or mismatched projections,
@@ -566,7 +564,7 @@ In ACC, test Runtime gaze with driver mock off, center, sweep, dropout, then off
 Check both eye mappings, crop placement, loss/recovery, and automatic alignment.
 Also test the internal Simulated gaze mode with the driver off. Re-enter VR and
 change render resolution to check mapping rebuilds. Missing mappings must keep
-fixed fallback. Keep the previous add-on available for rollback.
+fixed fallback. Keep the previous Cheeky build available for rollback.
 
 ## Center supersampling
 

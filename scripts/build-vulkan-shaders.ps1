@@ -2,18 +2,18 @@
 param([string]$DxcPath = $env:CHEEKY_DXC, [switch]$CalibrationOnly)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-if (-not $DxcPath) { $DxcPath = Join-Path $root '.reference\OptiScaler-DLSSNR-PreSR-Multipass\OptiScaler\shaders\shader_tools\dxc.exe' }
-if (-not (Test-Path -LiteralPath $DxcPath)) { throw 'Set CHEEKY_DXC or pass -DxcPath with a SPIR-V-capable DirectX Shader Compiler.' }
+if (-not $DxcPath) { $DxcPath = (Get-Command dxc.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
+if (-not $DxcPath -or -not (Test-Path -LiteralPath $DxcPath -PathType Leaf)) { throw 'Put a SPIR-V-capable DirectX Shader Compiler on PATH, set CHEEKY_DXC or pass -DxcPath.' }
 $out = Join-Path $root 'build\vulkan-shaders'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 $jobs = @(
     @{Name='calibration16'; Header='src\vulkan_calibration_shader.hpp'; Entry='main'; U=0; B=2; Formats=@('rgba16f','rgba32f')},
     @{Name='calibration32'; Header='src\vulkan_calibration_shader.hpp'; Entry='main'; U=0; B=2; Formats=@('rgba32f','rgba32f')},
     @{Name='calibration8'; Header='src\vulkan_calibration_shader.hpp'; Entry='main'; U=0; B=2; Formats=@('rgba8','rgba32f')},
-    @{Name='overlay0'; Header='standalone\vulkan_overlay_shader.hpp'; Prefix='third_party\reshade\deps\imgui\backends\cheeky_overlay_color.h'; Entry='main'; Stage='ps_6_0'; Mode=0; U=0; B=0},
-    @{Name='overlay1'; Header='standalone\vulkan_overlay_shader.hpp'; Prefix='third_party\reshade\deps\imgui\backends\cheeky_overlay_color.h'; Entry='main'; Stage='ps_6_0'; Mode=1; U=0; B=0},
-    @{Name='overlay2'; Header='standalone\vulkan_overlay_shader.hpp'; Prefix='third_party\reshade\deps\imgui\backends\cheeky_overlay_color.h'; Entry='main'; Stage='ps_6_0'; Mode=2; U=0; B=0},
-    @{Name='overlay3'; Header='standalone\vulkan_overlay_shader.hpp'; Prefix='third_party\reshade\deps\imgui\backends\cheeky_overlay_color.h'; Entry='main'; Stage='ps_6_0'; Mode=3; U=0; B=0},
+    @{Name='overlay0'; Header='standalone\vulkan_overlay_shader.hpp'; Prefix='third_party\imgui\backends\cheeky_overlay_color.h'; Entry='main'; Stage='ps_6_0'; Mode=0; U=0; B=0},
+    @{Name='overlay1'; Header='standalone\vulkan_overlay_shader.hpp'; Prefix='third_party\imgui\backends\cheeky_overlay_color.h'; Entry='main'; Stage='ps_6_0'; Mode=1; U=0; B=0},
+    @{Name='overlay2'; Header='standalone\vulkan_overlay_shader.hpp'; Prefix='third_party\imgui\backends\cheeky_overlay_color.h'; Entry='main'; Stage='ps_6_0'; Mode=2; U=0; B=0},
+    @{Name='overlay3'; Header='standalone\vulkan_overlay_shader.hpp'; Prefix='third_party\imgui\backends\cheeky_overlay_color.h'; Entry='main'; Stage='ps_6_0'; Mode=3; U=0; B=0},
     @{Name='composite16'; Header='src\d3d12_composite_shader.hpp'; Entry='CompositeMain'; U=2; B=3; Format='rgba16f'},
     @{Name='composite32'; Header='src\d3d12_composite_shader.hpp'; Entry='CompositeMain'; U=2; B=3; Format='rgba32f'},
     @{Name='composite8'; Header='src\d3d12_composite_shader.hpp'; Entry='CompositeMain'; U=2; B=3; Format='rgba8'},

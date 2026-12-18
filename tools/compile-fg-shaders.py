@@ -36,14 +36,14 @@ def symbol(file, name):
 
 
 def overlay_symbol(dx, name):
-    text = (ROOT / f"third_party/reshade/deps/imgui/backends/imgui_impl_dx{dx}.cpp").read_text(encoding="utf-8-sig")
+    text = (ROOT / f"third_party/imgui/backends/imgui_impl_dx{dx}.cpp").read_text(encoding="utf-8-sig")
     pattern = r'\b' + name + r'\[\]\s*=\s*(CHEEKY_OVERLAY_COLOR_HLSL\s*)?("(?:\\.|[^"\\])*")'
     match = re.search(pattern, text, re.S)
     if not match:
         raise ValueError(f"Missing ImGui shader {name}, DX{dx}")
     source = ast.literal_eval(match[2].replace("\\\n", ""))
     if match[1]:
-        color = (ROOT / "third_party/reshade/deps/imgui/backends/cheeky_overlay_color.h").read_text()
+        color = (ROOT / "third_party/imgui/backends/cheeky_overlay_color.h").read_text()
         prefix = re.search(r'R"HLSL\((.*?)\)HLSL"', color, re.S)
         source = prefix[1] + source
     return source

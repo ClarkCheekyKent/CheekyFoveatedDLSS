@@ -47,7 +47,7 @@ FARPROC cheeky_version_resolve(unsigned index) noexcept {
 BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         cheeky_bootstrap_attach(module);
-        cheeky_bootstrap_start(CheekyBootstrapHost::standalone);
+        cheeky_bootstrap_start();
         // Version queries may occur under the loader lock. Never wait for the
         // host from an export; graphics hooks are installed by the shared worker.
     }

@@ -4,7 +4,7 @@ Requires Visual Studio 2022 or newer with Desktop development with C++ and a Win
 
 ## Optional gaze compatibility
 
-The Stereo/gaze controls in standalone, UEVR and ReShade expose two independent,
+The Stereo/gaze controls in Standalone and UEVR expose two independent,
 per-application options, both disabled by default:
 
 - `ManualStereoMapping`: selected by Stereo Eye Mapping > Mapping method > Manual;
@@ -146,7 +146,7 @@ From PowerShell at the repository root:
 ./scripts/build.ps1 -Configuration Release
 ```
 
-Builds ReShade, UEVR, standalone, OptiScaler, the OpenXR layer and tests, then
+Builds UEVR, Standalone, the OpenXR layer and tests, then
 runs the native test suites. Outputs go to `bin/Release`; the standalone proxy
 is in `standalone-loader/dxgi.dll` so ordinary test executables do not load it
 implicitly. Use `-Configuration Debug` for a debug build. The solution also
@@ -237,7 +237,7 @@ that calibration pairs the commits across frames.
 The `--libovr` runtime-host case also exercises real NGX and LibOVR hooks with
 three rotating swap-chain images: alternate-eye acquisition, switching to
 ordinary stereo, failed commits/submissions, and recreation during an open pair.
-It runs for standalone and OptiScaler. These are WARP/fixture checks; BG3 on a
+It runs for Standalone. These are WARP/fixture checks; BG3 on a
 Pimax headset still needs validation with both AER modes and menu transitions.
 
 DX11 late-attachment tests cover stale output dimensions after feature creation,
@@ -252,28 +252,28 @@ Native LibOVR D3D12 swap chains and LibOVR Vulkan remain outside these changes.
 ```powershell
 ./scripts/build-installer.ps1
 ./scripts/package-uevr.ps1 -Configuration Release
-./scripts/package-standalone.ps1 -Configuration Release -Mode Both -Label local
+./scripts/package-standalone.ps1 -Configuration Release -Label local
 ```
 
 Packages include `OpenXR/CheekyOpenXRSetup.exe` by default; build the matching
-installer before packaging. Standalone and OptiScaler packages also include
+installer before packaging. The Standalone package also includes
 the Vulkan layer and manifest by default. Release ZIPs contain runtime files,
 the installer and licenses, with no READMEs, diagnostic guides, build metadata
 or checksum files. Packaging still verifies the archived payload hashes.
 
 The OpenXR installer requires Inno Setup 6.3 or newer. Pass `-IsccPath` if its compiler is outside the standard locations. To package existing Release binaries, use `-SkipBuild`; for CMake output also supply `-ArtifactsDirectory`.
 
-The installer output is `bin/installer/CheekyOpenXRSetup.exe`. Publish it alongside the ReShade add-on. The installer contains the shared layer, the host and runtime, Cheeky Companion, the two files for UEVR and licenses. The UEVR ZIP holds only those two files and this installer; users do not need it. Keep its AppId and install path stable so upgrades replace the existing installation. Verify install, upgrade and uninstall before publishing.
+The installer output is `bin/installer/CheekyOpenXRSetup.exe`. The installer contains the shared layer, the host and runtime, Cheeky Companion, the two files for UEVR and licenses. The UEVR ZIP holds only those two files and this installer; users do not need it. Keep its AppId and install path stable so upgrades replace the existing installation. Verify install, upgrade and uninstall before publishing.
 
 Set the release version in `shared/version.h`; the UI, CMake and installer share it. NVIDIA runtimes and test fixtures are not included in packages.
 
 ## Source layout
 
-- `src/`: shared settings, interception, rendering, calibration and resource observation; `addon.cpp` supplies the ReShade UI and host integration.
+- `src/`: shared settings, interception, rendering, calibration and resource observation.
 - `uevr/plugin.cpp`: `CheekyUEVRBridge.dll`, which loads the installed host in UEVR games; `uevr/runtime.cpp`: resident runtime, settings and reporting; `uevr/scripts/`: its switch in UEVR's menu.
 - `shared/runtime_host_api.hpp`: versioned host-neutral resident runtime ABI; legacy UEVR exports remain compatible.
-- `standalone/`: graphics observation and F8 ImGui controls shared by standalone and OptiScaler.
-- `bootstrap/`: DXGI export forwarding and OptiScaler `InitializeASI` loaders, with isolated loader fixtures.
+- `standalone/`: graphics observation and the F8 menu.
+- `bootstrap/`: DXGI and VERSION loaders with export forwarding, with isolated loader fixtures.
 - `openxr_layer/`: shared OpenXR layer, installed separately for either integration.
 - `tests/`: native GPU/host fixtures and Lua menu tests.
 
@@ -281,7 +281,7 @@ The shared runtime remains resident because hooks and GPU work can outlive
 adapter detach. The standalone host and loaders also remain resident. See
 [eye calibration](EYE-CALIBRATION.md) for calibration ownership and lifetime rules.
 
-The standalone host matrix reuses cached NGX/Streamline fixtures for both hosts,
+The standalone host matrix reuses cached NGX/Streamline fixtures,
 including native and `_C` exports on D3D11/D3D12, NR histories, actual queue
 submission, and resize. Generic runtime tests also cover D3D11-to-D3D12 SR/NR
 transport, ownership conflicts, settings atomicity and support ZIPs. The overlay
@@ -327,8 +327,7 @@ Support snapshots retain `gaze.views` as the legacy registered-handle count and
 add `registered_views`, `receiving_views`, `evaluated_views`, and
 `never_evaluated_views`. `view_details[].evaluation_calls` counts observed calls;
 the older `evaluations` field counts geometry observations. Released handles are
-removed; reusing an address starts a new generation. ReShade's text support report
-also includes per-handle activity. `CheekyTests --view-activity` verifies unused,
+removed; reusing an address starts a new generation. `CheekyTests --view-activity` verifies unused,
 passthrough, idle and reused handles; overlay tests verify the visible breakdown.
 
 ## Quad view assignment

@@ -24,5 +24,5 @@ if ($Disable) {
     if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
     New-ItemProperty -LiteralPath $key -Name $name -Value 1 -PropertyType DWord -Force | Out-Null
     Write-Host "Cheeky will start through OpenXR in $name."
-    Write-Host 'Do not also use a Cheeky loader, ReShade add-on or UEVR plugin in this game.'
+    Write-Host 'Do not also use a game-folder Cheeky loader or the Cheeky UEVR plugin in this game.'
 }

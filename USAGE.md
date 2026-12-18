@@ -32,7 +32,6 @@ The main controls and their defaults are:
 | Roundness | `0.00` | Blends the region shape from rectangular (`0`) to elliptical (`1`). This does not affect performance. |
 | Transition width | `0.040` | Feathers the edge of the region. |
 | Show 5 px red alignment border | Off | Displays the processed region while calibrating the fovea. |
-| DX11 game processing path | DX11 Direct | ReShade only. **DX12 Transport** enables DX12-only features for DX11 games. The OpenXR layer and the standalone version switch to it by themselves when a feature needs it. |
 | Foveation center | Fixed | Selects fixed placement, runtime gaze (OpenXR / OpenVR / LibOVR), or simulated gaze. |
 | Gaze smoothing | `20 ms` | Sets the time constant for gaze motion. |
 | Hold gaze on signal loss | `400 ms` | Keeps the last gaze through blinks and short dropouts before returning to fixed placement. |
@@ -75,7 +74,7 @@ width, height, roundness, and transition; otherwise those remain independent.
 
 For OpenXR, install the layer and your adapter from the same release using `CheekyOpenXRSetup.exe`.
 
-The **Diagnostics** and **Performance** panels show whether DLSS interception is active, the received resolutions and crop, call counts, GPU timing, and the last NGX result. If the panel remains on “Waiting for the first DLSS evaluation,” confirm that DLSS is enabled in the game and that ReShade was installed for the correct API.
+The **Diagnostics** and **Performance** panels show whether DLSS interception is active, the received resolutions and crop, call counts, GPU timing, and the last NGX result. If the panel remains on “Waiting for the first DLSS evaluation,” confirm that DLSS is enabled in the game and that Cheeky started through the intended loader.
 
 ### Performance overlay
 
@@ -137,8 +136,7 @@ keeps each game's own switch as it is. It changes the layer in Windows, so Pimax
 OpenXR layer tools show the same, and Windows asks for permission. If you refuse, off
 still holds in every game, but those tools keep showing the layer as on. A change applies
 when a game next starts; a running game keeps what it started with. Updating Cheeky does
-not turn the layer back on. Games played with UEVR, or with a game-folder loader or
-ReShade still start Cheeky, but without eye tracking and Frame Gen from the layer.
+not turn the layer back on. Games played with UEVR or a Standalone loader still start Cheeky, but without eye tracking and Frame Gen from the layer.
 
 Some games are started by a small launcher, such as the Xbox app's `gamelaunchhelper.exe`
 or the program in the main folder of an Unreal Engine game. If one is added, the app lists
@@ -183,7 +181,7 @@ same pages and settings as the Companion app, so either can be used.
 
 DLSS-NR support is experimental. It is not expected to work correctly in every game, and some of the exposed tuning sliders may have little or no effect depending on the title and the data it supplies.
 
-The required NVIDIA and Streamline runtimes are **not distributed with this project**. You must supply compatible Streamline DLLs yourself, together with a signed `nvngx_dlssnr.dll`. Cheeky Companion can download `nvngx_dlssnr.dll` once for all games, on its DLSS 5 tab. Otherwise place it beside `CheekyFoveatedDLSS.addon64`; keep the Streamline components in the locations expected by the target game. Runtime versions must be mutually compatible.
+The required NVIDIA and Streamline runtimes are **not distributed with this project**. You must supply compatible Streamline DLLs yourself, together with a signed `nvngx_dlssnr.dll`. Cheeky Companion can download `nvngx_dlssnr.dll` once for all games, on its DLSS 5 tab. Otherwise place it beside `CheekyFoveatedDLSSRuntime.dll`; keep the Streamline components in the locations expected by the target game. Runtime versions must be mutually compatible.
 
 Additional notes:
 
@@ -260,40 +258,10 @@ scene and auxiliary layers, including native NR and generated frames. Other
 unsupported layer extension chains keep the original submission and report the
 rejected structure type.
 
-In the ReShade add-on panel, click **Report an issue...**. The add-on prepares a
-support ZIP in `%TEMP%\CheekySupport`, opens a GitHub bug report with a short
-game/version/graphics summary and prefilled **Diagnostics and settings**,
-and selects the ZIP in Explorer. Review the populated report, then drag the ZIP
-into **Support ZIP**. Wait for the upload
-to finish, describe the problem, and submit the issue. Nothing is
-uploaded automatically. A GitHub account is required to submit.
-
-The archive includes live add-on settings, DX11/DX12 and OpenXR diagnostics,
-system and loaded DLL version information, and available add-on, ReShade, and
-crash logs. Each log is limited to its last 4 MiB; `README.txt` records missing
-or truncated logs. The crash log may be from an earlier session. Logs are not
-automatically redacted and may contain personal paths or identifiers; the full
-ReShade configuration is not included. Reports stay on disk until you delete
-them. **Show ZIP** and **Open GitHub issue** let you reopen a prepared report.
-
-The prefilled report includes system and relevant runtime versions, feature status,
-active graphics-path diagnostics, readable OpenXR status, and all current add-on
-settings in a collapsible section. It flags requested gaze/alignment that was not
-observed at capture time. Unused APIs and disabled DLSS-NR are reduced to status
-lines; duplicate GPU entries, resource addresses, mapping counters, and routine
-system DLL details are omitted from the issue. Zero timings are marked unavailable
-rather than presented as measured zero cost. The full original diagnostic dump
-and system inventory remain in the ZIP. `issue-report.md`, saved beside and
-inside the ZIP, additionally includes log availability and up to 2 KiB of recent
-text from each log. **Review report** opens it; **Copy detailed report** lets you
-paste this extended version if desired. Exceptionally large reports exceeding
-the 7,800-character encoded URL budget display explicit paste instructions
-instead of opening a broken link. Logs are never placed in the issue URL.
-
-The description and reproduction prompts prefill the game executable and VR mode
-when compatible OpenXR session/mapping activity is detected. Otherwise the user
-is asked to confirm desktop or VR. The runtime name is shown separately; the
-current diagnostic interface does not expose a headset model, so users supply it.
+Use **Report an issue...** on the **Diagnostics** page of Cheeky Companion
+or the F8 menu to prepare a support ZIP and open the issue form. To collect
+the ZIP without opening the form, use **Create support ZIP**. Review the
+archive before sharing and attach it in the **Support ZIP** field.
 
 ### Rendering order and working scale
 
@@ -427,7 +395,7 @@ calibration-setting change; continuous mode continues verifying markers.
 
 ### DLSS hook path (D3D12)
 
-**Use lower DLSS hook (DX12)** is enabled by default. Cheeky processes DLSS at the feature runtime, leaving upstream core and Streamline calls intact. Turn it off to use the higher call (the previous outermost-interception path). The control is under **Compatibility** on the Companion app's **Upscaling** page, in the DLSS-SR panel for standalone and beside the processing-path controls in ReShade.
+**Use lower DLSS hook (DX12)** is enabled by default. Cheeky processes DLSS at the feature runtime, leaving upstream core and Streamline calls intact. Turn it off to use the higher call (the previous outermost-interception path). The control is under **Compatibility** on the Companion app's **Upscaling** page or the F8 menu.
 
 The saved setting is `D3D12LowerHook=true` (`false` selects higher). Restart the game after changing it; the active path remains unchanged until restart so existing feature handles and histories keep their owner. The runtime snapshot reports `d3d12_lower_hook_active` and `d3d12_hook_restart_required`. If the lower runtime cannot be identified or hooked, its path leaves game DLSS unchanged; it does not automatically switch to higher processing.
 
@@ -457,7 +425,7 @@ The game’s frame rate targets the display refresh rate divided by the FG
 multiplier (45 fps at 90 Hz with 2x). The layer caps production near that rate
 when SteamVR issues frame predictions faster than the headset can display them.
 
-Choose **FG multiplier** in the standalone/OptiScaler FG tab, or on the Frame Gen page of Cheeky Companion or the F8 menu:
+Choose **FG multiplier** on the Frame Gen page of Cheeky Companion or the F8 menu:
 **2x** (default), **3x**, or **4x** (`FgMultiplier=2`, `3`, or `4`). These produce
 one, two, or three distinct interpolated frames between real frames. The game
 targets headset refresh divided by the selected multiplier once FG is running.

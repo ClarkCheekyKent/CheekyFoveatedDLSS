@@ -8,7 +8,6 @@ struct ID3D12GraphicsCommandList;
 
 namespace cheeky::foveated_dlss {
 
-void set_addon_modules(HMODULE addon, HMODULE reshade) noexcept;
 void log_message(int level, const char* message) noexcept;
 void log_info(const char* message) noexcept;
 void log_warning(const char* message) noexcept;

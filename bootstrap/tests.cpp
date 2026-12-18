@@ -90,8 +90,8 @@ int local_dxgi_parent(wchar_t** argv) {
     const auto child = directory / fs::path(executable).filename();
     fs::copy_file(executable, child);
     fs::copy_file(argv[2], directory / L"version.dll");
-    fs::copy_file(argv[4], directory / L"CheekyFoveatedDLSS" / L"CheekyFoveatedDLSSHost.dll");
-    fs::copy_file(argv[4], directory / L"dxgi.dll");
+    fs::copy_file(argv[3], directory / L"CheekyFoveatedDLSS" / L"CheekyFoveatedDLSSHost.dll");
+    fs::copy_file(argv[3], directory / L"dxgi.dll");
     std::wstring command = L"\"" + child.wstring() + L"\" version-local-dxgi-child";
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
@@ -132,9 +132,8 @@ int wmain(int argc, wchar_t** argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     try {
         if (argc == 2 && std::wstring(argv[1]) == L"version-local-dxgi-child") return local_dxgi_child();
-        if (argc == 5 && std::wstring(argv[1]) == L"version-local-dxgi") return local_dxgi_parent(argv);
-        require(argc == 5 || argc == 6, "Usage: bootstrap-tests proxy|version|version-local-dxgi|asi|missing|chain|broken-chain|loop-chain <proxy.dll> <plugin.asi> <fake-host.dll> [external-chain.dll]");
-        const bool asi = std::wstring(argv[1]) == L"asi";
+        if (argc == 4 && std::wstring(argv[1]) == L"version-local-dxgi") return local_dxgi_parent(argv);
+        require(argc == 4 || argc == 5, "Usage: bootstrap-tests proxy|version|version-local-dxgi|missing|chain|broken-chain|loop-chain|device-chain <proxy.dll> <fake-host.dll> [external-chain.dll]");
         const bool version = std::wstring(argv[1]) == L"version";
         const bool missing = std::wstring(argv[1]) == L"missing";
         const bool loop_chain = std::wstring(argv[1]) == L"loop-chain";
@@ -148,13 +147,13 @@ int wmain(int argc, wchar_t** argv) {
             (L"bootstrap-fixture-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
         require(!fs::exists(directory), "fixture directory already exists");
         fs::create_directories(directory / L"CheekyFoveatedDLSS");
-        const auto loader_path = directory / (asi ? L"CheekyFoveatedDLSS.asi" : version ? L"version.dll" : L"dxgi.dll");
-        fs::copy_file(argv[asi ? 3 : 2], loader_path);
+        const auto loader_path = directory / (version ? L"version.dll" : L"dxgi.dll");
+        fs::copy_file(argv[2], loader_path);
         const auto host_path = directory / L"CheekyFoveatedDLSS" / L"CheekyFoveatedDLSSHost.dll";
-        if (!missing) fs::copy_file(argv[4], host_path);
+        if (!missing) fs::copy_file(argv[3], host_path);
         const auto chain_path = directory / L"dxgi2.dll";
-        if (chain) fs::copy_file(argv[4], chain_path);
-        if (argc == 6) fs::copy_file(argv[5], chain_path);
+        if (chain) fs::copy_file(argv[3], chain_path);
+        if (argc == 5) fs::copy_file(argv[4], chain_path);
         if (broken_chain) std::ofstream(chain_path) << "Not a DLL";
 
         const auto caller = GetCurrentThreadId();
@@ -163,17 +162,7 @@ int wmain(int argc, wchar_t** argv) {
         require(loader != nullptr, "loader failed to load");
         const auto status = reinterpret_cast<StatusFn>(GetProcAddress(loader, "CheekyBootstrap_Status"));
         require(status != nullptr, "bootstrap status export missing");
-        if (asi) {
-            require(status() == 0, "ASI started inside DllMain");
-            const auto initialize = reinterpret_cast<void (*)()>(GetProcAddress(loader, "InitializeASI"));
-            require(initialize != nullptr, "InitializeASI export missing");
-            initialize(); // The later worker-thread check covers this caller.
-            std::vector<std::thread> callers;
-            for (unsigned i = 0; i < 12; ++i) callers.emplace_back([initialize] { initialize(); });
-            for (auto& thread : callers) thread.join();
-            require(wait_for_start(status) == 2, "ASI startup failed");
-            initialize();
-        } else if (version) {
+        if (version) {
             wchar_t path[MAX_PATH]{};
             require(GetSystemDirectoryW(path, ARRAYSIZE(path)) != 0, "system path");
             const auto system = LoadLibraryExW((fs::path(path) / L"version.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -232,9 +221,9 @@ int wmain(int argc, wchar_t** argv) {
             require(host != nullptr, "host did not load beside loader");
             const auto value = reinterpret_cast<ValueFn>(GetProcAddress(host, "CheekyFakeHost_Value"));
             require(value && value(0) == 1, "host started more than once");
-            require(value(1) == (asi ? 2U : 1U), "incorrect host kind");
+            require(value(1) == 1U, "incorrect host kind");
             require(value(2) != caller, "host ran on initialization caller");
-            if (!asi) require(value(3) == 1, "recursive factory during startup did not complete");
+            require(value(3) == 1, "recursive factory during startup did not complete");
         }
         FreeLibrary(loader);
         // Bootstrap and host remain resident intentionally; files are left under

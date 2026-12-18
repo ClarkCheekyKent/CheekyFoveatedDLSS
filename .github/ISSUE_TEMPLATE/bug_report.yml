@@ -5,21 +5,19 @@ body:
   - type: markdown
     attributes:
       value: |
-        In the ReShade add-on, click **Report an issue...** to collect a support ZIP.
+        On the Diagnostics page of Cheeky Companion or the F8 menu, click **Report an issue...**.
         Review the ZIP before sharing: logs can contain personal paths or identifiers.
-        **Diagnostics and settings** is filled automatically by the add-on.
-        **Copy detailed report** also includes recent log excerpts if you want to paste those.
-        Drag the ZIP selected in Explorer into the **Support ZIP** field below.
+        Drag the generated ZIP into the **Support ZIP** field below.
   - type: input
     id: report
     attributes:
       label: Report filename
-      description: Filled automatically when opened from the add-on.
+      description: Report an issue fills this in. You can also enter the ZIP filename manually.
   - type: textarea
     id: environment
     attributes:
       label: Environment
-      description: Filled automatically by the add-on. The ZIP contains the full diagnostic snapshot.
+      description: Include the game version, Cheeky version, graphics API and headset or runtime if applicable.
   - type: textarea
     id: problem
     attributes:
@@ -34,7 +32,7 @@ body:
 
         **How often it happens:** [Every time / sometimes / once]
 
-        **With the add-on disabled:** Not tested
+        **With Cheeky disabled:** Not tested
     validations:
       required: true
   - type: textarea
@@ -56,7 +54,7 @@ body:
     id: diagnostics
     attributes:
       label: Diagnostics and settings
-      description: Filled automatically with system details, feature status, relevant diagnostics, and collapsible settings. The ZIP retains the full diagnostic dump. Review before submitting. If the add-on reports a link-size limit, use Copy detailed report and paste it here.
+      description: Report an issue fills in a summary. Add relevant settings or diagnostic messages as needed.
     validations:
       required: true
   - type: textarea
