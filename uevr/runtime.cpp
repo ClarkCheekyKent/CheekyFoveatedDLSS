@@ -56,6 +56,7 @@ struct State {
     std::filesystem::path directory, config;
     HANDLE log{INVALID_HANDLE_VALUE}, save_event{}, owner{};
     bool started{}, graphics_ready{}, failed{};
+    bool overlay_hotkey_down{};
     std::uint32_t renderer{};
     CheekyRuntimeHost host{CheekyRuntimeHost::uevr};
     void* observed_device{};
@@ -1107,6 +1108,21 @@ extern "C" __declspec(dllexport) void CheekyRuntime_Tick(std::uint64_t attachmen
                 settings.nr_enabled ? "yes" : "no");
         }
         nr_was_down = nr_down;
+        const bool overlay_down = renderer <= 1 && (GetAsyncKeyState('P') & 0x8000) && (GetAsyncKeyState(VK_MENU) & 0x8000) &&
+            !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_SHIFT) & 0x8000);
+        if (overlay_down && !s.overlay_hotkey_down) {
+            DWORD foreground_process{};
+            GetWindowThreadProcessId(GetForegroundWindow(), &foreground_process);
+            if (foreground_process == GetCurrentProcessId()) {
+                auto settings = configured_settings();
+                settings.performance_overlay = settings.performance_overlay < static_cast<std::uint32_t>(PerformanceOverlayMode::full)
+                    ? settings.performance_overlay + 1 : 0;
+                update_settings(settings);
+                ++s.revision;
+                request_save(s);
+            }
+        }
+        s.overlay_hotkey_down = overlay_down;
     } catch (...) { set_processing_allowed(false); }
 }
 extern "C" __declspec(dllexport) void CheekyUEVR_Tick(std::uint64_t attachment, std::uint32_t renderer, void* device, void* queue) {

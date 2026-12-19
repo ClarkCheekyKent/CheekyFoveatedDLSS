@@ -1096,9 +1096,9 @@ float draw_diagnostics(const Game& game, float x, float y, float width) {
     y = app.draw_header(page, x, y, width) + 4;
     const bool side_by_side = width >= 960;
     const float right_w = side_by_side ? 372.F : width, left_w = side_by_side ? width - right_w - 24 : width;
-    float left = app.draw_dashboard(game.pid != 0, x, y, left_w);
     app.tint = page.color;
-    left = app.draw_rows(page.rows(), nullptr, page.color, x, left, left_w);
+    float left = app.draw_rows(page.rows(), nullptr, page.color, x, y, left_w);
+    left = app.draw_dashboard(game.pid != 0, x, left, left_w);
     app.jump.clear();
     if (!side_by_side) left = app.draw_details(x, app.draw_details_switch(x, left, width), width);
     const float right_x = side_by_side ? x + left_w + 24 : x;

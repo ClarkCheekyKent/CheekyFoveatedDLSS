@@ -121,7 +121,7 @@ void headset(unsigned api) {
     register_presenter_end_frame(session, count_presenter_layers);
     SessionState state; state.session = session; state.running = true; state.max_layers = 16; state.graphics_api = api;
     state.graphics_device = api == 12 ? static_cast<void*>(graphics.device12.Get()) : graphics.device11.Get(); state.graphics_queue = graphics.queue.Get();
-    state.calibration_local_space = h<XrSpace>(9801);
+    state.view_space = h<XrSpace>(9801);
     state.performance_card.next_options = ~0ULL; // No runtime here: the test sets the options.
     auto& options = state.performance_card.options;
     XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
@@ -147,8 +147,8 @@ void headset(unsigned api) {
     check(presenter_menu_layers == 1, "The presenter's frames carry the card");
     check(show(PerformanceOverlayMode::full, false) == 1 && state.performance_card.shown.width == 960, "Full and Detailed differ in height alone, and still trade places");
     XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
-    options.height = -20; options.side = 10; check(performance_overlay::update(state, d, quad), "Placement");
-    check(quad.pose.position.x > .1F && quad.pose.position.y < -.3F && quad.pose.position.z < -1 && quad.space == state.calibration_local_space, "Low and to the right, as set");
+    options.height = -20; options.side = 10; check(performance_overlay::update(state, d, quad, &end), "Placement");
+    check(quad.pose.position.x > .1F && quad.pose.position.y < -.3F && quad.pose.position.z < -1 && quad.space == state.view_space, "Low and to the right, as set");
     const auto to_eyes = rotate_menu_vector(quad.pose.orientation, {0, 0, 1});
     check(std::abs(to_eyes.x * 1.5F + quad.pose.position.x) < .001F && std::abs(to_eyes.y * 1.5F + quad.pose.position.y) < .001F, "The card faces the eyes");
     options.mode = 0; check(frame(true) == 0 && graphics.chains.empty() && graphics.destroyed >= 4, "Off destroys its swapchains");
@@ -186,8 +186,8 @@ void pictures(const std::filesystem::path& folder, const wchar_t* layer) {
     auto none = summarize({}, 0); none.passes = {{L"GAME RENDER"}};
     n.dlss5 = Dlss5RunState::running; none.dlss5 = Dlss5RunState::waiting; none.frame_gen = RunState::waiting;
     ComPtr<IWICImagingFactory> wic; check(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))), "WIC");
-    const auto save = [&](const wchar_t* name, const Numbers& values, PerformanceOverlayMode mode) {
-        Image image; check(painter.paint(values, mode, image), "Overlay picture");
+    const auto save = [&](const wchar_t* name, const Numbers& values, PerformanceOverlayMode mode, const ViewResolutions& views = {}) {
+        Image image; check(painter.paint(values, mode, image, views), "Overlay picture");
         ComPtr<IWICStream> stream; ComPtr<IWICBitmapEncoder> encoder; ComPtr<IWICBitmapFrameEncode> out; ComPtr<IWICBitmap> bitmap; ComPtr<IWICFormatConverter> straight;
         check(SUCCEEDED(wic->CreateBitmapFromMemory(image.width, image.height, GUID_WICPixelFormat32bppPBGRA, image.width * 4, static_cast<UINT>(image.pixels.size() * 4), reinterpret_cast<BYTE*>(image.pixels.data()), &bitmap)) &&
             SUCCEEDED(wic->CreateFormatConverter(&straight)) && SUCCEEDED(straight->Initialize(bitmap.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
@@ -196,8 +196,10 @@ void pictures(const std::filesystem::path& folder, const wchar_t* layer) {
             SUCCEEDED(encoder->CreateNewFrame(&out, nullptr)) && SUCCEEDED(out->Initialize(nullptr)) && SUCCEEDED(out->WriteSource(straight.Get(), nullptr)) &&
             SUCCEEDED(out->Commit()) && SUCCEEDED(encoder->Commit()), "Overlay picture file");
     };
-    save(L"full.png", n, PerformanceOverlayMode::full); save(L"full-empty.png", none, PerformanceOverlayMode::full);
-    save(L"compact.png", n, PerformanceOverlayMode::compact); save(L"detailed.png", n, PerformanceOverlayMode::detailed); save(L"detailed-empty.png", none, PerformanceOverlayMode::detailed);
+    const ViewResolutions stereo{{{2560, 2800}, {2560, 2800}}};
+    const ViewResolutions quad{{{1680, 1800}, {1728, 1800}, {2400, 2240}, {2400, 2240}}};
+    save(L"full.png", n, PerformanceOverlayMode::full, quad); save(L"full-empty.png", none, PerformanceOverlayMode::full);
+    save(L"compact.png", n, PerformanceOverlayMode::compact, quad); save(L"detailed.png", n, PerformanceOverlayMode::detailed, stereo); save(L"detailed-empty.png", none, PerformanceOverlayMode::detailed);
     n.headset_fps = 0; n.budget_ms = 11.1; n = [&] { auto m = summarize(frames, 11.1); m.load = n.load; return m; }(); n.load.gpu_busy = 99;
     save(L"behind.png", n, PerformanceOverlayMode::detailed);
 }
@@ -238,5 +240,28 @@ void costs() {
     check(cpu > 3.5 && cpu < 7, "CPU time counts work, not waiting");
     std::cout << "PASS performance overlay costs, cpu_ms=" << cpu << " for 5 ms of work\n";
 }
-void run() { numbers(); costs(); headset(11); headset(12); }
+void resolutions() {
+    using performance_overlay::submitted_resolutions;
+    using cheeky::performance_card::ViewExtent;
+    XrCompositionLayerProjectionView views[4]{};
+    views[0].subImage.imageRect = {{200, 100}, {1700, 1800}};
+    views[1].subImage.imageRect = {{2000, 100}, {1720, 1800}};
+    views[2].subImage.imageRect.extent = {2400, 2240};
+    views[3].subImage.imageRect.extent = {2400, 2250};
+    XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    projection.viewCount = 4; projection.views = views;
+    XrCompositionLayerQuad overlay{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    const XrCompositionLayerBaseHeader* layers[]{reinterpret_cast<const XrCompositionLayerBaseHeader*>(&overlay),
+        reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)};
+    XrFrameEndInfo frame{XR_TYPE_FRAME_END_INFO}; frame.layerCount = 2; frame.layers = layers;
+    const auto quad = submitted_resolutions(&frame);
+    check(quad[0] == ViewExtent{1700, 1800} && quad[1] == ViewExtent{1720, 1800} &&
+        quad[2] == ViewExtent{2400, 2240} && quad[3] == ViewExtent{2400, 2250}, "Quad resolution uses each submitted rectangle's extent");
+    projection.viewCount = 2;
+    const auto stereo = submitted_resolutions(&frame);
+    check(stereo[0] == quad[0] && stereo[1] == quad[1] && !stereo[2].width, "Stereo only has one pair of views");
+    frame.layerCount = 1;
+    check(!submitted_resolutions(&frame)[0].width, "A frame with only a quad layer has no scene resolution");
+}
+void run() { numbers(); costs(); resolutions(); headset(11); headset(12); }
 }

@@ -45,8 +45,15 @@ inline Numbers summarize(const std::vector<float>& frames, double budget_ms) {
 }
 
 struct Image { UINT width{}, height{}; std::vector<std::uint32_t> pixels; }; // BGRA, premultiplied, sRGB.
+struct ViewExtent {
+    std::int32_t width{}, height{};
+    bool operator==(const ViewExtent&) const = default;
+};
+// Left and right eye, followed by the two focus views for a quad submission.
+using ViewResolutions = std::array<ViewExtent, 4>;
+
 inline SIZE card_size(PerformanceOverlayMode mode) {
-    return mode == PerformanceOverlayMode::full ? SIZE{960, 784} : mode == PerformanceOverlayMode::detailed ? SIZE{960, 530} : SIZE{800, 150};
+    return mode == PerformanceOverlayMode::full ? SIZE{960, 856} : mode == PerformanceOverlayMode::detailed ? SIZE{960, 602} : SIZE{800, 222};
 }
 
 // One thread only, with COM initialized.
@@ -64,7 +71,7 @@ public:
     Painter(const Painter&) = delete;
     Painter& operator=(const Painter&) = delete;
 
-    bool paint(const Numbers& n, PerformanceOverlayMode mode, Image& out) {
+    bool paint(const Numbers& n, PerformanceOverlayMode mode, Image& out, const ViewResolutions& views) {
         const auto size = card_size(mode);
         ComPtr<IWICBitmap> bitmap;
         if (!ready || FAILED(wic->CreateBitmap(size.cx, size.cy, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)) ||
@@ -76,6 +83,7 @@ public:
         const float w = static_cast<float>(size.cx), h = static_cast<float>(size.cy);
         frame(w, h);
         mode == PerformanceOverlayMode::compact ? tiles(n, 34, 26, w - 68, false) : large(n, w, mode == PerformanceOverlayMode::full);
+        resolution(views, w, h);
         const bool drawn = SUCCEEDED(target->EndDraw());
         target.Reset(); brush.Reset();
         out.width = size.cx; out.height = size.cy;
@@ -138,6 +146,27 @@ private:
         return out;
     }
     static std::wstring time(double ms) { return ms > 0 ? number(L"%.1f ms", ms) : L""; }
+
+    void resolution(const ViewResolutions& views, float w, float h) {
+        constexpr float x = 38;
+        const float y = h - 77, width = w - 2 * x;
+        box(x, y, width, 1.5F, cream, .3F);
+        const auto size = [](const ViewExtent& view) {
+            return std::to_wstring(view.width) + L" \u00d7 " + std::to_wstring(view.height);
+        };
+        const auto row = [&](const wchar_t* label, float top, const ViewExtent& left, const ViewExtent& right) {
+            const std::wstring value = !left.width ? L"--" : left == right ? size(left) + L" per eye"
+                : L"L " + size(left) + L"   R " + size(right);
+            write_text(label, Style::label, x, top + 1.5F, width, muted);
+            write_text(value, Style::detail, x, top, width, text, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        };
+        if (views[2].width) {
+            row(L"OPENXR PERIPHERY", y + 7, views[0], views[1]);
+            row(L"OPENXR FOCUS", y + 33, views[2], views[3]);
+        } else {
+            row(L"OPENXR RESOLUTION", y + 20, views[0], views[1]);
+        }
+    }
 
     // Navy paper with the badge's double ring.
     void frame(float w, float h) {

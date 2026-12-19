@@ -496,7 +496,7 @@ inline const std::vector<Row>& diagnostics() {
     using namespace parts;
     static const std::vector<Row> rows{
         heading(L"Performance overlay"),
-        choice("PerformanceOverlay", L"Show in the headset", choices::overlay, L"Moves with your head. For OpenXR games in DX11 or DX12."),
+        choice("PerformanceOverlay", L"Show in the headset", choices::overlay, L"Press Alt+P in the game to cycle modes. For OpenXR games in DX11 or DX12."),
         slider("PerformanceOverlaySize", L"Size", performance_overlay_min_size, performance_overlay_max_size, 1, Unit::degrees, L"", shown::overlay),
         slider("PerformanceOverlayHeight", L"Height", -performance_overlay_max_height, performance_overlay_max_height, 1, Unit::degrees, L"Negative is lower. 0 is the middle of your view.", shown::overlay),
         slider("PerformanceOverlaySide", L"Side", -performance_overlay_max_side, performance_overlay_max_side, 1, Unit::degrees, L"Negative is left.", shown::overlay),

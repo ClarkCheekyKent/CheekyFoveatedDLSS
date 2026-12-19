@@ -1521,7 +1521,7 @@ void draw_system_load(std::string_view snapshot) {
 void draw_performance_overlay(Settings& s) {
     ImGui::SeparatorText("Performance overlay");
     combo("Show in the headset", s.performance_overlay, "Off\0Compact\0Detailed\0Full\0");
-    ImGui::TextWrapped("A card with frame rate, GPU and CPU load. Detailed adds frame times and video memory, Full the GPU engines and the cost of rendering, DLSS, frame generation and DLSS 5. OpenXR games in DX11 or DX12.");
+    ImGui::TextWrapped("Press Alt+P in the game to cycle modes. For OpenXR games in DX11 or DX12.");
     if (!s.performance_overlay) return;
     slider("Overlay size", s.performance_overlay_size, performance_overlay_min_size, performance_overlay_max_size, "%.0f deg");
     slider("Overlay height (negative is lower)", s.performance_overlay_height, -performance_overlay_max_height, performance_overlay_max_height, "%.0f deg");
@@ -1616,7 +1616,6 @@ void draw_old_menu(OverlayUiState& r,const OverlayRuntime& runtime,InputState& i
                 if (ImGui::Checkbox("VR controllers and hands control the menu", &headset_pointer))
                     r.menu_key_error = save_headset_pointer(input, headset_pointer) ? "" : "Could not save the menu pointer setting.";
                 if (std::string_view(renderer) != "Vulkan") {
-                    draw_performance_overlay(r.draft);
                     ImGui::SeparatorText("Compatibility");
                     if (debug_controls) {
                         ImGui::Checkbox("Wait for quad-view composition (DX12)", &r.draft.d3d12_quad_compose_wait);
@@ -1682,6 +1681,7 @@ void draw_old_menu(OverlayUiState& r,const OverlayRuntime& runtime,InputState& i
                 end_tab();
             }
             if (begin_tab("Diagnostics")) {
+                if (std::string_view(renderer) != "Vulkan") draw_performance_overlay(r.draft);
                 draw_diagnostics_summary(r, status);
                 ImGui::SeparatorText("Support");
                 if (ImGui::Button("Report an issue...")) command(r, runtime, "report_issue");

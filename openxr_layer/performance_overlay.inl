@@ -7,6 +7,7 @@ constexpr ULONGLONG options_every = 250, redraw_every = 500;
 struct Shared {
     std::mutex mutex;
     std::vector<float> frames; // Up to 600 recent frame times, oldest first.
+    cheeky::performance_card::ViewResolutions views;
     cheeky::performance_card::Image image;
     std::uint64_t serial{};    // Of the image; 0: none yet.
     PerformanceOverlayMode image_mode{};
@@ -22,6 +23,24 @@ struct Shared {
 };
 // Never destroyed: the worker may outlive the layer's other statics.
 Shared& shared() { static auto* const state = new Shared; return *state; }
+
+cheeky::performance_card::ViewResolutions submitted_resolutions(const XrFrameEndInfo* frame) {
+    if (!frame || !frame->layers) return {};
+    for (std::uint32_t i = 0; i < frame->layerCount; ++i) {
+        const auto* layer = frame->layers[i];
+        if (!layer || layer->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION) continue;
+        const auto& projection = *reinterpret_cast<const XrCompositionLayerProjection*>(layer);
+        if (!projection.views || (projection.viewCount != 2 && projection.viewCount != 4)) continue;
+        cheeky::performance_card::ViewResolutions views{};
+        for (std::uint32_t eye = 0; eye < projection.viewCount; ++eye) {
+            const auto size = projection.views[eye].subImage.imageRect.extent;
+            if (size.width <= 0 || size.height <= 0) break;
+            views[eye] = {size.width, size.height};
+        }
+        if (views[projection.viewCount - 1].width) return views;
+    }
+    return {};
+}
 
 // At the start of each of the game's frame calls, on the game's own thread: what
 // that thread has worked since its last such call, without any waiting.
@@ -107,12 +126,13 @@ DWORD WINAPI work(void* module) {
             const auto mode = static_cast<PerformanceOverlayMode>(s.mode.load());
             const bool watched = s.watched.load(), everything = watched || mode == PerformanceOverlayMode::full;
             std::vector<float> frames;
+            cheeky::performance_card::ViewResolutions views;
             bool bgra{}, srgb{};
             std::uint64_t count{};
             std::array<Shared::ThreadCost, 3> threads;
             {
                 std::lock_guard lock(s.mutex);
-                frames = s.frames; bgra = s.bgra; srgb = s.srgb; count = s.frame_count; threads = s.threads;
+                frames = s.frames; views = s.views; bgra = s.bgra; srgb = s.srgb; count = s.frame_count; threads = s.threads;
                 for (auto& t : s.threads) { t.cycles = 0; t.frames = 0; }
             }
             auto numbers = cheeky::performance_card::summarize(frames, s.period_ns.load() / 1e6);
@@ -162,7 +182,7 @@ DWORD WINAPI work(void* module) {
                 }
             if (mode != PerformanceOverlayMode::off) {
                 cheeky::performance_card::Image image;
-                if (!painter.paint(numbers, mode, image)) break;
+                if (!painter.paint(numbers, mode, image, views)) break;
                 cheeky::performance_card::to_swapchain(image, bgra, srgb);
                 std::lock_guard lock(s.mutex);
                 s.image = std::move(image); s.image_mode = mode; ++s.serial;
@@ -315,7 +335,7 @@ void hide(SessionState& state, const Dispatch& d) {
 }
 
 // Once per game frame, with the menu lock held. True with `quad` ready to submit.
-bool update(SessionState& state, const Dispatch& d, XrCompositionLayerQuad& quad) {
+bool update(SessionState& state, const Dispatch& d, XrCompositionLayerQuad& quad, const XrFrameEndInfo* source) {
     auto& s = shared();
     auto& card = state.performance_card;
     const auto now = GetTickCount64();
@@ -353,6 +373,7 @@ bool update(SessionState& state, const Dispatch& d, XrCompositionLayerQuad& quad
     cheeky::performance_card::Image image;
     {
         std::lock_guard lock(s.mutex);
+        if (usable) s.views = submitted_resolutions(source);
         if (ms > 0 && ms < 1000) { // Not a loading pause.
             if (s.frames.size() >= 600) s.frames.erase(s.frames.begin(), s.frames.begin() + 100);
             s.frames.push_back(static_cast<float>(ms));
@@ -401,7 +422,7 @@ struct Frame {
     XrCompositionLayerQuad quad{};
     std::vector<const XrCompositionLayerBaseHeader*> layers;
     const XrFrameEndInfo* apply(const XrFrameEndInfo* source, SessionState& state, const Dispatch& d, bool presenter) {
-        const bool shown = update(state, d, quad);
+        const bool shown = update(state, d, quad, source);
         publish(state.session, shown && presenter ? &quad : nullptr, state.max_layers);
         if (!source || !shown || presenter || (source->layerCount && !source->layers) || source->layerCount + 1 > state.max_layers) return source;
         if (source->layerCount) layers.assign(source->layers, source->layers + source->layerCount);

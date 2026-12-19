@@ -260,9 +260,9 @@ struct Menu::View : cc::ui::View {
         y = draw_header(page, x, y, width) + 4;
         const bool side_by_side = width >= 800;
         const float right_w = side_by_side ? 300.F : width, left_w = side_by_side ? width - right_w - 24 : width;
-        float left = draw_dashboard(true, x, y, left_w);
         tint = page.color;
-        left = draw_rows(page.rows(), nullptr, page.color, x, left, left_w);
+        float left = draw_rows(page.rows(), nullptr, page.color, x, y, left_w);
+        left = draw_dashboard(true, x, left, left_w);
         jump.clear();
         if (!side_by_side) return draw_restore(x, draw_help(x, draw_details(x, draw_details_switch(x, left, width), width), width), width) - 18;
         const float right_x = x + left_w + 24, right = draw_details_switch(right_x, draw_restore(right_x, draw_help(right_x, y, right_w), right_w), right_w);

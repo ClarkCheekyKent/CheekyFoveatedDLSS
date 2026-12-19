@@ -165,6 +165,7 @@ int run_menu_tests(const char* pictures) {
         Stage s;
         if (pictures) { s.folder = pictures; std::filesystem::create_directories(s.folder); }
         settings.nr_enabled = settings.fg.enabled = true;
+        settings.eye_marker_calibration = true;
         cheeky::foveated_dlss::update_settings(settings); settings = cheeky::foveated_dlss::configured_settings();
         s.frame(3);
         s.picture("overview");
@@ -204,6 +205,7 @@ int run_menu_tests(const char* pictures) {
         require(watches == asked, "The performance numbers were asked for on a page without them");
         s.click("tab-5"); s.settle();
         require(watches > asked, "Diagnostics did not ask for the performance numbers");
+        require(s.find("PerformanceOverlay").y < Stage::height / 2, "The overlay mode selector should be at the top of Diagnostics");
         s.picture("diagnostics");
         s.spent = 0; s.drawn = 0;
         s.frame(120);

@@ -79,12 +79,14 @@ The **Diagnostics** and **Performance** panels show whether DLSS interception is
 ### Performance overlay
 
 A card in the headset with the game's frame rate, the headset's frame rate with
-frame generation (the game's target without it), and GPU and CPU load. The full
-card adds frame times, the slowest 1% of frames, late frames and video memory.
+frame generation (the game's target without it), GPU and CPU load, and the
+resolution the game submits to OpenXR per eye. Quad views show focus and
+periphery resolutions separately. The full card adds frame times, the slowest
+1% of frames, late frames and video memory.
 A frame counts as late when it takes 1.3 times the time the headset gives it.
 The dashed line in the graph is that time.
 
-Turn it on under **Diagnostics** in the Companion app or the F8 menu. It is off by default, and works in OpenXR games in DX11 and DX12.
+The mode selector is at the top of **Diagnostics** in the Companion app and the F8 menu. Press **Alt+P** while the game has focus to cycle through Off, Compact, Detailed, and Full. The mode saves automatically. The overlay starts off and works in OpenXR games in DX11 and DX12.
 The card moves with your head. **Size**, **Height** and **Side** set how large it is and where in your view it sits.
 
 ## Companion app
