@@ -9,6 +9,13 @@
 namespace cheeky::companion {
 using foveated_dlss::Settings;
 
+inline std::wstring wide(std::string_view text) {
+    const auto size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    std::wstring out(static_cast<std::size_t>(size), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size);
+    return out;
+}
+
 inline bool same_game(const std::filesystem::path& a, const std::filesystem::path& b) {
     return lower(a.stem().wstring()) == lower(b.stem().wstring());
 }

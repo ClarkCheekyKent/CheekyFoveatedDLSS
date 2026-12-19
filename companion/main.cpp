@@ -12,6 +12,7 @@
 #include "native_vr.hpp"
 #include "updates.hpp"
 #include "auto_inject_run.hpp"
+#include "game_picker.hpp"
 #include "../uevr/support_bundle.hpp"
 #include <commdlg.h>
 #include <dwmapi.h>
@@ -35,7 +36,7 @@ constexpr wchar_t window_class[] = L"CheekyCompanion";
 constexpr UINT worker_message = WM_APP + 1, download_message = WM_APP + 2, show_message = WM_APP + 3, launch_message = WM_APP + 4,
     finding_message = WM_APP + 5, check_message = WM_APP + 6, report_message = WM_APP + 7, layer_message = WM_APP + 8,
     progress_message = WM_APP + 9, license_message = WM_APP + 10, look_message = WM_APP + 11, update_message = WM_APP + 12,
-    opencomposite_message = WM_APP + 13, uevr_message = WM_APP + 14, native_vr_message = WM_APP + 15, auto_message = WM_APP + 16;
+    opencomposite_message = WM_APP + 13, uevr_message = WM_APP + 14, native_vr_message = WM_APP + 15, auto_message = WM_APP + 16, picker_message = WM_APP + 17;
 
 // What a game's files say about it.
 struct Details {
@@ -81,6 +82,11 @@ struct AutoRun {
     bool busy() const { return !finished; }
 };
 struct AutoMessage { unsigned id; cheeky::companion::auto_inject::Progress progress; };
+struct PickerResult {
+    std::shared_ptr<std::atomic<bool>> scan;
+    std::vector<InstalledGame> games;
+    bool failed{};
+};
 struct Report { bool issue{}; CheekyRuntimeHost host{}; SupportZip zip; std::string error; };
 struct NativeVrResult { std::filesystem::path program; NativeVrChange change{}; DWORD error{}; std::wstring forget; };
 
@@ -122,6 +128,8 @@ struct App : View {
     bool looking_at_uevr{}, uevr_asked{};
     std::unique_ptr<UevrSetup> uevr_setup; // Its page is open.
     std::unique_ptr<AutoInjectSetup> auto_setup; // Its page is open.
+    GamePicker picker;
+    std::shared_ptr<std::atomic<bool>> picker_scan;
     std::optional<AutoRun> auto_run;
     unsigned auto_runs{};
 
@@ -146,6 +154,7 @@ void App::go(Page page, const wchar_t* heading) {
     if (page != app.open_page) app.just_downloaded = {};
     app.uevr_setup.reset();
     app.auto_setup.reset();
+    if (app.picker.open) app.picker.cancel(app);
     app.open_page = page; app.scroll = 0; app.popup = {}; app.jump = heading;
     app.worker->watch(app.wants_numbers());
     check_setup();
@@ -349,9 +358,89 @@ void ask_to_remove(const std::wstring& executable) {
     else change_game_proxies(std::move(programs), NativeVrChange::remove, executable);
 }
 void add_game() {
+    if (app.picker.open) return;
+    if (app.picker_scan) app.picker_scan->store(true);
+    app.uevr_setup.reset();
+    app.auto_setup.reset();
+    app.popup = {};
+    app.picker.games.clear();
+    app.picker.loading = true;
+    app.picker.scan_failed = false;
+    app.picker.begin(app);
+    app.picker_scan = std::make_shared<std::atomic<bool>>(false);
+    std::thread([window = app.window, scan = app.picker_scan, library = app.games] {
+        const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        auto result = std::make_unique<PickerResult>();
+        result->scan = scan;
+        try { result->games = find_installed_games(*scan, library); }
+        catch (...) { result->failed = true; }
+        if (SUCCEEDED(initialized)) CoUninitialize();
+        if (!scan->load() && PostMessageW(window, picker_message, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
+    }).detach();
+}
+void receive_picker(std::unique_ptr<PickerResult> result) {
+    if (result->scan != app.picker_scan || !app.picker.open) return;
+    app.picker.loading = false;
+    app.picker.scan_failed = result->failed;
+    app.picker.games = std::move(result->games);
+    app.redraw();
+}
+bool include_installed(const InstalledGame& installed) {
+    const auto& record = installed.game;
+    if (already_added(record, app.games)) return true;
+    if (!add_store_game(record)) { fail("Could not add this game"); return false; }
+    const auto name = record.program.empty() ? store_selection(record.target) : lower(record.program.filename().wstring());
+    auto& details = app.details[name];
+    details.icon = installed.icon;
+    auto& game = app.games.emplace_back(Game{name, record.title, true, 0, record.program, uevr_profile(name), false, false, record.target});
+    if (!game.awaiting_openxr()) game.read_native_vr();
+    select_game(name);
+    app.worker->refresh();
+    return true;
+}
+void include_picker_games(const std::set<std::size_t>& selected) {
+    bool done = true;
+    for (const auto index : selected)
+        if (index < app.picker.games.size()) done = include_installed(app.picker.games[index]) && done;
+    if (done) app.picker.cancel(app);
+    else MessageBoxW(app.window, L"Companion could not add one or more of the selected games.", L"Add games", MB_ICONWARNING);
+}
+void browse_game() {
     const auto path = choose_file(L"Choose the game's program", L"Programs (*.exe)\0*.exe\0");
     if (path.empty()) return;
+    const auto real = real_program(path);
+    const auto& program = real.empty() ? path : real;
+    const auto waiting = current_game();
+    if (!app.picker.open && waiting && waiting->awaiting_openxr()) {
+        const auto record = store_game_for(waiting->executable);
+        if (!record || (!same_store_install(*record, program) &&
+            (record->family.empty() || lower(record->target) != lower(L"shell:AppsFolder\\" + xbox_app_id(program))))) {
+            MessageBoxW(app.window, L"Choose a program inside this game's installation folder.", L"Add games", MB_ICONINFORMATION);
+            return;
+        }
+        auto resolved = *record;
+        resolved.program = program;
+        if (!add_store_game(resolved)) { fail("Could not use this program"); return; }
+        app.worker->refresh();
+        return;
+    }
+
+    // A manually selected launcher still gets its storefront target when the installed list knows it.
+    const InstalledGame* candidate{};
+    for (const auto& installed : app.picker.games) {
+        if (!same_store_install(installed.game, program)) continue;
+        if (candidate) { candidate = nullptr; break; }
+        candidate = &installed;
+    }
+    if (candidate) {
+        auto installed = *candidate;
+        installed.game.program = program;
+        if (include_installed(installed)) app.picker.cancel(app);
+        return;
+    }
+
     include_game(path);
+    app.picker.cancel(app);
     if (const auto* game = current_game(); game && !game->native_vr && !other_cheeky(game->path).empty()) app.go(Page::diagnostics);
 }
 // Windows or Steam can take a moment to answer, so this never waits for them.
@@ -370,7 +459,7 @@ bool locate_game(const std::wstring& executable) {
     return true;
 }
 void launch_game(const std::wstring& executable) {
-    if (starting(executable) || !locate_game(executable)) return;
+    if (starting(executable) || (!store_game_for(executable) && !locate_game(executable))) return;
     app.launching = executable; app.launched = GetTickCount64();
     app.redraw();
     std::thread([executable, window = app.window] {
@@ -977,7 +1066,7 @@ SetupCheck setup_of(const Game& game) { return {game.executable, game.path, app.
 // Looks again when something about the game changes, and every few seconds while the page is open.
 void check_setup() {
     const auto* game = current_game();
-    if (app.open_page != Page::diagnostics || !game || !app.loaded || app.checking) return;
+    if (app.open_page != Page::diagnostics || !game || game->awaiting_openxr() || !app.loaded || app.checking) return;
     auto wanted = setup_of(*game);
     if (app.checked && app.checked->setup == wanted && GetTickCount64() - app.checked_at < 5000) return;
     app.checking = true;
@@ -1178,7 +1267,7 @@ float draw_welcome(float x, float y, float width) {
     app.badge(card, t::maroon);
     if (card.w >= 660) app.canvas.logo({card.right() - 226, y + 25, 200, 200});
     app.canvas.text(L"Add your first game", t::hero, {x + 30, y + 30, card.w - 60, 40}, t::text);
-    app.canvas.text(std::wstring(L"Choose the game's executable. Cheeky starts in OpenXR games through its installed layer. For native SteamVR or LibOVR, choose a per-game setup after adding it.") +
+    app.canvas.text(std::wstring(L"Choose an installed game or browse for its executable. Cheeky starts in OpenXR games through its installed layer. For native SteamVR or LibOVR, choose a per-game setup after adding it.") +
         (offers_uevr() ? L" For UEVR games, use " + std::wstring(uevr_label()) + L" at the left." : L""),
         t::body, {x + 30, y + 80, std::min(card.w - 60, 400.F), 100}, t::text, Align::leading, true);
     app.badge_finish(card);
@@ -1801,7 +1890,7 @@ void draw_rail(float height) {
         Rect visible = r;
         visible.y = std::max(r.y, list.y);
         visible.h = std::min(r.bottom(), list.bottom()) - visible.y;
-        app.add_hit({visible, "game-" + std::to_string(i), [name = game.executable] { if (app.uevr_setup || app.auto_setup) { app.uevr_setup.reset(); app.auto_setup.reset(); app.popup = {}; app.scroll = 0; app.redraw(); } select_game(name); }}, 0);
+        app.add_hit({visible, "game-" + std::to_string(i), [name = game.executable] { if (app.picker.open) app.picker.cancel(app); if (app.uevr_setup || app.auto_setup) { app.uevr_setup.reset(); app.auto_setup.reset(); app.popup = {}; app.scroll = 0; app.redraw(); } select_game(name); }}, 0);
         if (removable && cross.y >= list.y && cross.bottom() <= list.bottom()) app.add_hit({cross, "", [name = game.executable] { ask_to_remove(name); }}, 0);
     }
     canvas.pop_clip();
@@ -1838,12 +1927,12 @@ void draw_topbar(float width) {
     canvas.fill({bar.x, bar.bottom() - 4, bar.w, 1}, {t::cream, .18F});
     canvas.fill({bar.x, bar.bottom() - 1, bar.w, 1}, {t::cream, .4F});
     const auto* game = current_game();
-    if (!game || app.uevr_setup || app.auto_setup) return;
+    if (!game || app.uevr_setup || app.auto_setup || app.picker.open) return;
     const bool working = auto_running(game->executable), busy = starting(game->executable) || working;
     const bool uevr = !game->uevr.empty();
     const float segment = uevr ? 30.F : 0.F; // Opens the Auto Inject menu.
     const std::wstring launch_label = game->pid ? L"" : busy ? L"Starting..." : L"Launch " + short_code(game->name);
-    const float x = app.draw_tabs(bar.x + 28, bar.w - 48 - (launch_label.empty() ? 0 : canvas.measure(launch_label, t::launch) + 72 + segment));
+    const float x = game->awaiting_openxr() ? bar.x + 28 : app.draw_tabs(bar.x + 28, bar.w - 48 - (launch_label.empty() ? 0 : canvas.measure(launch_label, t::launch) + 72 + segment));
     float right = bar.right() - 20;
     if (!game->pid) {
         const auto& label = launch_label;
@@ -1945,9 +2034,20 @@ void draw() {
     app.canvas.push_clip(view);
     float bottom = top;
     const auto* selected = current_game();
-    if (app.uevr_setup) bottom = draw_uevr_setup(x, top, column);
+    if (app.picker.open) bottom = app.picker.draw_page(app, x, top, column, app.games, include_picker_games, browse_game);
+    else if (app.uevr_setup) bottom = draw_uevr_setup(x, top, column);
     else if (app.auto_setup) bottom = draw_auto_setup(x, top, column);
     else if (!selected) bottom = draw_welcome(x, top, column);
+    else if (selected->awaiting_openxr()) {
+        const float w = std::min(column, 620.F);
+        bottom = app.draw_title(selected->name.c_str(), x, top, w);
+        app.panel({x, bottom, w, 124});
+        app.canvas.text(L"Cheeky identifies the program when this game enters OpenXR.", t::body,
+            {x + 20, bottom + 16, w - 40, 39}, t::text, Align::leading, true);
+        const std::wstring label = L"Browse for executable\u2026";
+        app.button("store-program", {x + 20, bottom + 68, app.button_width(label), 36}, label, false, browse_game, true);
+        bottom += 140;
+    }
     else if (!app.loaded) {} // The first read takes a moment; a failure is shown below.
     else if (app.open_page == Page::overview) bottom = draw_overview(*selected, x, top, column);
     else if (app.open_page == Page::diagnostics) bottom = draw_diagnostics(*selected, x, top, column);
@@ -1966,7 +2066,7 @@ void draw() {
     draw_topbar(width);
     draw_rail(height);
     app.draw_popup();
-    if (!app.asking.empty()) draw_question(width, height);
+    if (!app.asking.empty() && !app.picker.open) draw_question(width, height);
     app.window_canvas.end();
 }
 
@@ -1976,7 +2076,7 @@ void receive_update() {
     app.games = std::move(update.games);
     read_layer(); // Other tools can change it too.
     for (const auto& game : app.games) if (game.pid) {
-        if (game.executable == app.launching) app.launching.clear();
+        if (game.executable == app.launching || (!game.store_target.empty() && store_selection(game.store_target) == app.launching)) app.launching.clear();
         if (!game.native_vr && game.uevr.empty() && app.details[game.executable].dlss.vr.original) note_openxr(game.path, game.pid);
     }
     app.redraw();
@@ -1985,7 +2085,10 @@ void receive_update() {
         const auto wanted = app.selected.empty() ? last_selected_game() : app.selected;
         for (const auto& [launcher, program] : update.replaced)
             if (wanted == launcher && std::ranges::find(app.games, program, &Game::executable) != app.games.end()) { select_game(program); return; }
-        if (app.selected.empty()) { select_game(initial_game_selection(app.games, wanted)); return; }
+        if (app.selected.empty() || (pending_selection(app.selected) && !current_game())) {
+            select_game(initial_game_selection(app.games, wanted));
+            return;
+        }
     }
     if (update.executable != app.selected) return;
     app.files = std::move(update.files);
@@ -2058,6 +2161,13 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
         return TRUE;
     case WM_RBUTTONUP: if (!app.asking.empty()) return 0; position(); app.popup = {}; game_menu(); app.redraw(); return 0;
     case WM_KEYDOWN:
+        if (app.picker.open) {
+            if (wparam == VK_ESCAPE) { app.picker.cancel(app); return 0; }
+            if (app.focus == "picker-search") {
+                if (wparam == 'V' && GetKeyState(VK_CONTROL) < 0) { app.picker.paste(app, window); return 0; }
+                if (wparam == VK_SPACE) return 0;
+            }
+        }
         if (!app.asking.empty()) {
             if (wparam == VK_ESCAPE) { app.asking.clear(); app.redraw(); }
             else if (wparam == VK_TAB || wparam == VK_RETURN || wparam == VK_SPACE) app.key_down(wparam, GetKeyState(VK_SHIFT) < 0);
@@ -2069,9 +2179,13 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
     case WM_ACTIVATE: // Another tool may have changed the game's files meanwhile.
         if (LOWORD(wparam) != WA_INACTIVE && app.inspector) { search_dlss(false); look_at_uevr(false); }
         break;
-    case WM_CHAR: text_char(static_cast<wchar_t>(wparam)); return 0;
+    case WM_CHAR:
+        if (app.picker.open) app.picker.type(app, static_cast<wchar_t>(wparam));
+        else text_char(static_cast<wchar_t>(wparam));
+        return 0;
     case WM_KILLFOCUS: app.popup = {}; app.redraw(); return 0;
     case worker_message: if (app.worker) receive_update(); return 0;
+    case picker_message: receive_picker(std::unique_ptr<PickerResult>(reinterpret_cast<PickerResult*>(lparam))); return 0;
     case layer_message: layer_result(static_cast<DWORD>(wparam)); return 0;
     case download_message: downloaded(static_cast<NvidiaFileId>(wparam), std::unique_ptr<std::string>(reinterpret_cast<std::string*>(lparam))); return 0;
     case progress_message: app.redraw(); return 0;
@@ -2087,7 +2201,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
     case check_message: receive_check(std::unique_ptr<Checked>(reinterpret_cast<Checked*>(lparam))); return 0;
     case report_message: receive_report(std::unique_ptr<Report>(reinterpret_cast<Report*>(lparam))); return 0;
     case show_message: ShowWindow(window, IsIconic(window) ? SW_RESTORE : SW_SHOW); SetForegroundWindow(window); return 0;
-    case WM_DESTROY: app.inspector.reset(); app.worker.reset(); PostQuitMessage(0); return 0; // Waits for the last edit to be saved.
+    case WM_DESTROY: if (app.picker_scan) app.picker_scan->store(true); app.inspector.reset(); app.worker.reset(); PostQuitMessage(0); return 0; // Waits for the last edit to be saved.
     }
     return DefWindowProcW(window, message, wparam, lparam);
 }

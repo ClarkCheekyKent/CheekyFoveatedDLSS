@@ -136,7 +136,7 @@ private:
         }
         Settings settings;
         std::string error;
-        if (next.executable.empty()) return;
+        if (next.executable.empty() || pending_selection(next.executable)) return;
         if (load_settings(next.executable, settings, error)) next.values = settings_values(settings);
         else { next.failed = true; next.message = error; }
     }

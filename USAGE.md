@@ -154,6 +154,14 @@ still holds in every game, but those tools keep showing the layer as on. A chang
 when a game next starts; a running game keeps what it started with. Updating Cheeky does
 not turn the layer back on. UEVR and Native VR Proxy games can still start Cheeky. Features that use the OpenXR layer are unavailable while it is off.
 
+**Add game** opens a searchable list of installed Steam, Epic Games, and Xbox games.
+Games already in Companion are hidden. Select titles and press **Add to Companion**,
+or use **Browse for executable** to choose a program through Windows.
+Cheeky launches a store title through its store. If Companion cannot identify the
+game's program from the installation, it can identify it when the game enters OpenXR
+during normal play. Use **Browse for executable** on that game's page to identify
+its program ahead of time, including for games that use a different VR runtime.
+
 Some games are started by a small launcher, such as the Xbox app's `gamelaunchhelper.exe`
 or the program in the main folder of an Unreal Engine game. If one is added, the app lists
 the game itself instead, with the same settings. **Launch** uses the game's registered
