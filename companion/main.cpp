@@ -60,7 +60,7 @@ struct UevrSetup {
     bool remove_old{true};
 };
 struct Report { bool issue{}; CheekyRuntimeHost host{}; SupportZip zip; std::string error; };
-struct NativeVrResult { std::filesystem::path program; bool remove{}; DWORD error{}; };
+struct NativeVrResult { std::filesystem::path program; NativeVrChange change{}; DWORD error{}; std::wstring forget; };
 
 struct App : View {
     HWND window{};
@@ -291,21 +291,30 @@ void include_game(const std::filesystem::path& chosen) {
     inspect_games();
     app.worker->refresh();
 }
-// Off and out of the list. Everything the user set stays for the next time.
-void ask_to_remove(const std::wstring& executable) {
-    const auto listed = std::find_if(app.games.begin(), app.games.end(), [&](const Game& game) { return game.executable == executable; });
-    if (listed == app.games.end()) return;
-    const auto text = L"Remove " + listed->name + L" from the list?\n\nCheeky turns off for this game. Its settings are kept, so adding it again brings them back." +
-        (listed->pid ? L"\n\nThe game is running, and keeps Cheeky until you close it." : L"");
-    if (MessageBoxW(app.window, text.c_str(), L"Cheeky Companion", MB_ICONQUESTION | MB_YESNO) != IDYES) return;
+void forget_game(const std::wstring& executable) {
     if (!remove_game(executable)) { fail("Could not remove this game"); return; }
-    // The question let updates in, so look again.
     std::size_t at = 0;
     while (at < app.games.size() && app.games[at].executable != executable) ++at;
     if (at < app.games.size()) app.games.erase(app.games.begin() + at);
     if (app.selected == executable) select_game(app.games.empty() ? std::wstring{} : app.games[std::min(at, app.games.size() - 1)].executable);
     app.worker->refresh();
     app.redraw();
+}
+void change_game_proxies(std::vector<std::filesystem::path> programs, NativeVrChange change, std::wstring forget = {});
+
+// Clean up the game's loader before dropping it from the list.
+void ask_to_remove(const std::wstring& executable) {
+    const auto listed = std::find_if(app.games.begin(), app.games.end(), [&](const Game& game) { return game.executable == executable; });
+    if (listed == app.games.end() || app.composing) return;
+    auto programs = native_vr_registry_paths(HKEY_LOCAL_MACHINE, native_vr_registry);
+    std::erase_if(programs, [&](const auto& program) { return lower(program.filename().wstring()) != executable; });
+    if (listed->native_vr && !native_vr_tracked(listed->path)) programs.push_back(listed->path);
+    const auto text = L"Remove " + listed->name + L" from the list?\n\nCheeky turns off for this game. Its settings are kept, so adding it again brings them back." +
+        (!programs.empty() ? L"\n\nCompanion will also remove the Native VR Proxy. Close the game before continuing."
+                           : listed->pid ? L"\n\nThe game is running, and keeps Cheeky until you close it." : L"");
+    if (MessageBoxW(app.window, text.c_str(), L"Cheeky Companion", MB_ICONQUESTION | MB_YESNO) != IDYES) return;
+    if (programs.empty()) forget_game(executable);
+    else change_game_proxies(std::move(programs), NativeVrChange::remove, executable);
 }
 void add_game() {
     const auto path = choose_file(L"Choose the game's program", L"Programs (*.exe)\0*.exe\0");
@@ -499,65 +508,75 @@ void composed(std::unique_ptr<std::string> error) {
     if (!error->empty()) MessageBoxW(app.window, wide(*error).c_str(), L"Cheeky Companion", MB_ICONWARNING);
 }
 
-DWORD change_native_vr(const std::filesystem::path& program, bool remove) {
+DWORD change_native_vr(const std::filesystem::path& program, NativeVrChange change) {
     if (running_programs().contains(lower(program.filename().wstring()))) return ERROR_SHARING_VIOLATION;
-    if (!remove) {
-        if (!other_cheeky(program).empty()) return ERROR_ALREADY_EXISTS;
-        const auto vr = game_dlss(program, false, {}).vr;
-        if (!vr.can_install_native_vr() || !uevr_profile(program).empty()) return ERROR_NOT_SUPPORTED;
-    }
-    return remove ? change_native_vr_files(program, {}, NativeVrChange::remove)
-                  : install_native_vr(program, companion_directory());
+    if (change == NativeVrChange::remove) return remove_installed_native_vr(program);
+    if (change == NativeVrChange::refresh) return refresh_native_vr(program, companion_directory());
+    if (!other_cheeky(program).empty()) return ERROR_ALREADY_EXISTS;
+    const auto vr = game_dlss(program, false, {}).vr;
+    if (!vr.can_install_native_vr() || !uevr_profile(program).empty()) return ERROR_NOT_SUPPORTED;
+    return install_native_vr(program, companion_directory());
 }
-void start_native_vr(bool remove = false) {
+void start_native_vr(NativeVrChange change = NativeVrChange::install) {
     const auto* game = current_game();
     if (!game || game->path.empty() || app.composing) return;
     if (is_running(*game)) { MessageBoxW(app.window, L"Close the game first, then try again.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
     const auto& vr = app.details[game->executable].dlss.vr;
-    if (!remove && (!game->uevr.empty() || !vr.can_install_native_vr())) {
+    if (change == NativeVrChange::install && (!game->uevr.empty() || !vr.can_install_native_vr())) {
         MessageBoxW(app.window, L"The Native VR Proxy is available for games detected using native SteamVR or LibOVR without OpenXR or UEVR.", L"Cheeky Companion", MB_ICONINFORMATION);
         return;
     }
     const auto program = game->path;
-    const auto question = remove ? L"Remove the Native VR Proxy from this game?\n\nYour per-game settings are kept."
+    const auto question = change == NativeVrChange::remove ? L"Remove the Native VR Proxy from this game?\n\nYour per-game settings are kept."
+        : change == NativeVrChange::refresh ? L"Refresh the Native VR Proxy files from this installation of Cheeky?\n\nGame folder:\n" + program.parent_path().wstring()
         : L"Install the Native VR Proxy beside this game's executable?\n\nCheeky will start with the game and use its current SteamVR or LibOVR runtime. Companion will connect when the game opens. Cheeky Frame Gen and Universal DLSS 5 require the OpenXR path.\n\nGame executable:\n" + program.wstring();
     if (MessageBoxW(app.window, question.c_str(), L"Cheeky Companion", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
+    change_game_proxies({program}, change);
+}
+void change_game_proxies(std::vector<std::filesystem::path> programs, NativeVrChange change, std::wstring forget) {
     app.composing = true;
     app.redraw();
-    std::thread([program, remove, window = app.window] {
-        auto result = std::make_unique<NativeVrResult>(NativeVrResult{program, remove, ERROR_GEN_FAILURE});
+    std::thread([programs = std::move(programs), change, forget = std::move(forget), window = app.window] {
+        auto result = std::make_unique<NativeVrResult>(NativeVrResult{programs.front(), change, ERROR_SUCCESS, forget});
+        const auto action = change == NativeVrChange::remove ? L"remove" : change == NativeVrChange::refresh ? L"refresh" : L"install";
         try {
-            result->error = change_native_vr(program, remove);
-            if (result->error == ERROR_ACCESS_DENIED)
-                result->error = run_elevated(std::wstring(L"--native-vr ") + (remove ? L"remove \"" : L"install \"") + program.wstring() + L"\"", window);
-        } catch (...) {}
+            for (const auto& program : programs) {
+                result->program = program;
+                result->error = change_native_vr(program, change);
+                if (result->error == ERROR_ACCESS_DENIED)
+                    result->error = run_elevated(std::wstring(L"--native-vr ") + action + L" \"" + program.wstring() + L"\"", window);
+                if (result->error != ERROR_SUCCESS) break;
+            }
+        } catch (...) { result->error = ERROR_GEN_FAILURE; }
         if (PostMessageW(window, native_vr_message, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
     }).detach();
 }
 void native_vr_changed(std::unique_ptr<NativeVrResult> result) {
     app.composing = false;
     if (result->error == ERROR_SUCCESS) {
+        if (!result->forget.empty()) { forget_game(result->forget); return; }
         const auto name = lower(result->program.filename().wstring());
-        const bool enabled = !result->remove && set_opted_in(name, true);
+        const bool enabled = result->change == NativeVrChange::install && set_opted_in(name, true);
         if (enabled) set_removed(name, false);
         for (auto& game : app.games) if (game.path == result->program) {
-            game.native_vr = !result->remove;
+            game.native_vr = result->change != NativeVrChange::remove;
             if (enabled) game.enabled = true;
         }
         app.checked_at = 0;
         app.worker->refresh();
         check_setup();
-        if (!result->remove && !enabled) MessageBoxW(app.window, L"Native VR Proxy installed. Turn the game on in Companion before launching it.", L"Cheeky Companion", MB_ICONINFORMATION);
+        if (result->change == NativeVrChange::install && !enabled) MessageBoxW(app.window, L"Native VR Proxy installed. Turn the game on in Companion before launching it.", L"Cheeky Companion", MB_ICONINFORMATION);
     } else if (result->error != ERROR_CANCELLED) {
         const std::wstring text = result->error == ERROR_NOT_SUPPORTED ? L"The Native VR Proxy is available for games detected using native SteamVR or LibOVR without OpenXR or UEVR."
             : result->error == ERROR_FILE_EXISTS || result->error == ERROR_ALREADY_EXISTS ? L"An existing loader or Cheeky installation uses these files. Remove it first or free one loader name. Other mods' files were kept."
             : result->error == ERROR_SHARING_VIOLATION || result->error == ERROR_USER_MAPPED_FILE ? L"Close the game before changing its loader."
-            : result->remove && result->error == ERROR_FILE_INVALID ? L"A proxy file has changed since installation. Companion kept it. Check the game's folder before removing it."
+            : result->error == ERROR_FILE_INVALID ? L"Companion could not verify the proxy installation. Check the game's folder."
             : result->error == ERROR_MOD_NOT_FOUND ? L"The files for Native VR are missing. Run the matching CheekyOpenXRSetup.exe again."
             : result->error == ERROR_BAD_EXE_FORMAT ? L"This needs a 64-bit game executable and the matching Native VR files from CheekyOpenXRSetup.exe."
             : L"Windows could not change the Native VR Proxy files (error " + std::to_wstring(result->error) + L").";
         MessageBoxW(app.window, text.c_str(), L"Cheeky Companion", MB_ICONWARNING);
     }
+    if (!result->forget.empty()) app.worker->refresh();
     app.redraw();
 }
 
@@ -968,7 +987,9 @@ void repair(const Problem& problem, Fix fix) {
     if (!game) return;
     switch (fix) {
     case Fix::opencomposite: case Fix::update_opencomposite: case Fix::switch_opencomposite: case Fix::roll_back: start_opencomposite(fix); return;
-    case Fix::install_native_vr: case Fix::remove_native_vr: start_native_vr(fix == Fix::remove_native_vr); return;
+    case Fix::install_native_vr: start_native_vr(); return;
+    case Fix::refresh_native_vr: start_native_vr(NativeVrChange::refresh); return;
+    case Fix::remove_native_vr: start_native_vr(NativeVrChange::remove); return;
     case Fix::turn_on: if (!game->enabled) toggle_game(*game); break;
     case Fix::layer_on: set_layer(true); return;
     case Fix::layer_off: set_layer(false); return;
@@ -1028,6 +1049,7 @@ float draw_problems(float x, float y, float width) {
             case Fix::set_up_uevr: return uevr_label();
             case Fix::download_nr: return L"Download";
             case Fix::install_native_vr: return install_native_label;
+            case Fix::refresh_native_vr: return L"Refresh Native VR Proxy";
             case Fix::remove_native_vr: return L"Remove Native VR Proxy";
             case Fix::opencomposite: return install_composite_label;
             case Fix::update_opencomposite: return L"Update";
@@ -1041,7 +1063,7 @@ float draw_problems(float x, float y, float width) {
         std::vector<Entry> choices;
         for (const auto fix : {problem.fix, problem.also}) if (const auto* choice = label_of(fix)) {
             const bool busy = app.composing && (fix == Fix::opencomposite || fix == Fix::update_opencomposite || fix == Fix::switch_opencomposite ||
-                fix == Fix::roll_back || fix == Fix::install_native_vr || fix == Fix::remove_native_vr);
+                fix == Fix::roll_back || fix == Fix::install_native_vr || fix == Fix::refresh_native_vr || fix == Fix::remove_native_vr);
             choices.push_back({nullptr, choice, !problem.harmless && fix == problem.fix, !busy, [problem, fix] { repair(problem, fix); }});
         }
         const auto places = place_buttons(choices, x + 20, y + 28 + title_h + text_h, x + width - 20);
@@ -1555,16 +1577,22 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     const bool native = arguments && count == 4 && !wcscmp(arguments[1], L"--native-vr");
     const bool remove = native && !wcscmp(arguments[2], L"remove");
     const bool install = native && !wcscmp(arguments[2], L"install");
-    const bool refresh = native && !wcscmp(arguments[2], L"refresh-all");
+    const bool refresh_all = native && !wcscmp(arguments[2], L"refresh-all");
+    const bool refresh = native && !wcscmp(arguments[2], L"refresh");
+    const bool remove_all = arguments && count == 3 && !wcscmp(arguments[1], L"--native-vr") && !wcscmp(arguments[2], L"remove-all");
     const std::filesystem::path native_program = native ? arguments[3] : L"";
     if (arguments) LocalFree(arguments);
+    if (remove_all) {
+        try { return static_cast<int>(remove_all_native_vr()); } catch (...) { return ERROR_GEN_FAILURE; }
+    }
     if (native) {
-        if (refresh) {
+        if (refresh_all) {
             try { return static_cast<int>(refresh_installed_native_vr(companion_directory(), native_program)); }
             catch (...) { return ERROR_GEN_FAILURE; }
         }
-        if (!install && !remove) return ERROR_INVALID_PARAMETER;
-        try { return static_cast<int>(change_native_vr(native_program, remove)); } catch (...) { return ERROR_GEN_FAILURE; }
+        if (!install && !remove && !refresh) return ERROR_INVALID_PARAMETER;
+        const auto change = remove ? NativeVrChange::remove : refresh ? NativeVrChange::refresh : NativeVrChange::install;
+        try { return static_cast<int>(change_native_vr(native_program, change)); } catch (...) { return ERROR_GEN_FAILURE; }
     }
     if (openvr) { try { return static_cast<int>(change_openvr(program, source, switching)); } catch (...) { return ERROR_GEN_FAILURE; } }
     if (layer) { // The administrator's copy of this program changes only this.

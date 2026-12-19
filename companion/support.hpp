@@ -124,7 +124,7 @@ inline std::vector<Layer> openxr_layers() {
 
 
 // ---- Problems ----
-enum class Fix { none, turn_on, layer_on, layer_off, clean_up, download_nr, set_up_uevr, opencomposite, update_opencomposite, switch_opencomposite, roll_back, install_native_vr, remove_native_vr };
+enum class Fix { none, turn_on, layer_on, layer_off, clean_up, download_nr, set_up_uevr, opencomposite, update_opencomposite, switch_opencomposite, roll_back, install_native_vr, refresh_native_vr, remove_native_vr };
 struct Problem {
     std::wstring title, text;
     Fix fix{};
@@ -191,8 +191,10 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
             std::error_code ignored;
             return std::filesystem::is_regular_file(file, ignored);
         });
-        if (complete) problems.push_back({L"Native VR proxy installed", L"Cheeky starts through the game's local loader. Remove it here before switching to OpenComposite.", Fix::remove_native_vr, {}, true});
-        else problems.push_back({L"Native VR proxy files are missing", L"A game update or file check may have removed them. Remove the rest here, then install the proxy again.", Fix::remove_native_vr});
+        if (complete) problems.push_back({L"Native VR proxy installed", L"Cheeky starts through the game's local loader. Refresh an older copy from this installation of Cheeky, or remove it to switch to OpenComposite.",
+            Fix::refresh_native_vr, {}, true, Fix::remove_native_vr});
+        else problems.push_back({L"Native VR proxy files are missing", L"A game update or file check may have removed them. Refresh the proxy to restore its files.",
+            Fix::refresh_native_vr, {}, false, Fix::remove_native_vr});
     } else if (game.vr.needs_opencomposite() && !uevr)
         problems.push_back({game.vr.only_steamvr() ? L"This game uses SteamVR, not OpenXR" : L"This game starts in SteamVR",
             openvr_setup_text(game.vr.can_install_native_vr()), Fix::opencomposite, {}, false,

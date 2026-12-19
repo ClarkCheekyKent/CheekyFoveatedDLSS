@@ -64,8 +64,10 @@ inline DWORD change_native_vr_files(const std::filesystem::path& program, const 
             if (!native_vr_file_exists(files[i])) continue;
             const auto flags = GetFileAttributesW(files[i].c_str());
             if (flags == INVALID_FILE_ATTRIBUTES) return last_error();
-            if ((flags & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) || sha256(read_file(files[i])) != install.hashes[i])
+            if ((flags & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) || sha256(read_file(files[i])) != install.hashes[i]) {
+                if (remove) continue; // A game update or another mod now owns this name.
                 return ERROR_FILE_INVALID;
+            }
             present[i] = true;
         }
     } else {
@@ -179,7 +181,23 @@ inline DWORD lock_native_vr_directories(const std::filesystem::path& folder, std
     return native_vr_file_exists(data) ? lock(data) : ERROR_SUCCESS;
 }
 
+// Setup and Companion can be running in different sessions. Serialize changes
+// to the inventory with the corresponding file transaction.
+struct NativeVrOperation {
+    Handle mutex{CreateMutexW(nullptr, FALSE, L"Global\\CheekyNativeVRMaintenance")};
+    DWORD error{};
+    NativeVrOperation() {
+        if (!mutex) { error = last_error(); return; }
+        const auto wait = WaitForSingleObject(mutex.value, 10000);
+        if (wait == WAIT_TIMEOUT) error = ERROR_BUSY;
+        else if (wait == WAIT_FAILED) error = last_error();
+    }
+    ~NativeVrOperation() { if (!error) ReleaseMutex(mutex.value); }
+};
+
 inline DWORD install_native_vr(const std::filesystem::path& program, const std::filesystem::path& payload) {
+    const NativeVrOperation operation;
+    if (operation.error) return operation.error;
     std::deque<Handle> directories;
     if (const auto error = lock_native_vr_directories(program.parent_path(), directories); error != ERROR_SUCCESS) return error;
     const bool tracked = native_vr_tracked(program);
@@ -192,12 +210,14 @@ inline DWORD install_native_vr(const std::filesystem::path& program, const std::
 inline DWORD refresh_native_vr(const std::filesystem::path& program, const std::filesystem::path& payload,
                                const std::filesystem::path& previous = {}) {
     if (!valid_executable_name(program.filename().wstring())) return ERROR_BAD_EXE_FORMAT;
+    const NativeVrOperation operation;
+    if (operation.error) return operation.error;
     std::deque<Handle> directories;
     const auto folder = program.parent_path();
     if (const auto error = lock_native_vr_directories(folder, directories); error != ERROR_SUCCESS) return error;
+    const auto installed = native_vr::read_installation(native_vr::marker(folder));
+    if (!installed || !installed->matches(program)) return ERROR_FILE_INVALID;
     if (!previous.empty()) {
-        const auto installed = native_vr::read_installation(native_vr::marker(folder));
-        if (!installed || !installed->matches(program)) return ERROR_FILE_NOT_FOUND;
         // A legacy path comes from the user's game history. Only adopt it if
         // the recorded payload matches the previous installer files.
         const auto sources = native_vr_payload(previous, *installed);
@@ -223,6 +243,44 @@ inline DWORD refresh_installed_native_vr(const std::filesystem::path& payload, c
         if (!native_vr::manages(program) || native_vr_tracked(program)) continue;
         if (refresh_native_vr(program, payload, previous) != ERROR_SUCCESS) ++failed;
     }
+    return failed;
+}
+
+inline DWORD remove_installed_native_vr(const std::filesystem::path& program) {
+    if (!valid_executable_name(program.filename().wstring())) return ERROR_BAD_EXE_FORMAT;
+    const NativeVrOperation operation;
+    if (operation.error) return operation.error;
+    const bool tracked = native_vr_tracked(program);
+    Key key;
+    if (tracked) {
+        // Leave the installation intact if this process cannot update the inventory.
+        const auto code = RegOpenKeyExW(HKEY_LOCAL_MACHINE, native_vr_registry, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key.value);
+        if (code != ERROR_SUCCESS) return code;
+    }
+    const auto folder = program.parent_path(), data = folder / native_vr::folder_name;
+    std::deque<Handle> directories;
+    auto error = lock_native_vr_directories(folder, directories);
+    if (error == ERROR_SUCCESS) {
+        const bool has_data = native_vr_file_exists(data);
+        error = change_native_vr_files(program, {}, NativeVrChange::remove);
+        if (error == ERROR_FILE_NOT_FOUND && tracked &&
+            (native_vr_file_exists(data / native_vr::host_name) || native_vr_file_exists(data / native_vr::runtime_name)))
+            return ERROR_FILE_INVALID;
+        if (error == ERROR_SUCCESS && has_data) {
+            directories.pop_back(); // Release the data directory so it can be removed if empty.
+            RemoveDirectoryW(data.c_str());
+        }
+    }
+    if (error != ERROR_SUCCESS && !native_vr_missing(error)) return error;
+    if (!tracked) return ERROR_SUCCESS;
+    const auto code = RegDeleteValueW(key.value, program.c_str());
+    return code == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : code;
+}
+
+inline DWORD remove_all_native_vr() {
+    DWORD failed{};
+    for (const auto& program : native_vr_registry_paths(HKEY_LOCAL_MACHINE, native_vr_registry))
+        if (remove_installed_native_vr(program) != ERROR_SUCCESS) ++failed;
     return failed;
 }
 }

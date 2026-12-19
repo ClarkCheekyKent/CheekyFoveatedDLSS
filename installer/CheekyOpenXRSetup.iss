@@ -89,6 +89,21 @@ begin
       Log('Could not save previous Native VR payload file ' + Source);
 end;
 
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ExitCode: Integer;
+  Proxies: TArrayOfString;
+begin
+  if (CurUninstallStep = usUninstall) and RegGetValueNames(HKLM64, 'Software\CheekyFoveatedDLSS\NativeVR', Proxies) and (GetArrayLength(Proxies) > 0) then begin
+    if not Exec(ExpandConstant('{app}\CheekyCompanion.exe'), '--native-vr remove-all', ExpandConstant('{app}'),
+        SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then begin
+      Log('Native VR Proxy removal returned ' + IntToStr(ExitCode));
+      SuppressibleMsgBox('Uninstall could not remove some Native VR Proxy files. Close any games using Cheeky and try again. Check the game''s Diagnostics page if the problem continues.', mbError, MB_OK, IDOK);
+      Abort;
+    end;
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ExitCode: Integer;
@@ -101,7 +116,7 @@ begin
   end;
   if CurStep = ssPostInstall then begin
     if not Exec(ExpandConstant('{app}\CheekyCompanion.exe'),
-        '--native-vr refresh-all "' + ExpandConstant('{tmp}\PreviousNativeVR') + '"', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then begin
+        '--native-vr refresh-all "' + ExpandConstant('{tmp}\PreviousNativeVR') + '"', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then begin
       Log('Native VR Proxy refresh returned ' + IntToStr(ExitCode));
       SuppressibleMsgBox('Setup could not update some Native VR Proxy files. Close any games using Cheeky and run Setup again. Check the game''s Diagnostics page if the problem continues.', mbError, MB_OK, IDOK);
     end;

@@ -128,8 +128,11 @@ with UEVR. They can be changed while the game runs or before it starts.
     **Diagnostics** also offers this option for native LibOVR games. Launch the
     game to connect live settings. The **Headset** page keeps eye calibration,
     and **DLSS 5** offers before and after game upscaling. Cheeky Frame Gen and
-    Universal DLSS 5 are unavailable on this route. **Remove Native VR Proxy**
-    removes the loader and runtime that Companion installed.
+    Universal DLSS 5 are unavailable on this route. Close the game before
+    updating or uninstalling Cheeky. Setup refreshes managed copies, and
+    uninstalling Cheeky or removing the game from Companion removes the proxy.
+    In Diagnostics, **Refresh Native VR Proxy** repairs missing files or updates
+    an older copy. **Remove Native VR Proxy** removes it from the game.
   - To change routes, remove the Native VR Proxy or roll back OpenComposite
     first. Both routes use the same Companion game settings.
 - When it starts, Cheeky Companion asks GitHub whether there is a newer Cheeky, and

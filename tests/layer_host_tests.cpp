@@ -112,6 +112,8 @@ void run_native_vr_test(const std::filesystem::path& bin, const std::filesystem:
     }
     fs::remove(runtime);
     remember_path(game);
+    require(refresh_installed_native_vr(update, update) == 1 && !native_vr_tracked(game) && !fs::exists(runtime),
+        "Automatic migration leaves an older untracked payload for an explicit refresh in Diagnostics");
     require(refresh_installed_native_vr(update, package) == 0 && native_vr_tracked(game) && !fs::exists(version),
         "Setup adopts a legacy install, keeps the original loader choice and restores a missing runtime");
     const auto refreshed = native::read_installation(marker);
@@ -119,17 +121,27 @@ void run_native_vr_test(const std::filesystem::path& bin, const std::filesystem:
     for (std::size_t i = 0; i < files.size(); ++i)
         require(read_file(files[i]) == read_file(sources[i]) && sha256(read_file(files[i])) == refreshed->hashes[i],
             "Refresh publishes a matching loader, host, runtime and marker");
-    require(change_native_vr_files(game, {}, NativeVrChange::remove) == ERROR_SUCCESS && !fs::exists(dxgi) && !fs::exists(marker), "Remove only the managed copy");
+    const auto renamed_game = root / L"MovedGame.exe";
+    const auto extra = root / native::folder_name / L"user.ini";
+    fs::rename(game, renamed_game);
+    std::ofstream(extra) << "User settings";
+    require(remove_all_native_vr() == 0 && !native_vr_tracked(game) && !fs::exists(dxgi) && !fs::exists(marker) && !fs::exists(runtime) &&
+        read(extra) == "User settings", "Uninstall removes the tracked proxy after the game moves and preserves unrelated files");
+    require(remove_all_native_vr() == 0, "Uninstall can retry an empty inventory");
+    fs::rename(renamed_game, game);
 
     std::ofstream(dxgi) << "Another mod's DXGI";
     std::ofstream(version) << "Another mod's VERSION";
     require(change_native_vr_files(game, package, NativeVrChange::install) == ERROR_FILE_EXISTS && !fs::exists(marker), "Refuse if both loader names are occupied");
     fs::remove(version);
-    require(change_native_vr_files(game, package, NativeVrChange::install) == ERROR_SUCCESS && fs::exists(version), "Use VERSION when DXGI is occupied");
+    require(install_native_vr(game, package) == ERROR_SUCCESS && native_vr_tracked(game) && fs::exists(version), "Track a new VERSION install when DXGI is occupied");
     require(read(dxgi) == "Another mod's DXGI", "Preserve another mod's DXGI");
     std::ofstream(runtime) << "A replacement";
-    require(change_native_vr_files(game, {}, NativeVrChange::remove) == ERROR_FILE_INVALID && fs::exists(version), "Removal refuses to delete changed files");
-    fs::copy_file(package / L"Host" / native::runtime_name, runtime, fs::copy_options::overwrite_existing);
+    require(refresh_native_vr(game, update) == ERROR_FILE_INVALID && fs::exists(version), "Refresh refuses to overwrite a changed DLL");
+    require(remove_installed_native_vr(game) == ERROR_SUCCESS && !native_vr_tracked(game) && !fs::exists(version) && read(runtime) == "A replacement" &&
+        read(dxgi) == "Another mod's DXGI", "Removing the proxy keeps files taken over by another mod");
+    fs::remove(runtime);
+    require(install_native_vr(game, package) == ERROR_SUCCESS, "Install the VERSION proxy again for the live host test");
 
     const auto local = root / L"local";
     require(SetEnvironmentVariableW(L"LOCALAPPDATA", local.c_str()) && set_opted_in(executable.filename().wstring(), true) && set_layer_off(true),
