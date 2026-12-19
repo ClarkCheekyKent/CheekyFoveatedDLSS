@@ -93,24 +93,44 @@ void run_native_vr_test(const std::filesystem::path& bin, const std::filesystem:
     for (const auto* name : {native::host_name, native::runtime_name})
         fs::copy_file(bin / native::folder_name / name, package / L"Host" / name);
 
+    const RegistryScratch user(HKEY_CURRENT_USER), machine(HKEY_LOCAL_MACHINE);
     const auto dxgi = root / L"dxgi.dll", version = root / L"version.dll", marker = native::marker(root);
-    require(change_native_vr_files(game, package, false) == ERROR_SUCCESS, "Install a native proxy by default");
+    require(change_native_vr_files(game, package, NativeVrChange::install) == ERROR_SUCCESS, "Install a native proxy by default");
     require(native::manages(game) && fs::exists(dxgi) && !fs::exists(version), "Use one DXGI loader");
     require(!native::manages(root / L"Another.exe"), "A game sharing this folder is not registered for the proxy");
-    require(change_native_vr_files(game, package, true) == ERROR_SUCCESS && !fs::exists(dxgi) && !fs::exists(marker), "Remove only the managed copy");
+    const auto initial = native::read_installation(marker);
+    const auto update = root / L"Update";
+    fs::copy(package, update, fs::copy_options::recursive);
+    for (const auto& file : native_vr_payload(update, *initial)) std::ofstream(file, std::ios::binary | std::ios::app) << "Updated payload";
+    const auto runtime = root / native::folder_name / native::runtime_name;
+    {
+        const Handle locked(CreateFileW(runtime.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+        require(locked && change_native_vr_files(game, update, NativeVrChange::refresh) == ERROR_SHARING_VIOLATION,
+            "A locked DLL prevents updating the managed set");
+        require(native::read_installation(marker)->hashes == initial->hashes && sha256(read_file(dxgi)) == initial->hashes[0],
+            "A failed refresh restores the previous files and marker");
+    }
+    fs::remove(runtime);
+    remember_path(game);
+    require(refresh_installed_native_vr(update, package) == 0 && native_vr_tracked(game) && !fs::exists(version),
+        "Setup adopts a legacy install, keeps the original loader choice and restores a missing runtime");
+    const auto refreshed = native::read_installation(marker);
+    const auto sources = native_vr_payload(update, *refreshed), files = refreshed->files(root);
+    for (std::size_t i = 0; i < files.size(); ++i)
+        require(read_file(files[i]) == read_file(sources[i]) && sha256(read_file(files[i])) == refreshed->hashes[i],
+            "Refresh publishes a matching loader, host, runtime and marker");
+    require(change_native_vr_files(game, {}, NativeVrChange::remove) == ERROR_SUCCESS && !fs::exists(dxgi) && !fs::exists(marker), "Remove only the managed copy");
 
     std::ofstream(dxgi) << "Another mod's DXGI";
     std::ofstream(version) << "Another mod's VERSION";
-    require(change_native_vr_files(game, package, false) == ERROR_FILE_EXISTS && !fs::exists(marker), "Refuse if both loader names are occupied");
+    require(change_native_vr_files(game, package, NativeVrChange::install) == ERROR_FILE_EXISTS && !fs::exists(marker), "Refuse if both loader names are occupied");
     fs::remove(version);
-    require(change_native_vr_files(game, package, false) == ERROR_SUCCESS && fs::exists(version), "Use VERSION when DXGI is occupied");
+    require(change_native_vr_files(game, package, NativeVrChange::install) == ERROR_SUCCESS && fs::exists(version), "Use VERSION when DXGI is occupied");
     require(read(dxgi) == "Another mod's DXGI", "Preserve another mod's DXGI");
-    const auto runtime = root / native::folder_name / native::runtime_name;
     std::ofstream(runtime) << "A replacement";
-    require(change_native_vr_files(game, package, true) == ERROR_FILE_INVALID && fs::exists(version), "Removal refuses to delete changed files");
+    require(change_native_vr_files(game, {}, NativeVrChange::remove) == ERROR_FILE_INVALID && fs::exists(version), "Removal refuses to delete changed files");
     fs::copy_file(package / L"Host" / native::runtime_name, runtime, fs::copy_options::overwrite_existing);
 
-    const RegistryScratch user(HKEY_CURRENT_USER);
     const auto local = root / L"local";
     require(SetEnvironmentVariableW(L"LOCALAPPDATA", local.c_str()) && set_opted_in(executable.filename().wstring(), true) && set_layer_off(true),
         "Native VR is enabled without the OpenXR layer");

@@ -506,7 +506,8 @@ DWORD change_native_vr(const std::filesystem::path& program, bool remove) {
         const auto vr = game_dlss(program, false, {}).vr;
         if (!vr.can_install_native_vr() || !uevr_profile(program).empty()) return ERROR_NOT_SUPPORTED;
     }
-    return change_native_vr_files(program, companion_directory(), remove);
+    return remove ? change_native_vr_files(program, {}, NativeVrChange::remove)
+                  : install_native_vr(program, companion_directory());
 }
 void start_native_vr(bool remove = false) {
     const auto* game = current_game();
@@ -1554,9 +1555,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     const bool native = arguments && count == 4 && !wcscmp(arguments[1], L"--native-vr");
     const bool remove = native && !wcscmp(arguments[2], L"remove");
     const bool install = native && !wcscmp(arguments[2], L"install");
+    const bool refresh = native && !wcscmp(arguments[2], L"refresh-all");
     const std::filesystem::path native_program = native ? arguments[3] : L"";
     if (arguments) LocalFree(arguments);
     if (native) {
+        if (refresh) {
+            try { return static_cast<int>(refresh_installed_native_vr(companion_directory(), native_program)); }
+            catch (...) { return ERROR_GEN_FAILURE; }
+        }
         if (!install && !remove) return ERROR_INVALID_PARAMETER;
         try { return static_cast<int>(change_native_vr(native_program, remove)); } catch (...) { return ERROR_GEN_FAILURE; }
     }
