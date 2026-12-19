@@ -3,6 +3,7 @@
 // layer-dx11 and layer-dx12 modes.
 #include "registry_scratch.hpp"
 #include "../companion/launch.hpp"
+#include "../companion/installed_games.hpp"
 #include "../companion/dlss_versions.hpp"
 #include "../companion/nvidia_files.hpp"
 #include "../companion/snapshot.hpp"
@@ -399,6 +400,68 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
     write(steam_library / "appmanifest_4242.acf", "\"AppState\"\n{\n\"appid\"\t\t\"4242\"\n\"UserConfig\" { \"language\" \"x\" }\n\"installdir\"\t\"some rally\"\n}");
     require(steam_app(game / "Rally.exe") == 4242U && launch_command(game / "Rally.exe").target == L"steam://rungameid/4242", "A Steam game starts through Steam");
     require(!steam_app(steam_library / "common" / "Rally.exe") && !steam_app(L"C:\\Rally.exe") && !steam_app(L"Rally.exe"), "Other folders are not Steam games");
+    {
+        const auto store_steam = root / "store-steam";
+        const auto other = root / "other-library";
+        const auto folder = other / "steamapps" / "common" / "Store Rally";
+        const auto exe = folder / "Bin" / "StoreRally.exe";
+        fs::create_directories(store_steam / "steamapps");
+        fs::create_directories(store_steam / "logs");
+        fs::create_directories(exe.parent_path());
+        write(exe, "");
+        write(store_steam / "steamapps" / "libraryfolders.vdf", "\"libraryfolders\" {\n \"0\" {\n \"path\" \"" + other.generic_string() + "\"\n }\n }");
+        write(other / "steamapps" / "appmanifest_54321.acf",
+            "\"AppState\" { \"appid\" \"54321\" \"name\" \"Store Rally\" \"StateFlags\" \"4\" \"installdir\" \"Store Rally\" }");
+        write(store_steam / "logs" / "gameprocess_log.txt",
+            "AppID 54321 adding PID 11 as a tracked process \"\"" + exe.string() + "\"\"\n");
+        std::vector<InstalledGame> titles;
+        find_steam_games(titles, store_steam, std::atomic<bool>{false});
+        require(titles.size() == 1 && titles.front().game.target == L"steam://rungameid/54321" &&
+            lower(titles.front().game.program.wstring()) == lower(exe.wstring()), "Steam discovers another library and uses its recorded program");
+        write(folder / "Settings.exe", "");
+        write(store_steam / "logs" / "gameprocess_log.txt",
+            "AppID 54321 \"" + exe.string() + "\"\nAppID 54321 \"" + (folder / "Settings.exe").string() + "\"\n");
+        titles.clear();
+        find_steam_games(titles, store_steam, std::atomic<bool>{false});
+        require(titles.size() == 1 && titles.front().game.program.empty(), "Ambiguous Steam history does not opt in a guessed executable");
+
+        const auto epic = root / "epic-title", launcher = epic / "Launcher.exe", target = epic / "Game" / "Binaries" / "Win64" / "RealGame.exe";
+        fs::create_directories(target.parent_path());
+        write(target, "");
+        fs::copy_file(bin / "cheeky-ctl.exe", launcher, fs::copy_options::overwrite_existing);
+        const auto update = BeginUpdateResourceW(launcher.c_str(), FALSE);
+        auto relative = target.lexically_relative(epic).wstring();
+        require(update && UpdateResourceW(update, RT_RCDATA, MAKEINTRESOURCEW(201), MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL),
+            relative.data(), static_cast<DWORD>((relative.size() + 1) * sizeof(wchar_t))) &&
+            EndUpdateResourceW(update, FALSE), "Write a launcher fixture with an embedded Unreal program");
+        require(unreal_bootstrap_program(launcher) == target, "Resolve the embedded game path without launching it");
+        const auto epic_path = epic.generic_string();
+        const auto manifest = "{\n \"AppCategories\" : [ \"games\" ],\n \"MainGameAppName\" : \"\",\n"
+            " \"AppName\" : \"test-app\",\n \"CatalogNamespace\" : \"test-space\",\n \"CatalogItemId\" : \"test-item\",\n"
+            " \"DisplayName\" : \"Epic Test\",\n \"LaunchExecutable\" : \"Launcher.exe\",\n \"InstallLocation\" : \"" + epic_path + "\"\n}";
+        const auto imported = epic_game(manifest);
+        require(imported && imported->game.program == target &&
+            imported->game.target == L"com.epicgames.launcher://apps/test-space%3Atest-item%3Atest-app?action=launch&silent=true",
+            "Epic imports pretty-printed manifests and keeps the store launch action");
+
+        RegistryScratch scratch(HKEY_CURRENT_USER);
+        const auto& pending = titles.front().game;
+        const auto selection = store_selection(pending.target);
+        require(add_store_game(pending) && launch_command_for_game(selection).target == pending.target, "A store game can be added and launched before its executable is known");
+        require(already_added(pending, list_games({})), "The picker hides an added title awaiting its executable");
+        require(!bind_store_game(folder.parent_path() / "Store Rally Extra" / "StoreRally.exe", L"") &&
+            !bind_store_game(folder / "gamelaunchhelper.exe", L""), "An adjacent game or Xbox helper cannot claim the pending title");
+        require(bind_store_game(exe, L"") && opted_in(L"storerally.exe") && known_path(L"storerally.exe") == exe &&
+            launch_command_for_game(L"storerally.exe").target == pending.target, "First OpenXR startup binds the executable and keeps the storefront launch");
+        require(initial_game_selection(list_games({}), selection) == L"storerally.exe" &&
+            remove_game(L"storerally.exe") && !already_added(pending, list_games({})), "The list follows the bound profile and allows a removed title to be added again");
+
+        const StoreGame package{L"shell:AppsFolder\\Cheeky.Test_8wekyb3d8bbwe!App", L"Protected Xbox title", {},
+            L"Cheeky.Test_8wekyb3d8bbwe", {}};
+        require(add_store_game(package) && !bind_store_game(exe, L"Cheeky.Other_8wekyb3d8bbwe") &&
+            bind_store_game(exe, package.family) && launch_command_for_game(L"storerally.exe").target == package.target,
+            "A protected Xbox title matches its package independently of its install path");
+    }
     require(!launch_command({}).problem.empty() && !launch_command(game / "Gone.exe").problem.empty(), "A missing game is explained");
     require(other_cheeky(game / "Rally.exe").empty(), "No other Cheeky beside the game");
     write(game / "CheekyFoveatedDLSS.asi", "");

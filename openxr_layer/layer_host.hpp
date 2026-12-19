@@ -1,13 +1,13 @@
 #pragma once
 // Loads Cheeky's host from the OpenXR layer's own folder, for games whose
-// folder has no Cheeky loader. Strictly opt-in per executable: without the
-// registry value the layer behaves as if this file did not exist.
+// folder has no Cheeky loader. A store game explicitly added by the user
+// can register its executable the first time OpenXR starts in that game.
 #include <Windows.h>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <string>
-#include "../shared/companion.hpp"
+#include "../shared/store_games.hpp"
 #include "../shared/native_vr_install.hpp"
 #include "../shared/runtime_host_api.hpp"
 
@@ -51,6 +51,7 @@ inline bool uevr_is_host() noexcept {
 inline void start(const std::filesystem::path& layer_directory, Log log) noexcept {
     try {
         const auto executable = module_path(nullptr);
+        companion::bind_current_store_game(executable);
         if (!opted_in(executable.filename().wstring())) return;
         if (native_vr::manages(executable)) {
             log("LAYER-HOST skipped: game uses the native VR proxy\n");

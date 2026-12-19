@@ -8,18 +8,21 @@
 namespace cheeky::companion {
 // The raw text after "key": in this object, not in nested ones. Empty when absent.
 inline std::string_view json_member(std::string_view object, std::string_view key) {
+    const auto white = [](char c) { return c == ' ' || c == '\r' || c == '\n' || c == '\t'; };
     std::size_t i = object.find('{');
     const auto skip_string = [&] { for (++i; i < object.size() && object[i] != '"'; ++i) if (object[i] == '\\') ++i; };
     if (i == object.npos) return {};
     for (++i; i < object.size();) {
-        while (i < object.size() && (object[i] == ',' || object[i] == ' ')) ++i;
+        while (i < object.size() && (object[i] == ',' || white(object[i]))) ++i;
         if (i >= object.size() || object[i] != '"') return {};
         const auto name = i + 1;
         skip_string();
         if (i >= object.size()) return {};
         const bool found = object.substr(name, i - name) == key;
-        if (++i >= object.size() || object[i] != ':') return {};
-        const auto begin = ++i;
+        for (++i; i < object.size() && white(object[i]); ++i) {}
+        if (i >= object.size() || object[i] != ':') return {};
+        for (++i; i < object.size() && white(object[i]); ++i) {}
+        const auto begin = i;
         for (int depth = 0; i < object.size(); ++i) {
             const char c = object[i];
             if (c == '"') skip_string();
@@ -28,7 +31,11 @@ inline std::string_view json_member(std::string_view object, std::string_view ke
             else if (c == ',' && depth == 0) break;
         }
         if (i > object.size()) return {};
-        if (found) return object.substr(begin, i - begin);
+        if (found) {
+            auto end = i;
+            while (end > begin && white(object[end - 1])) --end;
+            return object.substr(begin, end - begin);
+        }
         if (i < object.size() && object[i] != ',') return {};
     }
     return {};

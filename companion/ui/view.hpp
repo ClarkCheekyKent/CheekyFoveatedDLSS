@@ -13,6 +13,7 @@
 
 namespace cheeky::companion::ui {
 namespace t = tokens;
+using cheeky::companion::wide;
 
 enum class Page { overview, upscaling, frame_gen, dlss5, headset, diagnostics };
 struct PageInfo {
@@ -60,12 +61,6 @@ struct GameFacts {
 };
 
 // ---- Text ----
-inline std::wstring wide(std::string_view text) {
-    const auto size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-    std::wstring out(static_cast<std::size_t>(size), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size);
-    return out;
-}
 inline std::wstring format(const wchar_t* pattern, double value) { wchar_t text[64]{}; swprintf_s(text, pattern, value); return text; }
 inline std::wstring percent(double value) { return format(L"%.0f%%", value * 100); }
 inline std::wstring slider_text(const Row& row, double value) {

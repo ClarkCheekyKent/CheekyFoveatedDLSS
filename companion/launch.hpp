@@ -48,6 +48,29 @@ inline std::optional<std::uint32_t> steam_app(const std::filesystem::path& execu
 }
 // ---- Launchers ----
 inline constexpr wchar_t xbox_helper[] = L"gamelaunchhelper.exe";
+// Unreal's Windows bootstrap embeds its relative executable path as RCDATA 201.
+// Map only the resources, so the launcher and its imports are never run.
+inline std::filesystem::path unreal_bootstrap_program(const std::filesystem::path& executable) {
+    const auto module = LoadLibraryExW(executable.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!module) return {};
+    struct Unload { HMODULE module; ~Unload() { FreeLibrary(module); } } unload{module};
+    const auto resource = FindResourceW(module, MAKEINTRESOURCEW(201), RT_RCDATA);
+    if (!resource) return {};
+    const auto data = static_cast<const wchar_t*>(LockResource(LoadResource(module, resource)));
+    const auto bytes = SizeofResource(module, resource);
+    if (!data || bytes < sizeof(wchar_t) || bytes > 32768 || bytes % sizeof(wchar_t)) return {};
+    const auto capacity = bytes / sizeof(wchar_t);
+    const auto length = wcsnlen(data, capacity);
+    if (!length || length == capacity) return {};
+    const std::filesystem::path relative(std::wstring(data, length));
+    if (relative.has_root_path() || !valid_executable_name(relative.filename().wstring())) return {};
+    const auto program = (executable.parent_path() / relative).lexically_normal();
+    const auto name = lower(program.wstring());
+    if (name.find(L"\\binaries\\win64\\") == name.npos && name.find(L"\\binaries\\wingdk\\") == name.npos) return {};
+    std::error_code error;
+    return in_install_folder(program, executable.parent_path()) && name != lower(executable.wstring()) &&
+        std::filesystem::is_regular_file(program, error) ? program : std::filesystem::path{};
+}
 // The program that becomes the game, when the listed one only starts it: the
 // small program Unreal Engine puts in the game's folder, or the Xbox app's helper.
 inline std::filesystem::path real_program(const std::filesystem::path& executable) {
@@ -59,6 +82,7 @@ inline std::filesystem::path real_program(const std::filesystem::path& executabl
         return lower(program.filename().wstring()) != name && std::filesystem::is_regular_file(program, error) ? program : std::filesystem::path{};
     }
     if (name.ends_with(L"-shipping.exe")) return {};
+    if (const auto program = unreal_bootstrap_program(executable); !program.empty()) return program;
     std::filesystem::path found;
     for (std::filesystem::directory_iterator entry(folder, error), end; !error && entry != end; entry.increment(error))
         for (const auto* platform : {L"Win64", L"WinGDK"}) {
@@ -111,9 +135,21 @@ inline std::string replace_launcher(const std::filesystem::path& launcher, const
 // The program that should have this game's place, or nothing when it is right as it is.
 inline std::filesystem::path replacement(const Game& game) {
     std::error_code error;
-    if (game.path.empty() || game.pid || game.native_vr || !game.uevr.empty() || !std::filesystem::is_regular_file(game.path, error)) return {};
+    if (game.path.empty() || game.pid || !game.store_target.empty() || game.native_vr || !game.uevr.empty() || !std::filesystem::is_regular_file(game.path, error)) return {};
     if (std::filesystem::exists(config_directory(game.path) / L"CheekyFoveatedDLSS-OpenXR.log", error)) return {}; // Cheeky ran in it, so it is the game.
     return real_program(game.path);
+}
+
+inline std::wstring xbox_package_family(const std::filesystem::path& folder) {
+    auto name = xbox_config(folder, L"Identity", L"Name");
+    auto publisher = xbox_config(folder, L"Identity", L"Publisher");
+    if (name.empty() || publisher.empty()) return {};
+    PACKAGE_ID package{};
+    package.name = name.data();
+    package.publisher = publisher.data();
+    wchar_t family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1]{};
+    UINT32 size = ARRAYSIZE(family);
+    return PackageFamilyNameFromId(&package, &size, family) == ERROR_SUCCESS ? family : std::wstring{};
 }
 
 // The Start menu entry supplies the package context when Windows runs the Xbox launcher.
@@ -122,17 +158,10 @@ inline std::wstring xbox_app_id(const std::filesystem::path& executable) {
         const auto relative = executable.lexically_relative(folder).lexically_normal();
         const auto id = xbox_config(folder, L"Executable", L"Id", lower(relative.wstring()) == xbox_helper ? std::filesystem::path{} : relative);
         if (id.empty()) continue;
-
-        auto name = xbox_config(folder, L"Identity", L"Name");
-        auto publisher = xbox_config(folder, L"Identity", L"Publisher");
-        if (name.empty() || publisher.empty()) return {};
-        PACKAGE_ID package{};
-        package.name = name.data();
-        package.publisher = publisher.data();
-        wchar_t family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1]{}, app[APPLICATION_USER_MODEL_ID_MAX_LENGTH + 1]{};
-        UINT32 family_size = ARRAYSIZE(family), app_size = ARRAYSIZE(app);
-        if (PackageFamilyNameFromId(&package, &family_size, family) == ERROR_SUCCESS &&
-            FormatApplicationUserModelId(family, id.c_str(), &app_size, app) == ERROR_SUCCESS) return app;
+        const auto family = xbox_package_family(folder);
+        wchar_t app[APPLICATION_USER_MODEL_ID_MAX_LENGTH + 1]{};
+        UINT32 size = ARRAYSIZE(app);
+        if (!family.empty() && FormatApplicationUserModelId(family.c_str(), id.c_str(), &size, app) == ERROR_SUCCESS) return app;
         return {};
     }
     return {};
@@ -155,11 +184,15 @@ inline LaunchCommand launch_command(const std::filesystem::path& executable) {
     const auto& start = launcher.empty() ? executable : launcher;
     return {start.wstring(), start.parent_path().wstring(), {}};
 }
+inline LaunchCommand launch_command_for_game(const std::wstring& name) {
+    const auto stored = store_game_for(name);
+    return stored ? LaunchCommand{stored->target, {}, {}} : launch_command(known_path(name));
+}
 // Returns what went wrong, or nothing once Windows has accepted the request.
 inline std::wstring launch(const std::wstring& name) {
     for (const auto& running : running_games())
         if (lower(running.executable.filename().wstring()) == lower(name)) return L"The game is already running";
-    const auto command = launch_command(known_path(name));
+    const auto command = launch_command_for_game(name);
     if (!command.problem.empty()) return command.problem;
     SHELLEXECUTEINFOW run{sizeof(run)};
     run.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI; run.lpVerb = L"open"; run.lpFile = command.target.c_str();

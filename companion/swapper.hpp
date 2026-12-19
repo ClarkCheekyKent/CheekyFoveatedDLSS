@@ -18,7 +18,7 @@ inline std::wstring installed_swapper(HKEY root, const wchar_t* key = swapper_ke
     return folder.is_absolute() && std::filesystem::is_regular_file(program, error) ? program.wstring() : std::wstring{};
 }
 // Everything in the Start menu, with apps from the Microsoft Store. Needs COM.
-inline std::wstring start_menu_app(const wchar_t* name) {
+inline std::vector<std::pair<std::wstring, std::wstring>> start_menu_apps() {
     using Microsoft::WRL::ComPtr;
     ComPtr<IShellItem> folder;
     ComPtr<IEnumShellItems> items;
@@ -30,9 +30,14 @@ inline std::wstring start_menu_app(const wchar_t* name) {
         CoTaskMemFree(value);
         return copy;
     };
+    std::vector<std::pair<std::wstring, std::wstring>> apps;
     for (ComPtr<IShellItem> item; items->Next(1, item.ReleaseAndGetAddressOf(), nullptr) == S_OK;)
-        if (lower(text(item.Get(), SIGDN_NORMALDISPLAY)) == lower(name))
-            if (const auto id = text(item.Get(), SIGDN_PARENTRELATIVEPARSING); !id.empty()) return L"shell:AppsFolder\\" + id;
+        if (auto id = text(item.Get(), SIGDN_PARENTRELATIVEPARSING); !id.empty())
+            apps.emplace_back(std::move(id), text(item.Get(), SIGDN_NORMALDISPLAY));
+    return apps;
+}
+inline std::wstring start_menu_app(const wchar_t* name) {
+    for (const auto& [id, title] : start_menu_apps()) if (lower(title) == lower(name)) return L"shell:AppsFolder\\" + id;
     return {};
 }
 // What opens it, or nothing. A copy that was only unpacked somewhere is not found.

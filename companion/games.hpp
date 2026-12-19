@@ -1,6 +1,7 @@
 #pragma once
 // The companion's game list, and where games find NVIDIA's files.
 #include "client.hpp"
+#include "../shared/store_games.hpp"
 #include "../shared/native_vr_install.hpp"
 #include "../src/runtime_search.hpp"
 #include <set>
@@ -24,6 +25,9 @@ struct Game {
     std::filesystem::path uevr; // UEVR's folder for it, when it is played with UEVR.
     bool native_vr{};
     bool legacy_native_vr{};
+    std::wstring store_target;
+
+    bool awaiting_openxr() const { return pending_selection(executable); }
 
     void read_native_vr() {
         const auto install = cheeky::native_vr::installation_for(path);
@@ -35,7 +39,7 @@ struct Game {
 inline constexpr wchar_t last_game_value[] = L"LastSelectedGame";
 inline std::wstring last_selected_game() {
     auto name = lower(registry_text(HKEY_CURRENT_USER, app_key, last_game_value));
-    return valid_executable_name(name) ? name : std::wstring{};
+    return valid_executable_name(name) || pending_selection(name) ? name : std::wstring{};
 }
 
 inline bool remember_selected_game(const std::wstring& executable) {
@@ -44,13 +48,15 @@ inline bool remember_selected_game(const std::wstring& executable) {
         return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND;
     }
     const auto name = lower(executable);
-    return valid_executable_name(name) && RegSetKeyValueW(HKEY_CURRENT_USER, app_key, last_game_value, REG_SZ,
+    return (valid_executable_name(name) || pending_selection(name)) && RegSetKeyValueW(HKEY_CURRENT_USER, app_key, last_game_value, REG_SZ,
         name.c_str(), static_cast<DWORD>((name.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
 }
 
 inline std::wstring initial_game_selection(const std::vector<Game>& games, const std::wstring& remembered) {
     const auto selected = std::ranges::find(games, remembered, &Game::executable);
     if (selected != games.end()) return selected->executable;
+    if (pending_selection(remembered))
+        for (const auto& game : games) if (!game.store_target.empty() && store_selection(game.store_target) == remembered) return game.executable;
     return games.empty() ? std::wstring{} : games.front().executable;
 }
 
@@ -157,21 +163,32 @@ inline std::wstring xbox_attribute(IXmlReader& reader, const wchar_t* name) {
     reader.MoveToElement();
     return value;
 }
-// Read an attribute from MicrosoftGame.Config. A program selects its own Executable entry by relative path.
-inline std::wstring xbox_config(const std::filesystem::path& folder, const wchar_t* element, const wchar_t* attribute,
-                                const std::filesystem::path& program = {}) {
+// An XML attribute, optionally selected by another attribute on the same element.
+inline std::wstring xml_attribute(const std::filesystem::path& path, const wchar_t* element, const wchar_t* attribute,
+                                  const wchar_t* match_attribute = nullptr, std::wstring_view match = {}) {
     Microsoft::WRL::ComPtr<IStream> file;
     Microsoft::WRL::ComPtr<IXmlReader> reader;
-    if (FAILED(SHCreateStreamOnFileEx((folder / L"MicrosoftGame.Config").c_str(), STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, nullptr, &file)) ||
+    if (FAILED(SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, nullptr, &file)) ||
         FAILED(CreateXmlReader(IID_PPV_ARGS(&reader), nullptr)) || FAILED(reader->SetInput(file.Get()))) return {};
     XmlNodeType node;
-    for (; reader->Read(&node) == S_OK;) {
+    while (reader->Read(&node) == S_OK) {
         const wchar_t* name{};
         if (node != XmlNodeType_Element || FAILED(reader->GetLocalName(&name, nullptr)) || wcscmp(name, element) != 0) continue;
-        if (!program.empty() && lower(std::filesystem::path(xbox_attribute(*reader.Get(), L"Name")).lexically_normal().wstring()) != lower(program.wstring())) continue;
+        if (match_attribute) {
+            auto value = xbox_attribute(*reader.Get(), match_attribute);
+            if (wcscmp(match_attribute, L"Name") == 0) value = std::filesystem::path(value).lexically_normal().wstring();
+            if (lower(std::move(value)) != match) continue;
+        }
         return xbox_attribute(*reader.Get(), attribute);
     }
     return {};
+}
+inline std::wstring xbox_config(const std::filesystem::path& folder, const wchar_t* element, const wchar_t* attribute,
+                                const std::filesystem::path& program = {}, std::wstring_view id = {}) {
+    const auto file = folder / L"MicrosoftGame.Config";
+    if (!id.empty()) return xml_attribute(file, element, attribute, L"Id", lower(std::wstring(id)));
+    if (!program.empty()) return xml_attribute(file, element, attribute, L"Name", lower(program.wstring()));
+    return xml_attribute(file, element, attribute);
 }
 inline std::wstring display_name(const std::wstring& executable) {
     const auto path = known_path(executable);
@@ -205,9 +222,25 @@ inline std::vector<std::wstring> uevr_games() {
 }
 // Off first, so a game that stays on also stays on the list.
 inline bool remove_game(const std::wstring& executable) {
-    if (!set_opted_in(executable, false)) return false;
-    set_removed(executable, true);
-    return is_removed(executable);
+    const StoreGamesLock lock;
+    if (!lock.held) return false;
+    const auto records = stored_games();
+    auto program = executable;
+    if (pending_selection(executable))
+        for (const auto& record : records)
+            if (store_selection(record.target) == executable && !record.program.empty()) program = lower(record.program.filename().wstring());
+    if (!pending_selection(program)) {
+        if (!set_opted_in(program, false)) return false;
+        set_removed(program, true);
+        if (!is_removed(program)) return false;
+    }
+    for (const auto& record : records) {
+        if (store_selection(record.target) != executable &&
+            (record.program.empty() || lower(record.program.filename().wstring()) != program)) continue;
+        const auto result = RegDeleteKeyValueW(HKEY_CURRENT_USER, store_games_key, record.target.c_str());
+        if (result != ERROR_SUCCESS && result != ERROR_FILE_NOT_FOUND) return false;
+    }
+    return true;
 }
 // Enabled and running games, and any with saved settings. `kept` adds those
 // listed earlier in this session, so turning a game off does not remove it.
@@ -230,8 +263,18 @@ inline std::vector<Game> list_games(const std::vector<std::wstring>& kept) {
                 add(entry->path().filename().wstring() + L".exe");
     for (const auto& name : enabled_games()) add(name);
     for (const auto& name : uevr_games()) add(name);
-    for (const auto& name : kept) add(name);
-    for (auto& game : games) game.read_native_vr();
+    for (const auto& name : kept) if (!pending_selection(name)) add(name);
+    for (const auto& record : stored_games()) {
+        if (record.program.empty()) {
+            games.push_back({store_selection(record.target), record.title, true, 0, {}, {}, false, false, record.target});
+            continue;
+        }
+        auto& game = add(record.program.filename().wstring());
+        game.name = record.title;
+        game.store_target = record.target;
+        if (game.path.empty()) game.path = record.program;
+    }
+    for (auto& game : games) if (!game.awaiting_openxr()) game.read_native_vr();
     std::erase_if(games, [](const Game& game) {
         if (!is_removed(game.executable)) return false;
         if (game.enabled) set_removed(game.executable, false); // Turned on again elsewhere, as in UEVR's menu.

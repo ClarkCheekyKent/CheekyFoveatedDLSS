@@ -238,7 +238,7 @@ target_link_libraries(CheekyCtl PRIVATE advapi32 ole32 shell32 version)
 set_target_properties(CheekyCtl PROPERTIES OUTPUT_NAME cheeky-ctl CXX_EXTENSIONS OFF
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-add_executable(CheekyCompanion WIN32 companion/main.cpp companion/ui/canvas.cpp companion/companion.rc
+add_executable(CheekyCompanion WIN32 companion/main.cpp companion/ui/canvas.cpp companion/screen_text.cpp companion/companion.rc
     companion/fonts.rc companion/companion.manifest uevr/settings_io.cpp src/settings.cpp src/foveation.cpp)
 target_compile_features(CheekyCompanion PRIVATE cxx_std_20)
 target_compile_definitions(CheekyCompanion PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
