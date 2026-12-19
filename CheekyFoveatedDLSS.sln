@@ -56,6 +56,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CheekyCtl", "CheekyCtl.vcxp
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CheekyCompanion", "CheekyCompanion.vcxproj", "{514AE60D-49DA-46DE-8541-4A8F45833221}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CheekyAutoInjectTests", "CheekyAutoInjectTests.vcxproj", "{514AE60D-49DA-46DE-8541-4A8F45833222}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -66,6 +68,10 @@ Global
 		{514AE60D-49DA-46DE-8541-4A8F45833221}.Debug|x64.Build.0 = Debug|x64
 		{514AE60D-49DA-46DE-8541-4A8F45833221}.Release|x64.ActiveCfg = Release|x64
 		{514AE60D-49DA-46DE-8541-4A8F45833221}.Release|x64.Build.0 = Release|x64
+		{514AE60D-49DA-46DE-8541-4A8F45833222}.Debug|x64.ActiveCfg = Debug|x64
+		{514AE60D-49DA-46DE-8541-4A8F45833222}.Debug|x64.Build.0 = Debug|x64
+		{514AE60D-49DA-46DE-8541-4A8F45833222}.Release|x64.ActiveCfg = Release|x64
+		{514AE60D-49DA-46DE-8541-4A8F45833222}.Release|x64.Build.0 = Release|x64
 		{514AE60D-49DA-46DE-8541-4A8F45833220}.Debug|x64.ActiveCfg = Debug|x64
 		{514AE60D-49DA-46DE-8541-4A8F45833220}.Debug|x64.Build.0 = Debug|x64
 		{514AE60D-49DA-46DE-8541-4A8F45833220}.Release|x64.ActiveCfg = Release|x64

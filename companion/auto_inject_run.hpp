@@ -266,7 +266,9 @@ struct Runner {
         stop_if_loaded();
         const std::filesystem::path injector(plan.injector);
         if (!is_injector(injector)) throw Stop{Stage::failed, L"UEVR's injector is not at " + injector.wstring() + L" any more. Choose it again in Set up Auto Inject."};
-        const auto game = std::filesystem::path(executable).filename().wstring();
+        // As the game spells itself, for UEVR's --attach.
+        const auto image = process ? std::filesystem::path(image_path(process.value)).filename().wstring() : std::wstring{};
+        const auto game = image.empty() ? executable : image;
         bool start = true;
         if (const auto open = open_injector(injector)) {
             start = close_idle_injector(open, game, cancel);
