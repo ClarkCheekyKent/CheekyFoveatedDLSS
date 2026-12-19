@@ -1,6 +1,7 @@
 #pragma once
 // The companion's game list, and where games find NVIDIA's files.
 #include "client.hpp"
+#include "../shared/native_vr_install.hpp"
 #include "../src/runtime_search.hpp"
 #include <set>
 #include <shlwapi.h>
@@ -19,6 +20,7 @@ struct Game {
     DWORD pid{}; // 0: not running with Cheeky.
     std::filesystem::path path; // Empty when never seen.
     std::filesystem::path uevr; // UEVR's folder for it, when it is played with UEVR.
+    bool native_vr{};
 };
 
 inline std::wstring version_text(const std::filesystem::path& file, const wchar_t* field) {
@@ -190,6 +192,7 @@ inline std::vector<Game> list_games(const std::vector<std::wstring>& kept) {
     for (const auto& name : enabled_games()) add(name);
     for (const auto& name : uevr_games()) add(name);
     for (const auto& name : kept) add(name);
+    for (auto& game : games) game.native_vr = native_vr::manages(game.path);
     std::erase_if(games, [](const Game& game) {
         if (!is_removed(game.executable)) return false;
         if (game.enabled) set_removed(game.executable, false); // Turned on again elsewhere, as in UEVR's menu.
@@ -207,9 +210,14 @@ inline constexpr wchar_t nr_file[] = L"nvngx_dlssnr.dll", fg_file[] = L"nvngx_dl
 // One copy of each for all games, which the app downloads.
 inline std::filesystem::path shared_directory() { return foveated_dlss::shared_runtime_directory().data(); }
 // The DLSS 5 file a game loads, in the order load_nr_runtime_module searches. Any may be empty.
-inline std::filesystem::path find_nr(const std::filesystem::path& shared, const std::filesystem::path& layer, const std::filesystem::path& program) {
+inline std::filesystem::path find_nr(const std::filesystem::path& shared, const std::filesystem::path& layer, const std::filesystem::path& program, bool native = false) {
     std::error_code error;
     const auto host = layer.empty() ? layer : layer / L"Host";
+    if (native) {
+        for (const auto& place : {shared, program.parent_path() / native_vr::folder_name, program.parent_path()})
+            if (!place.empty() && std::filesystem::is_regular_file(place / nr_file, error)) return place / nr_file;
+        return {};
+    }
     for (const auto& directory : {shared, host, layer, program.parent_path()})
         if (!directory.empty() && std::filesystem::is_regular_file(directory / nr_file, error)) return directory / nr_file;
     return {};

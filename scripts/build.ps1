@@ -87,7 +87,7 @@ foreach ($api in @('dx11', 'dx12')) {
         if ($LASTEXITCODE -ne 0) { throw "Software startup discovery failed: $api $attachment" }
     }
 }
-foreach ($mode in @('companion', 'layer-off', 'layer-dx11', 'layer-dx12')) {
+foreach ($mode in @('companion', 'native-vr', 'layer-off', 'layer-dx11', 'layer-dx12')) {
     & (Join-Path $projectRoot "bin\$Configuration\CheekyStandaloneHostTests.exe") $mode
     if ($LASTEXITCODE -ne 0) { throw "OpenXR layer host and companion tests failed: $mode" }
 }

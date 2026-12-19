@@ -32,6 +32,16 @@ The installed OpenXR layer starts Cheeky in D3D11 and D3D12 games without
 adding files to the game folder. SteamVR can be the OpenXR runtime for this
 setup. [Companion setup](standalone/README.md#openxr-games-without-a-game-folder-loader-experimental)
 
+### Native SteamVR and LibOVR
+
+Add the game's executable in **Cheeky Companion** and choose **Install Native
+VR Proxy**. The OpenXR layer only starts in OpenXR games. The proxy gives
+Cheeky a way to start while the game keeps its OpenVR or LibOVR runtime.
+Companion connects for live settings, including eye calibration and game DLSS 5
+where supported. On compatible OpenVR games, **Install OpenComposite** is the
+alternative that switches the game to OpenXR for Cheeky Frame Gen and
+**Headset image (Universal)** DLSS 5. [Choose a VR setup](USAGE.md#companion-app)
+
 ### Standalone
 
 Use the **Standalone** ZIP for games that need a per-game loader, including

@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <string>
 #include "../shared/companion.hpp"
+#include "../shared/native_vr_install.hpp"
 #include "../shared/runtime_host_api.hpp"
 
 namespace cheeky::layer_host {
@@ -51,6 +52,10 @@ inline void start(const std::filesystem::path& layer_directory, Log log) noexcep
     try {
         const auto executable = module_path(nullptr);
         if (!opted_in(executable.filename().wstring())) return;
+        if (native_vr::manages(executable)) {
+            log("LAYER-HOST skipped: game uses the native VR proxy\n");
+            return;
+        }
         if (uevr_is_host()) {
             log("LAYER-HOST skipped: UEVR\n");
             return;

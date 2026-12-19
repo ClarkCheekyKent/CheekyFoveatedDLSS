@@ -13,6 +13,7 @@
 #include "../third_party/openxr/include/openxr/openxr_platform.h"
 #include "../openxr_layer/layer_host.hpp"
 #include "../companion/worker.hpp"
+#include "../companion/native_vr.hpp"
 #include "host_api.hpp"
 #include "registry_scratch.hpp"
 #include <array>
@@ -75,6 +76,69 @@ std::string read(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(file), {}};
 }
+}
+
+void run_native_vr_test(const std::filesystem::path& bin, const std::filesystem::path& root) {
+    namespace fs = std::filesystem;
+    using namespace cheeky::companion;
+    namespace native = cheeky::native_vr;
+    const auto executable = cheeky::layer_host::module_path(nullptr);
+    const auto game = root / executable.filename();
+    const auto package = root / L"Payload";
+    fs::copy_file(executable, game);
+    fs::create_directories(package / L"NativeVR");
+    fs::create_directories(package / L"Host");
+    fs::copy_file(bin / L"standalone-loader" / L"dxgi.dll", package / L"NativeVR" / L"dxgi.dll");
+    fs::copy_file(bin / L"version-loader" / L"version.dll", package / L"NativeVR" / L"version.dll");
+    for (const auto* name : {native::host_name, native::runtime_name})
+        fs::copy_file(bin / native::folder_name / name, package / L"Host" / name);
+
+    const auto dxgi = root / L"dxgi.dll", version = root / L"version.dll", marker = native::marker(root);
+    require(change_native_vr_files(game, package, false) == ERROR_SUCCESS, "Install a native proxy by default");
+    require(native::manages(game) && fs::exists(dxgi) && !fs::exists(version), "Use one DXGI loader");
+    require(!native::manages(root / L"Another.exe"), "A game sharing this folder is not registered for the proxy");
+    require(change_native_vr_files(game, package, true) == ERROR_SUCCESS && !fs::exists(dxgi) && !fs::exists(marker), "Remove only the managed copy");
+
+    std::ofstream(dxgi) << "Another mod's DXGI";
+    std::ofstream(version) << "Another mod's VERSION";
+    require(change_native_vr_files(game, package, false) == ERROR_FILE_EXISTS && !fs::exists(marker), "Refuse if both loader names are occupied");
+    fs::remove(version);
+    require(change_native_vr_files(game, package, false) == ERROR_SUCCESS && fs::exists(version), "Use VERSION when DXGI is occupied");
+    require(read(dxgi) == "Another mod's DXGI", "Preserve another mod's DXGI");
+    const auto runtime = root / native::folder_name / native::runtime_name;
+    std::ofstream(runtime) << "A replacement";
+    require(change_native_vr_files(game, package, true) == ERROR_FILE_INVALID && fs::exists(version), "Removal refuses to delete changed files");
+    fs::copy_file(package / L"Host" / native::runtime_name, runtime, fs::copy_options::overwrite_existing);
+
+    const RegistryScratch user(HKEY_CURRENT_USER);
+    const auto local = root / L"local";
+    require(SetEnvironmentVariableW(L"LOCALAPPDATA", local.c_str()) && set_opted_in(executable.filename().wstring(), true) && set_layer_off(true),
+        "Native VR is enabled without the OpenXR layer");
+    const auto config = config_directory(executable);
+    fs::create_directories(config);
+    std::ofstream(config / L"CheekyFoveatedDLSS.ini") << "[CheekyFoveatedDLSS]\nFgEnabled=true\nNrEnabled=true\nNrProcessingOrder=2\n";
+    // The test program already imports DXGI from Windows. Explicitly loading VERSION exercises the second bootstrap path.
+    const auto loader = LoadLibraryExW(version.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    require(loader != nullptr, "Load the actual managed VERSION proxy");
+    const auto status = reinterpret_cast<unsigned (*)()>(GetProcAddress(loader, "CheekyBootstrap_Status"));
+    require(status != nullptr, "Native proxy exports a bootstrap status");
+    for (unsigned i = 0; i < 250 && status() < 2; ++i) Sleep(20);
+    require(status() == 2, "Native proxy reaches the resident runtime");
+    const auto pid = GetCurrentProcessId();
+    for (unsigned i = 0; i < 100 && running_games().empty(); ++i) Sleep(20);
+    const auto running = running_games();
+    require(running.size() == 1 && running.front().pid == pid && running.front().config == config, "Native proxy publishes the Companion pipe and the per-user config");
+    std::string snapshot;
+    require(send_request(pid, "snapshot", snapshot) && read_status(snapshot).native_vr, "Companion sees the native runtime");
+    const auto effective = [&](const char* field) { return json_member(json_member(json_member(snapshot, "game_dlss"), "effective"), field); };
+    require(effective("nr_processing_order") == "0" && read_status(snapshot).settings.at("NrProcessingOrder") == 2,
+        "Native VR uses game NR after upscaling and preserves the saved OpenXR choice");
+    std::string message;
+    require(send_command(executable, "calibration_recalibrate", {}, message), "Companion can request recalibration from the live native host");
+    require(change_settings(executable, "Width=0.73\nNrProcessingOrder=1\n", message) && send_request(pid, "snapshot", snapshot), "Companion can edit native VR settings live");
+    require(effective("nr_processing_order") == "1" && std::abs(read_status(snapshot).settings.at("Width") - 0.73) < .001,
+        "Native mode keeps game NR before upscaling and updates foveation");
+    std::puts("PASS: native proxy choice, ownership, live Companion settings and game DLSS 5");
 }
 
 // The switch for the whole layer, with a game that is on. The user's own switch

@@ -12,6 +12,7 @@ enum class CheekyRuntimeHost : std::uint32_t {
     standalone = 1,
     // Value 2 was used by the retired ASI host.
     openxr_layer = 3, // Host started by the OpenXR layer; per-user settings folder.
+    native_vr = 4, // Companion-managed game-folder loader; per-user settings folder.
 };
 struct CheekyRuntimeStart {
     std::uint32_t size{sizeof(CheekyRuntimeStart)};

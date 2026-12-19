@@ -88,7 +88,9 @@ The desktop app lists games that are on, running, or have saved settings. Use
   Cheeky is turned off for it, and its settings stay for when it is added again.
 - Games that Cheeky's UEVR plugin runs in appear after their first start. See
   [Games with UEVR](../USAGE.md#games-with-uevr).
-- Use the F8 menu for games started by a Standalone loader.
+- Use the F8 menu for a manually installed Standalone loader. The **Native VR
+  Proxy** installed through Companion uses the same live controls and per-user
+  settings as the OpenXR setup.
 
 #### Control from another program
 

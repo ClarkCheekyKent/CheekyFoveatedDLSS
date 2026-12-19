@@ -40,6 +40,9 @@ Source: "{#SourceDir}\XR_APILAYER_CHEEKY_foveated_dlss.json"; DestDir: "{app}"; 
 ; Companion downloads nvngx_dlssnr.dll and nvngx_dlssg.dll for each user; setup never installs or removes them.
 Source: "{#SourceDir}\CheekyFoveatedDLSS\CheekyFoveatedDLSSHost.dll"; DestDir: "{app}\Host"; Flags: ignoreversion
 Source: "{#SourceDir}\CheekyFoveatedDLSS\CheekyFoveatedDLSSRuntime.dll"; DestDir: "{app}\Host"; Flags: ignoreversion
+; Companion installs one of these beside a game's executable on request.
+Source: "{#SourceDir}\standalone-loader\dxgi.dll"; DestDir: "{app}\NativeVR"; Flags: ignoreversion
+Source: "{#SourceDir}\version-loader\version.dll"; DestDir: "{app}\NativeVR"; Flags: ignoreversion
 ; Cheeky Companion copies these two to UEVR's own folder when the user asks for it.
 Source: "{#SourceDir}\CheekyUEVRBridge.dll"; DestDir: "{app}\UEVR"; Flags: ignoreversion
 Source: "..\uevr\scripts\cheeky_foveated_dlss.lua"; DestDir: "{app}\UEVR"; Flags: ignoreversion

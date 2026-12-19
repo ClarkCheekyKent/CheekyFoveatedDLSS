@@ -53,7 +53,7 @@ struct Tile { const wchar_t* title; std::wstring text; const wchar_t* heading; b
 // What a game is known to do, now or the last time it ran.
 struct GameFacts {
     Seen ray_reconstruction{}, dx11{}, hdr{};
-    bool ray_reconstruction_file{}, no_dlss{}, show_all{}, uevr{}, quad_publication_game{};
+    bool ray_reconstruction_file{}, no_dlss{}, show_all{}, uevr{}, quad_publication_game{}, native_vr{};
 };
 
 // ---- Text ----
@@ -116,6 +116,13 @@ struct View {
     void update_shown(const GameFacts& facts) {
         game_dlss = !facts.no_dlss || facts.show_all;
         shown = game_dlss ? values : without_game_dlss(values);
+        const bool native = status.native_vr || facts.native_vr;
+        shown[fact::native_vr] = native;
+        if (native) {
+            shown["FgEnabled"] = 0;
+            if (value_of(shown, "NrProcessingOrder") == 2) shown["NrProcessingOrder"] = 0;
+            if (open_page == Page::frame_gen) { open_page = Page::upscaling; scroll = 0; popup = {}; }
+        }
         const auto rr = facts.ray_reconstruction;
         shown[fact::live] = status.reachable;
         shown[fact::sr] = rr != Seen::yes;
@@ -126,7 +133,7 @@ struct View {
         shown[fact::afw] = facts.dx11 != Seen::yes && (status.reachable ? status.afw_possible : facts.uevr);
         shown[fact::quad] = status.quad;
         shown[fact::quad_fg] = status.quad_fg;
-        shown[fact::quad_publication_game] = facts.quad_publication_game;
+        shown[fact::quad_publication_game] = facts.quad_publication_game && !native;
         shown[fact::quad_publication_active] = status.reachable && status.quad_output.has_value();
         shown[fact::full_crop] = status.full_crop;
         for (const auto& one : status.views) shown[fact::view(one.number)] = one.role;
@@ -134,6 +141,7 @@ struct View {
         // The outer views cannot use DLSS-G, so Cheeky runs this instead (src/fg_capture.cpp).
         if (status.quad_fg && game_dlss && method_of(shown, "FgPeripheralMethod") == cheeky_fg_dlss) shown["FgPeripheralMethod"] = cheeky_fg_dlss_vectors_bidirectional;
     }
+    bool page_available(Page page) const { return page != Page::frame_gen || !is_on(shown, fact::native_vr); }
     void note_rates() {
         const auto now = GetTickCount64();
         if (!status.reachable) rates.clear();
@@ -653,6 +661,7 @@ struct View {
     // Says what is left out in a game without DLSS, and brings it back on request.
     float draw_no_dlss(bool show_all, std::function<void(bool)> choose, float x, float y, float width) {
         const std::wstring text = show_all ? L"Options that need the game's own DLSS are shown anyway. They do nothing unless the game runs DLSS."
+            : is_on(shown, fact::native_vr) ? L"Upscaling and game DLSS 5 need a compatible game DLSS path. Headset settings are available."
             : L"Showing Universal DLSS 5 and optical-flow Frame Gen, which work without it.";
         const float text_h = canvas.measure_height(text, t::detail, width - 40), at = y + 52 + text_h;
         panel({x, y, width, 100 + text_h}, t::warning_surface);
@@ -667,11 +676,15 @@ struct View {
     // Returns where the tabs end. In a narrow window they move together, then lose their marks.
     float draw_tabs(float x, float room) {
         float names{};
-        for (const auto& listed : pages) names += canvas.measure(info(listed.page).name, t::tab);
-        const float count = static_cast<float>(std::size(pages));
+        float count{};
+        for (const auto& listed : pages) if (page_available(listed.page)) {
+            names += canvas.measure(info(listed.page).name, t::tab);
+            ++count;
+        }
         const bool marks = names + count * (19 + 14) <= room;
         const float before = marks ? 19.F : 0.F, between = std::clamp((room - names) / count - before, 10.F, 24.F);
         for (const auto& listed : pages) {
+            if (!page_available(listed.page)) continue;
             const auto& page = this->info(listed.page);
             const float w = canvas.measure(page.name, t::tab) + before;
             const Rect r{x - between / 3, 14, w + between * 2 / 3, 38};

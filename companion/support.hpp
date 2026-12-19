@@ -81,9 +81,10 @@ inline std::filesystem::path cheeky_folder(const std::filesystem::path& folder) 
 }
 // Everything of such an installation, the loaders first: without them the rest does nothing.
 inline std::vector<std::filesystem::path> old_cheeky(const std::filesystem::path& folder) {
+    std::error_code error;
+    if (std::filesystem::is_regular_file(native_vr::marker(folder), error)) return {}; // Managed through Native VR in Companion.
     auto files = cheeky_loaders(folder);
     if (const auto extra = cheeky_folder(folder); !extra.empty()) files.push_back(extra);
-    std::error_code error;
     if (const auto log = folder / L"CheekyFoveatedDLSS-Loader.log"; !files.empty() && std::filesystem::is_regular_file(log, error)) files.push_back(log);
     return files;
 }
@@ -123,7 +124,7 @@ inline std::vector<Layer> openxr_layers() {
 
 
 // ---- Problems ----
-enum class Fix { none, turn_on, layer_on, layer_off, clean_up, download_nr, set_up_uevr, opencomposite, update_opencomposite, switch_opencomposite, roll_back };
+enum class Fix { none, turn_on, layer_on, layer_off, clean_up, download_nr, set_up_uevr, opencomposite, update_opencomposite, switch_opencomposite, roll_back, install_native_vr, remove_native_vr };
 struct Problem {
     std::wstring title, text;
     Fix fix{};
@@ -140,6 +141,7 @@ struct SetupCheck {
     OpenVr vr;
     FileVersion opencomposite{}; // The newest there is, if it was looked up.
     UevrState in_uevr{UevrState::current}; // Cheeky's part in UEVR.
+    bool native_vr{};
     bool operator==(const SetupCheck&) const = default;
 };
 inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vector<Layer>& layers) {
@@ -154,15 +156,17 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
         problems.push_back({L"Cheeky's files for UEVR are missing", L"They belong beside this app. Run CheekyOpenXRSetup.exe again."});
     const auto cheeky = std::find_if(layers.begin(), layers.end(), [](const Layer& layer) { return layer.cheeky; });
     const auto layer_problems = problems.size();
-    if (cheeky == layers.end()) problems.push_back({L"Cheeky's OpenXR layer is not installed", L"No game can load Cheeky without it. Run CheekyOpenXRSetup.exe again."});
-    else if (std::none_of(layers.begin(), layers.end(), [](const Layer& layer) { return layer.cheeky && layer.enabled; }))
-        problems.push_back({L"Cheeky's OpenXR layer is turned off", (game.layer_off ? std::wstring(L"The switch at the bottom left is off") : std::wstring(L"Another program or an OpenXR layer tool turned it off")) + L", so Cheeky does not start in any OpenXR game. Turn it on, then start the game again.", Fix::layer_on});
-    else if (!std::filesystem::is_regular_file(cheeky->manifest.parent_path() / L"CheekyOpenXRLayer.dll", error))
-        problems.push_back({L"Cheeky's OpenXR layer is incomplete", L"Its file is missing. Run CheekyOpenXRSetup.exe again."});
-    else if (GetEnvironmentVariableW(L"CHEEKY_OPENXR_LAYER_DISABLE", nullptr, 0))
-        problems.push_back({L"Cheeky is turned off in Windows", L"The environment variable CHEEKY_OPENXR_LAYER_DISABLE is set. Remove it and sign in to Windows again."});
-    else if (game.layer_off)
-        problems.push_back({L"Cheeky's OpenXR layer is turned off", L"The switch at the bottom left is off, so Cheeky does not start in any OpenXR game. Turn it on, then start the game again.", Fix::layer_on});
+    if (!game.native_vr) {
+        if (cheeky == layers.end()) problems.push_back({L"Cheeky's OpenXR layer is not installed", L"Run CheekyOpenXRSetup.exe again to load Cheeky through OpenXR."});
+        else if (std::none_of(layers.begin(), layers.end(), [](const Layer& layer) { return layer.cheeky && layer.enabled; }))
+            problems.push_back({L"Cheeky's OpenXR layer is turned off", (game.layer_off ? std::wstring(L"The switch at the bottom left is off") : std::wstring(L"Another program or an OpenXR layer tool turned it off")) + L", so Cheeky does not start in any OpenXR game. Turn it on, then start the game again.", Fix::layer_on});
+        else if (!std::filesystem::is_regular_file(cheeky->manifest.parent_path() / L"CheekyOpenXRLayer.dll", error))
+            problems.push_back({L"Cheeky's OpenXR layer is incomplete", L"Its file is missing. Run CheekyOpenXRSetup.exe again."});
+        else if (GetEnvironmentVariableW(L"CHEEKY_OPENXR_LAYER_DISABLE", nullptr, 0))
+            problems.push_back({L"Cheeky is turned off in Windows", L"The environment variable CHEEKY_OPENXR_LAYER_DISABLE is set. Remove it and sign in to Windows again."});
+        else if (game.layer_off)
+            problems.push_back({L"Cheeky's OpenXR layer is turned off", L"The switch at the bottom left is off, so Cheeky does not start in any OpenXR game. Turn it on, then start the game again.", Fix::layer_on});
+    }
     const bool only_here = game.layer_off && problems.size() > layer_problems && problems.back().fix == Fix::layer_on &&
         std::any_of(layers.begin(), layers.end(), [](const Layer& layer) { return layer.cheeky && layer.enabled; });
     // UEVR starts Cheeky itself. The layer only adds to it, in OpenXR.
@@ -175,9 +179,18 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
     const bool missing = !game.path.empty() && !std::filesystem::is_regular_file(game.path, error);
     if (missing) problems.push_back({L"The game's program is gone", L"It was moved or uninstalled: " + game.path.wstring()});
     if (!game.enabled) problems.push_back({L"Cheeky is off for this game", L"Turn it on, then start the game again.", Fix::turn_on});
-    if (game.vr.needs_opencomposite() && !uevr)
+    if (game.native_vr) {
+        const auto install = native_vr::read_installation(native_vr::marker(game.path.parent_path()));
+        const bool complete = install && std::ranges::all_of(install->files(game.path.parent_path()), [](const auto& file) {
+            std::error_code ignored;
+            return std::filesystem::is_regular_file(file, ignored);
+        });
+        if (complete) problems.push_back({L"Native VR proxy installed", L"Cheeky starts through the game's local loader. Remove it here before switching to OpenComposite.", Fix::remove_native_vr, {}, true});
+        else problems.push_back({L"Native VR proxy files are missing", L"A game update or file check may have removed them. Remove the rest here, then install the proxy again.", Fix::remove_native_vr});
+    } else if (game.vr.needs_opencomposite() && !uevr)
         problems.push_back({game.vr.only_steamvr() ? L"This game uses SteamVR, not OpenXR" : L"This game starts in SteamVR",
-            std::wstring(game.vr.only_steamvr() ? L"Cheeky cannot load in it like this." : !game.vr.game ? L"SteamVR has been in it before, and Cheeky cannot load there." : L"It can use OpenXR too, but tries SteamVR first, and Cheeky cannot load there.") + L" OpenComposite makes the game run on OpenXR. The game's own openvr_api.dll stays beside it as openvr_api.dll_bak, so you can roll back.", Fix::opencomposite});
+            L"The OpenXR layer can't start Cheeky here. Choose a local proxy to keep native VR, or use OpenComposite to switch to OpenXR for Frame Gen and Universal DLSS 5.",
+            Fix::install_native_vr, {}, false, Fix::opencomposite});
     else if (game.vr.installed && game.vr.other && !game.vr.managed && !uevr)
         problems.push_back({L"Another OpenComposite is installed", L"Cheeky can load with it, but it is not the build made to work with Cheeky. Switching keeps the other one as openvr_api.dll_opencomposite, so you can roll back.",
             Fix::switch_opencomposite, {}, true, game.vr.can_roll_back ? Fix::roll_back : Fix::none});
@@ -189,8 +202,8 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
             newer ? Fix::update_opencomposite : back, {}, true, newer ? back : Fix::none});
     }
     else if (game.vr.original && !game.vr.works && !game.vr.managed && !uevr)
-        problems.push_back({L"Does this game start SteamVR?", L"Cheeky cannot load there. OpenComposite makes the game run on OpenXR, and you can roll back.", Fix::opencomposite, {}, true});
-    if (!game.path.empty()) {
+        problems.push_back({L"Does this game use native SteamVR?", L"The local proxy keeps SteamVR. OpenComposite switches compatible OpenVR games to OpenXR.", Fix::install_native_vr, {}, true, Fix::opencomposite});
+    if (!game.path.empty() && !game.native_vr) {
         const auto folder = game.path.parent_path();
         const auto files = old_cheeky(folder);
         std::wstring names;
@@ -343,7 +356,7 @@ inline SupportZip create_support_zip(const SetupCheck& game, std::vector<Support
     const auto layers = openxr_layers();
     const auto problems = find_problems(game, layers);
 
-    std::string summary = cheeky_version() + (uevr ? " (UEVR)" : " (OpenXR)") + "\r\nGame: " + narrow(game.executable) + (live ? ", running" : game.running ? ", running, not answering" : ", closed") + "\r\n" + system_summary();
+    std::string summary = cheeky_version() + (game.native_vr ? " (Native VR)" : uevr ? " (UEVR)" : " (OpenXR)") + "\r\nGame: " + narrow(game.executable) + (live ? ", running" : game.running ? ", running, not answering" : ", closed") + "\r\n" + system_summary();
     std::string about = summary + "Created: " + stamp("%Y-%m-%d %H:%M", std::time(nullptr)) + "\r\nProgram: " + (game.path.empty() ? std::string("unknown") : narrow(game.path.wstring()) + "  " + file_date(game.path)) +
         "\r\nCheeky on for this game: " + (game.enabled ? "yes" : "no") + "\r\nDLSS 5 file: " + (game.nr_path.empty() ? std::string("not found") : narrow(game.nr_path.wstring()) + "  " + narrow(version_text(game.nr_path, L"FileVersion"))) + "\r\n";
     about += "\r\nProblems found:\r\n";
@@ -406,7 +419,7 @@ inline SupportZip create_support_zip(const SetupCheck& game, std::vector<Support
             hide_profile(file.contents, profile);
     const auto folder = settings / L"support";
     std::filesystem::create_directories(folder);
-    const auto name = std::filesystem::path((uevr ? "Cheeky-UEVR-" : "Cheeky-OpenXR-") + stamp("%Y%m%d-%H%M%S", std::time(nullptr)));
+    const auto name = std::filesystem::path((game.native_vr ? "Cheeky-NativeVR-" : uevr ? "Cheeky-UEVR-" : "Cheeky-OpenXR-") + stamp("%Y%m%d-%H%M%S", std::time(nullptr)));
     auto partial = folder / name, zip = folder / name;
     partial += L".partial"; zip += L".zip";
     foveated_dlss::write_support_zip(partial, files);

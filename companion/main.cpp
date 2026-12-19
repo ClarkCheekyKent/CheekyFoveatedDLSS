@@ -9,6 +9,7 @@
 #include "worker.hpp"
 #include "launch.hpp"
 #include "support.hpp"
+#include "native_vr.hpp"
 #include "updates.hpp"
 #include "../uevr/support_bundle.hpp"
 #include <commdlg.h>
@@ -27,12 +28,13 @@ namespace {
 using namespace cheeky::companion;
 using namespace cheeky::companion::ui;
 namespace t = cheeky::companion::ui::tokens;
+namespace native_vr = cheeky::native_vr;
 
 constexpr wchar_t window_class[] = L"CheekyCompanion";
 constexpr UINT worker_message = WM_APP + 1, download_message = WM_APP + 2, show_message = WM_APP + 3, launch_message = WM_APP + 4,
     finding_message = WM_APP + 5, check_message = WM_APP + 6, report_message = WM_APP + 7, layer_message = WM_APP + 8,
     progress_message = WM_APP + 9, license_message = WM_APP + 10, look_message = WM_APP + 11, update_message = WM_APP + 12,
-    opencomposite_message = WM_APP + 13, uevr_message = WM_APP + 14;
+    opencomposite_message = WM_APP + 13, uevr_message = WM_APP + 14, native_vr_message = WM_APP + 15;
 
 // What a game's files say about it.
 struct Details {
@@ -57,7 +59,8 @@ struct UevrSetup {
     std::vector<Choice> games; // Those not on the list.
     bool remove_old{true};
 };
-struct Report { bool issue{}, uevr{}; SupportZip zip; std::string error; };
+struct Report { bool issue{}; CheekyRuntimeHost host{}; SupportZip zip; std::string error; };
+struct NativeVrResult { std::filesystem::path program; bool remove{}; DWORD error{}; };
 
 struct App : View {
     HWND window{};
@@ -113,6 +116,7 @@ const Game* current_game() {
 void fail(const char* message) { app.message = message; app.failed = true; app.redraw(); }
 void check_setup();
 void App::go(Page page, const wchar_t* heading) {
+    if (!page_available(page)) return;
     if (page != app.open_page) app.just_downloaded = {};
     app.uevr_setup.reset();
     app.open_page = page; app.scroll = 0; app.popup = {}; app.jump = heading;
@@ -138,10 +142,10 @@ void refresh_shown() {
     const auto found = app.details.find(app.selected);
     const auto* game = current_game();
     const bool uevr = game && !game->uevr.empty();
-    const bool quad_publication_game = game != nullptr;
-    if (found == app.details.end()) { app.update_shown({.uevr = uevr, .quad_publication_game = quad_publication_game}); return; }
+    const bool quad_publication_game = game != nullptr, native = game && game->native_vr;
+    if (found == app.details.end()) { app.update_shown({.uevr = uevr, .quad_publication_game = quad_publication_game, .native_vr = native}); return; }
     const auto& details = found->second;
-    app.update_shown({details.ray_reconstruction, details.dx11, details.hdr, (details.dlss.parts & dlss_ray_reconstruction) != 0, details.no_dlss(), details.show_all, uevr, quad_publication_game});
+    app.update_shown({details.ray_reconstruction, details.dx11, details.hdr, (details.dlss.parts & dlss_ray_reconstruction) != 0, details.no_dlss(), details.show_all, uevr, quad_publication_game, native});
 }
 void search_dlss(bool again) {
     const auto* game = current_game();
@@ -261,7 +265,7 @@ void layer_result(DWORD result) {
         MessageBoxW(app.window, (L"Windows could not change the OpenXR layer (error " + std::to_wstring(result) + L").").c_str(), L"Cheeky Companion", MB_ICONWARNING);
 }
 // UEVR starts Cheeky without the layer.
-bool held_off(const Game& game) { return !app.layer_on() && game.uevr.empty(); }
+bool held_off(const Game& game) { return !app.layer_on() && game.uevr.empty() && !game.native_vr; }
 std::filesystem::path choose_file(const wchar_t* title, const wchar_t* filter, const std::wstring& name = {}) {
     std::vector<wchar_t> path(32768);
     std::copy(name.begin(), name.end(), path.begin());
@@ -280,8 +284,8 @@ void include_game(const std::filesystem::path& chosen) {
     set_removed(name, false);
     remember_path(path);
     const auto listed = std::find_if(app.games.begin(), app.games.end(), [&](const Game& game) { return game.executable == name; });
-    if (listed == app.games.end()) app.games.push_back({name, display_name(name), true, 0, path, uevr_profile(name)});
-    else { listed->enabled = true; listed->path = path; }
+    if (listed == app.games.end()) app.games.push_back({name, display_name(name), true, 0, path, uevr_profile(name), native_vr::manages(path)});
+    else { listed->enabled = true; listed->path = path; listed->native_vr = native_vr::manages(path); }
     app.uevr_setup.reset();
     select_game(name);
     inspect_games();
@@ -307,11 +311,11 @@ void add_game() {
     const auto path = choose_file(L"Choose the game's program", L"Programs (*.exe)\0*.exe\0");
     if (path.empty()) return;
     include_game(path);
-    if (const auto* game = current_game(); game && !other_cheeky(game->path).empty()) app.go(Page::diagnostics); // It offers to move that installation away.
+    if (const auto* game = current_game(); game && !game->native_vr && !other_cheeky(game->path).empty()) app.go(Page::diagnostics);
 }
 // Windows or Steam can take a moment to answer, so this never waits for them.
 // It would start in SteamVR.
-bool not_ready(const Game& game) { return !game.pid && game.enabled && game.uevr.empty() && app.details[game.executable].dlss.vr.needs_opencomposite(); }
+bool not_ready(const Game& game) { return !game.native_vr && !game.pid && game.enabled && game.uevr.empty() && app.details[game.executable].dlss.vr.needs_opencomposite(); }
 bool starting(const std::wstring& executable) { return app.launching == executable && GetTickCount64() - app.launched < 45000; }
 void launch_game(const std::wstring& executable) {
     if (starting(executable)) return;
@@ -458,6 +462,7 @@ void receive_download(std::unique_ptr<Updated> result) {
 // ---- OpenComposite ----
 // Also runs in the administrator's copy of this program (see wWinMain). Without a source it rolls back.
 DWORD change_openvr(const std::filesystem::path& program, const std::filesystem::path& source, bool switching) {
+    if (!source.empty() && native_vr::manages(program)) return ERROR_ALREADY_EXISTS;
     auto copies = game_dlss(program, false, {}).vr.copies;
     const auto folder = game_folder(program);
     std::erase_if(copies, [&](const auto& file) { return lower(file.filename().wstring()) != openvr_file || !is_game_openvr(file, folder); }); // They were kept in the registry.
@@ -467,6 +472,7 @@ DWORD change_openvr(const std::filesystem::path& program, const std::filesystem:
 void start_opencomposite(Fix fix) {
     const auto* game = current_game();
     if (!game || app.composing) return;
+    if (game->native_vr && fix != Fix::roll_back) { MessageBoxW(app.window, L"Remove the Native VR Proxy in Diagnostics before switching to OpenComposite.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
     if (is_running(*game)) { MessageBoxW(app.window, L"Close the game first.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
     app.composing = true;
     app.redraw();
@@ -491,6 +497,67 @@ void composed(std::unique_ptr<std::string> error) {
     search_dlss(false); // Reads the files again.
     app.redraw();
     if (!error->empty()) MessageBoxW(app.window, wide(*error).c_str(), L"Cheeky Companion", MB_ICONWARNING);
+}
+
+DWORD change_native_vr(const std::filesystem::path& program, bool remove) {
+    if (running_programs().contains(lower(program.filename().wstring()))) return ERROR_SHARING_VIOLATION;
+    if (!remove) {
+        if (!other_cheeky(program).empty()) return ERROR_ALREADY_EXISTS;
+        const auto vr = game_dlss(program, false, {}).vr;
+        if (vr.installed || vr.managed) return ERROR_NOT_SUPPORTED;
+    }
+    return change_native_vr_files(program, companion_directory(), remove);
+}
+void start_native_vr(bool remove = false) {
+    const auto* game = current_game();
+    if (!game || game->path.empty() || app.composing) return;
+    if (is_running(*game)) { MessageBoxW(app.window, L"Close the game first, then try again.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
+    const auto& vr = app.details[game->executable].dlss.vr;
+    if (!remove && (vr.installed || vr.managed)) {
+        MessageBoxW(app.window, L"Roll back OpenComposite in Diagnostics before installing the Native VR Proxy.", L"Cheeky Companion", MB_ICONINFORMATION);
+        return;
+    }
+    const auto program = game->path;
+    const auto question = remove ? L"Remove the Native VR Proxy from this game?\n\nYour per-game settings are kept."
+        : L"Install the Native VR Proxy beside this game's executable?\n\nCheeky will start with the game and use its current SteamVR or LibOVR runtime. Companion will connect when the game opens. Cheeky Frame Gen and Universal DLSS 5 require the OpenXR path.\n\nGame executable:\n" + program.wstring();
+    if (MessageBoxW(app.window, question.c_str(), L"Cheeky Companion", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
+    app.composing = true;
+    app.redraw();
+    std::thread([program, remove, window = app.window] {
+        auto result = std::make_unique<NativeVrResult>(NativeVrResult{program, remove, ERROR_GEN_FAILURE});
+        try {
+            result->error = change_native_vr(program, remove);
+            if (result->error == ERROR_ACCESS_DENIED)
+                result->error = run_elevated(std::wstring(L"--native-vr ") + (remove ? L"remove \"" : L"install \"") + program.wstring() + L"\"", window);
+        } catch (...) {}
+        if (PostMessageW(window, native_vr_message, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
+    }).detach();
+}
+void native_vr_changed(std::unique_ptr<NativeVrResult> result) {
+    app.composing = false;
+    if (result->error == ERROR_SUCCESS) {
+        const auto name = lower(result->program.filename().wstring());
+        const bool enabled = !result->remove && set_opted_in(name, true);
+        if (enabled) set_removed(name, false);
+        for (auto& game : app.games) if (game.path == result->program) {
+            game.native_vr = !result->remove;
+            if (enabled) game.enabled = true;
+        }
+        app.checked_at = 0;
+        app.worker->refresh();
+        check_setup();
+        if (!result->remove && !enabled) MessageBoxW(app.window, L"Native VR Proxy installed. Turn the game on in Companion before launching it.", L"Cheeky Companion", MB_ICONINFORMATION);
+    } else if (result->error != ERROR_CANCELLED) {
+        const std::wstring text = result->error == ERROR_NOT_SUPPORTED ? L"Roll back OpenComposite before installing the Native VR Proxy. This keeps the game's SteamVR runtime in place."
+            : result->error == ERROR_FILE_EXISTS || result->error == ERROR_ALREADY_EXISTS ? L"An existing loader or Cheeky installation uses these files. Remove it first or free one loader name. Other mods' files were kept."
+            : result->error == ERROR_SHARING_VIOLATION || result->error == ERROR_USER_MAPPED_FILE ? L"Close the game before changing its loader."
+            : result->remove && result->error == ERROR_FILE_INVALID ? L"A proxy file has changed since installation. Companion kept it. Check the game's folder before removing it."
+            : result->error == ERROR_MOD_NOT_FOUND ? L"The files for Native VR are missing. Run the matching CheekyOpenXRSetup.exe again."
+            : result->error == ERROR_BAD_EXE_FORMAT ? L"This needs a 64-bit game executable and the matching Native VR files from CheekyOpenXRSetup.exe."
+            : L"Windows could not change the Native VR Proxy files (error " + std::to_wstring(result->error) + L").";
+        MessageBoxW(app.window, text.c_str(), L"Cheeky Companion", MB_ICONWARNING);
+    }
+    app.redraw();
 }
 
 // ---- UEVR ----
@@ -709,18 +776,23 @@ void alert_panel(const Rect& r) {
     app.canvas.stroke(r.inset(5, 5), {t::cream, .35F}, 1, t::radius - 2);
 }
 std::wstring steamvr_text(const Game& game) {
-    return std::wstring(app.details[game.executable].dlss.vr.only_steamvr() ? L"It uses SteamVR, not OpenXR." : L"It starts in SteamVR instead of OpenXR.") + L" Install OpenComposite, and it runs on OpenXR with Cheeky.";
+    return std::wstring(app.details[game.executable].dlss.vr.only_steamvr() ? L"This game uses native SteamVR." : L"This game starts in native SteamVR.") +
+        L" Cheeky's OpenXR layer only starts in OpenXR games.\n\nNative VR Proxy keeps SteamVR and enables live settings, eye calibration, and game DLSS 5 where supported. OpenComposite switches the game to OpenXR for Cheeky Frame Gen and Universal DLSS 5 on supported setups.";
 }
-constexpr wchar_t cannot_load[] = L"Cheeky can't load in this game yet";
-std::wstring install_label() { return app.composing ? L"Installing..." : L"Install OpenComposite"; }
+constexpr wchar_t cannot_load[] = L"Choose how Cheeky starts";
+constexpr wchar_t install_native_label[] = L"Install Native VR Proxy", install_composite_label[] = L"Install OpenComposite";
 float draw_steamvr(const Game& game, float x, float y, float width) {
     auto& canvas = app.canvas;
-    const auto text = steamvr_text(game) + L" You can roll back in Diagnostics.";
-    const float room = width - 48, title_h = canvas.measure_height(cannot_load, t::hero_small, room), text_h = canvas.measure_height(text, t::body, room), height = 18 + title_h + 8 + text_h + 14 + t::control_height + 20;
+    const auto text = steamvr_text(game);
+    const float room = width - 48, title_h = canvas.measure_height(cannot_load, t::hero_small, room), text_h = canvas.measure_height(text, t::body, room);
+    const Entry choices[]{{"native-vr", install_native_label, true, !app.composing, [] { start_native_vr(); }},
+        {"opencomposite", install_composite_label, false, !app.composing, [] { start_opencomposite(Fix::opencomposite); }}};
+    const auto places = place_buttons(choices, x + 24, y + 40 + title_h + text_h, x + width - 24);
+    const float height = places.back().bottom() + 20 - y;
     alert_panel({x, y, width, height});
     canvas.text(cannot_load, t::hero_small, {x + 24, y + 18, room, title_h + 4}, t::text, Align::leading, true);
     canvas.text(text, t::body, {x + 24, y + 26 + title_h, room, text_h + 4}, t::text, Align::leading, true);
-    app.button("opencomposite", {x + 24, y + height - 20 - t::control_height, app.button_width(install_label()), t::control_height}, install_label(), true, [] { start_opencomposite(Fix::opencomposite); }, true, !app.composing);
+    draw_buttons(choices, places);
     return y + height + 18;
 }
 float draw_hint(const Game& game, float x, float y, float width) {
@@ -732,6 +804,7 @@ float draw_hint(const Game& game, float x, float y, float width) {
         : starting(game.executable) ? (uevr ? L"Starting the game. Inject UEVR once it runs, and this page connects by itself." : L"Starting the game. This can take a minute.")
         : held && app.windows_layer == LayerState::missing ? L"Cheeky's OpenXR layer is not installed. Run CheekyOpenXRSetup.exe again."
         : held ? L"The OpenXR layer is off, so Cheeky does not start in any OpenXR game. Turn it on at the bottom left."
+        : game.enabled && game.native_vr ? L"Native VR Proxy installed. Launch the game to connect Companion."
         : game.enabled && uevr ? L"You're set. Press Launch, then inject UEVR as usual. This page connects by itself. Changes save as you make them."
         : game.enabled ? L"You're set. Press Launch, or start the game as usual. Changes save as you make them."
         : L"Cheeky is off for this game. Turn it on at the left, then press Launch.";
@@ -775,7 +848,7 @@ float draw_game(const Game& game, float x, float y, float width) {
     const auto& wanted = nvidia_files[frame_gen_file];
     const auto& download = app.downloads[frame_gen_file];
     const auto versions = dlss_lines(app.status, details.dlss, uses_dlss(details), own.path.empty() ? std::nullopt : std::optional(own.version));
-    const bool offer = !versions.empty() && offers_frame_gen(details.dlss, uses_dlss(details), !own.path.empty());
+    const bool offer = !game.native_vr && !versions.empty() && offers_frame_gen(details.dlss, uses_dlss(details), !own.path.empty());
     const auto& offer_error = app.download_errors[frame_gen_file];
     const auto frame_gen_size = megabytes(wanted.library.packed) + L" MB";
     const std::wstring offer_text = !offer ? L"" : download ? L"Downloading, " + megabytes(download->done) + L" of " + frame_gen_size + L"..."
@@ -840,7 +913,7 @@ float draw_game(const Game& game, float x, float y, float width) {
 }
 
 // ---- Diagnostics ----
-SetupCheck setup_of(const Game& game) { return {game.executable, game.path, app.files[dlss5_file].path, game.enabled, game.pid != 0, is_on(app.values, "NrEnabled"), game.uevr, app.layer_off, app.details[game.executable].dlss.vr, app.opencomposite, app.in_uevr}; }
+SetupCheck setup_of(const Game& game) { return {game.executable, game.path, app.files[dlss5_file].path, game.enabled, game.pid != 0, is_on(app.values, "NrEnabled"), game.uevr, app.layer_off, app.details[game.executable].dlss.vr, app.opencomposite, app.in_uevr, game.native_vr}; }
 // Looks again when something about the game changes, and every few seconds while the page is open.
 void check_setup() {
     const auto* game = current_game();
@@ -867,7 +940,8 @@ void create_report(bool issue) {
     app.redraw();
     std::thread([setup = setup_of(*game), issue, window = app.window] {
         auto report = std::make_unique<Report>();
-        report->issue = issue; report->uevr = !setup.uevr.empty();
+        report->issue = issue;
+        report->host = setup.native_vr ? CheekyRuntimeHost::native_vr : setup.uevr.empty() ? CheekyRuntimeHost::openxr_layer : CheekyRuntimeHost::uevr;
         try { report->zip = support_zip(setup); }
         catch (const std::exception& error) { report->error = error.what(); }
         catch (...) { report->error = "Unknown error"; }
@@ -884,13 +958,14 @@ void receive_report(std::unique_ptr<Report> report) {
     app.redraw();
     if (!report->error.empty()) { app.report_error = wide(report->error); return; }
     show_in_folder(report->zip.file);
-    if (report->issue) ShellExecuteW(app.window, L"open", cheeky::foveated_dlss::support_issue_url(report->zip.file, report->zip.summary, report->uevr ? CheekyRuntimeHost::uevr : CheekyRuntimeHost::openxr_layer).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (report->issue) ShellExecuteW(app.window, L"open", cheeky::foveated_dlss::support_issue_url(report->zip.file, report->zip.summary, report->host).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 void repair(const Problem& problem, Fix fix) {
     const auto* game = current_game();
     if (!game) return;
     switch (fix) {
     case Fix::opencomposite: case Fix::update_opencomposite: case Fix::switch_opencomposite: case Fix::roll_back: start_opencomposite(fix); return;
+    case Fix::install_native_vr: case Fix::remove_native_vr: start_native_vr(fix == Fix::remove_native_vr); return;
     case Fix::turn_on: if (!game->enabled) toggle_game(*game); break;
     case Fix::layer_on: set_layer(true); return;
     case Fix::layer_off: set_layer(false); return;
@@ -949,28 +1024,31 @@ float draw_problems(float x, float y, float width) {
             case Fix::clean_up: return L"Clean up...";
             case Fix::set_up_uevr: return uevr_label();
             case Fix::download_nr: return L"Download";
-            case Fix::opencomposite: return app.composing ? L"Installing..." : L"Install OpenComposite";
+            case Fix::install_native_vr: return install_native_label;
+            case Fix::remove_native_vr: return L"Remove Native VR Proxy";
+            case Fix::opencomposite: return install_composite_label;
             case Fix::update_opencomposite: return L"Update";
             case Fix::switch_opencomposite: return app.composing ? L"Switching..." : L"Switch to Cheeky's OpenComposite";
             case Fix::roll_back: return L"Roll back";
             default: return nullptr;
             }
         };
-        const auto* label = label_of(problem.fix);
-        const float title_h = canvas.measure_height(problem.title, t::strong, room), text_h = canvas.measure_height(problem.text, t::detail, room),
-            height = 12 + title_h + 4 + text_h + (label ? t::control_height + 12 : 0) + 16;
-        const bool alert = !problem.harmless && problem.fix == Fix::opencomposite;
+        const float title_h = canvas.measure_height(problem.title, t::strong, room), text_h = canvas.measure_height(problem.text, t::detail, room);
+        const bool alert = !problem.harmless && (problem.fix == Fix::opencomposite || problem.fix == Fix::install_native_vr);
+        std::vector<Entry> choices;
+        for (const auto fix : {problem.fix, problem.also}) if (const auto* choice = label_of(fix)) {
+            const bool busy = app.composing && (fix == Fix::opencomposite || fix == Fix::update_opencomposite || fix == Fix::switch_opencomposite ||
+                fix == Fix::roll_back || fix == Fix::install_native_vr || fix == Fix::remove_native_vr);
+            choices.push_back({nullptr, choice, !problem.harmless && fix == problem.fix, !busy, [problem, fix] { repair(problem, fix); }});
+        }
+        const auto places = place_buttons(choices, x + 20, y + 28 + title_h + text_h, x + width - 20);
+        const float height = places.empty() ? 32 + title_h + text_h : places.back().bottom() - y + 14;
         if (alert) alert_panel({x, y, width, height});
         else app.panel({x, y, width, height}, problem.harmless ? t::surface : t::warning_surface);
         canvas.text(problem.title, t::strong, {x + 20, y + 12, room, title_h + 2}, problem.harmless || alert ? t::text : t::warning, Align::leading, true);
         canvas.text(problem.text, t::detail, {x + 20, y + 16 + title_h, room, text_h + 4}, problem.harmless ? t::muted : t::text, Align::leading, true);
-        float bx = x + 20;
-        for (const auto fix : {problem.fix, problem.also}) if (const auto* choice = label_of(fix)) {
-            const bool busy = app.composing && (fix == Fix::opencomposite || fix == Fix::update_opencomposite || fix == Fix::switch_opencomposite || fix == Fix::roll_back);
-            app.button("repair-" + std::to_string(i) + (fix == problem.fix ? "" : "-also"), {bx, y + height - 14 - t::control_height, app.button_width(choice), t::control_height}, choice, !problem.harmless,
-                [problem, fix] { repair(problem, fix); }, true, !busy);
-            bx += app.button_width(choice) + 10;
-        }
+        for (std::size_t j = 0; j < choices.size(); ++j)
+            app.button("repair-" + std::to_string(i) + (j ? "-also" : ""), places[j], choices[j].label, choices[j].primary, choices[j].click, true, choices[j].enabled);
         y += height + 10;
     }
     return y + 8;
@@ -1001,6 +1079,18 @@ float draw_help(const Game& game, float x, float y, float width) {
     return bottom + 36;
 }
 
+float draw_native_vr_setup(const Game& game, float x, float y, float width) {
+    const auto& vr = app.details[game.executable].dlss.vr;
+    if (game.path.empty() || game.native_vr || !game.uevr.empty() || vr.installed || vr.managed || (vr.original && !vr.works)) return y;
+    constexpr wchar_t text[] = L"Playing in native SteamVR or LibOVR? The OpenXR layer can't start Cheeky in these modes. A local proxy starts it with the game's VR runtime.";
+    const float room = width - 40, text_h = app.canvas.measure_height(text, t::detail, room);
+    const Rect button{x + 20, y + text_h + 26, app.button_width(install_native_label), t::control_height};
+    app.panel({x, y, width, button.bottom() - y + 14});
+    app.canvas.text(text, t::detail, {x + 20, y + 12, room, text_h + 4}, t::muted, Align::leading, true);
+    app.button("diagnostics-native-vr", button, install_native_label, false, [] { start_native_vr(); }, true, !app.composing);
+    return button.bottom() + 32;
+}
+
 float draw_diagnostics(const Game& game, float x, float y, float width) {
     const auto& page = app.info(Page::diagnostics);
     y = app.draw_header(page, x, y, width) + 4;
@@ -1013,6 +1103,7 @@ float draw_diagnostics(const Game& game, float x, float y, float width) {
     if (!side_by_side) left = app.draw_details(x, app.draw_details_switch(x, left, width), width);
     const float right_x = side_by_side ? x + left_w + 24 : x;
     float right = draw_problems(right_x, side_by_side ? y : left + 8, right_w);
+    right = draw_native_vr_setup(game, right_x, right, right_w);
     right = draw_help(game, right_x, right, right_w);
     right = draw_updates(right_x, app.draw_restore(right_x, right, right_w), right_w);
     if (!side_by_side) return right - 18;
@@ -1028,7 +1119,7 @@ float draw_overview(const Game& game, float x, float y, float width) {
     float at = draw_hint(game, right_x, side_by_side ? y : bottom + 20, right_w);
     at = draw_dlss_note(game, right_x, at, right_w);
     for (const auto page : {Page::upscaling, Page::frame_gen, Page::dlss5, Page::headset})
-        if (page != Page::upscaling || app.game_dlss) at = app.draw_section(page, right_x, at, right_w);
+        if (app.page_available(page) && (page != Page::upscaling || app.game_dlss)) at = app.draw_section(page, right_x, at, right_w);
     return std::max(bottom, at - 10);
 }
 float draw_welcome(float x, float y, float width) {
@@ -1037,8 +1128,8 @@ float draw_welcome(float x, float y, float width) {
     app.badge(card, t::maroon);
     if (card.w >= 660) app.canvas.logo({card.right() - 226, y + 25, 200, 200});
     app.canvas.text(L"Add your first game", t::hero, {x + 30, y + 30, card.w - 60, 40}, t::text);
-    app.canvas.text(std::wstring(L"Choose an OpenXR game's program file. Cheeky then starts with that game, with no files in its folder. ") +
-        L"Remove any existing game-folder Cheeky installation before adding the game here." + (offers_uevr() ? L" For games you play with UEVR, press " + std::wstring(uevr_label()) + L" at the left." : L""),
+    app.canvas.text(std::wstring(L"Choose the game's executable. Cheeky starts in OpenXR games through its installed layer. For native SteamVR or LibOVR, choose a per-game setup after adding it.") +
+        (offers_uevr() ? L" For UEVR games, use " + std::wstring(uevr_label()) + L" at the left." : L""),
         t::body, {x + 30, y + 80, std::min(card.w - 60, 400.F), 100}, t::text, Align::leading, true);
     app.badge_finish(card);
     app.button("first", {x + 30, y + 190, 150, t::control_height + 4}, L"Add a game...", true, add_game, true);
@@ -1299,21 +1390,22 @@ void draw_question(float width, float height) {
     auto& canvas = app.canvas;
     app.hits.clear();
     canvas.fill({0, 0, width, height}, {0x000000, .6F});
-    const auto text = steamvr_text(*game) + L" If you launch it now, it plays without Cheeky.";
-    const std::wstring labels[]{install_label(), L"Launch anyway", L"Cancel"};
-    float buttons = 20;
-    for (const auto& label : labels) buttons += app.button_width(label);
-    const float w = std::min(width - 40, std::max(600.F, buttons + 56)), room = w - 56, title_h = canvas.measure_height(cannot_load, t::hero_small, room), text_h = canvas.measure_height(text, t::body, room);
-    const Rect box{(width - w) / 2, (height - (title_h + text_h + 118)) / 2, w, title_h + text_h + 118};
+    const auto text = steamvr_text(*game) + L"\n\nLaunch anyway to play without Cheeky.";
+    const Entry actions[]{{"ask-native", install_native_label, true, !app.composing, [] { app.asking.clear(); start_native_vr(); app.redraw(); }},
+        {"ask-composite", install_composite_label, false, !app.composing, [] { app.asking.clear(); start_opencomposite(Fix::opencomposite); }},
+        {"ask-launch", L"Launch anyway", false, true, [name = game->executable] { app.asking.clear(); launch_game(name); }},
+        {"ask-cancel", L"Cancel", false, true, [] { app.asking.clear(); app.redraw(); }}};
+    const float w = std::min(width - 40, 680.F), room = w - 56, title_h = canvas.measure_height(cannot_load, t::hero_small, room), text_h = canvas.measure_height(text, t::body, room);
+    const float bx = (width - w) / 2, button_y = 52 + title_h + text_h;
+    const auto places = place_buttons(actions, bx + 28, button_y, bx + w - 28);
+    const float box_h = places.back().bottom() + 26;
+    const Rect box{bx, (height - box_h) / 2, w, box_h};
     alert_panel(box);
     canvas.text(cannot_load, t::hero_small, {box.x + 28, box.y + 26, room, title_h + 4}, t::text, Align::leading, true);
     canvas.text(text, t::body, {box.x + 28, box.y + 36 + title_h, room, text_h + 4}, t::text, Align::leading, true);
-    const std::function<void()> actions[]{[] { app.asking.clear(); start_opencomposite(Fix::opencomposite); }, [name = game->executable] { app.asking.clear(); launch_game(name); }, [] { app.asking.clear(); app.redraw(); }};
-    const char* ids[]{"ask-install", "ask-launch", "ask-cancel"};
-    float bx = box.x + 28;
-    for (int i = 0; i < 3; ++i) {
-        app.button(ids[i], {bx, box.bottom() - 26 - t::control_height, app.button_width(labels[i]), t::control_height}, labels[i], i == 0, actions[i], false, i != 0 || !app.composing);
-        bx += app.button_width(labels[i]) + 10;
+    for (std::size_t i = 0; i < places.size(); ++i) {
+        auto place = places[i]; place.y += box.y;
+        app.button(actions[i].id, place, actions[i].label, actions[i].primary, actions[i].click, false, actions[i].enabled);
     }
 }
 void draw() {
@@ -1353,7 +1445,7 @@ void receive_update() {
     read_layer(); // Other tools can change it too.
     for (const auto& game : app.games) if (game.pid) {
         if (game.executable == app.launching) app.launching.clear();
-        if (game.uevr.empty() && app.details[game.executable].dlss.vr.original) note_openxr(game.path, game.pid);
+        if (!game.native_vr && game.uevr.empty() && app.details[game.executable].dlss.vr.original) note_openxr(game.path, game.pid);
     }
     app.redraw();
     inspect_games();
@@ -1449,6 +1541,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
     case look_message: receive_look(std::unique_ptr<Looked>(reinterpret_cast<Looked*>(lparam))); return 0;
     case update_message: receive_download(std::unique_ptr<Updated>(reinterpret_cast<Updated*>(lparam))); return 0;
     case opencomposite_message: composed(std::unique_ptr<std::string>(reinterpret_cast<std::string*>(lparam))); return 0;
+    case native_vr_message: native_vr_changed(std::unique_ptr<NativeVrResult>(reinterpret_cast<NativeVrResult*>(lparam))); return 0;
     case uevr_message: receive_uevr(std::unique_ptr<UevrLook>(reinterpret_cast<UevrLook*>(lparam))); return 0;
     case launch_message: launch_result(std::unique_ptr<std::wstring>(reinterpret_cast<std::wstring*>(lparam))); return 0;
     case finding_message: receive_finding(std::unique_ptr<Finding>(reinterpret_cast<Finding*>(lparam))); return 0;
@@ -1468,7 +1561,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     const bool openvr = arguments && (count == 4 || count == 5) && !wcscmp(arguments[1], L"--openvr");
     const std::filesystem::path source = openvr && wcscmp(arguments[2], L"-") ? arguments[2] : L"", program = openvr ? arguments[3] : L"";
     const bool switching = openvr && count == 5 && !wcscmp(arguments[4], L"switch");
+    const bool native = arguments && count == 4 && !wcscmp(arguments[1], L"--native-vr");
+    const bool remove = native && !wcscmp(arguments[2], L"remove");
+    const bool install = native && !wcscmp(arguments[2], L"install");
+    const std::filesystem::path native_program = native ? arguments[3] : L"";
     if (arguments) LocalFree(arguments);
+    if (native) {
+        if (!install && !remove) return ERROR_INVALID_PARAMETER;
+        try { return static_cast<int>(change_native_vr(native_program, remove)); } catch (...) { return ERROR_GEN_FAILURE; }
+    }
     if (openvr) { try { return static_cast<int>(change_openvr(program, source, switching)); } catch (...) { return ERROR_GEN_FAILURE; } }
     if (layer) { // The administrator's copy of this program changes only this.
         try { return static_cast<int>(set_windows_layer(layer_on)); } catch (...) { return ERROR_GEN_FAILURE; }

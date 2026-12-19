@@ -111,17 +111,24 @@ with UEVR. They can be changed while the game runs or before it starts.
   selected game: an older Cheeky in its folder, a missing DLSS 5 file and the OpenXR
   layer. **Clean up** moves an older Cheeky from the game's
   folder to the Recycle Bin, after showing the list.
-- The OpenXR layer cannot load in a game that runs in SteamVR. Some games know both
-  and try SteamVR first, such as many Unreal Engine 4 games. Overview and
-  **Diagnostics** say so, and **Install OpenComposite** downloads the newest build from
-  https://github.com/ClarkCheekyKent/OpenComposite/releases and puts it in the game's
-  folder. The game's own file stays beside it as `openvr_api.dll_bak`. **Roll back** in
-  **Diagnostics** puts it back, and **Update** appears there when a newer build is out.
-  A game update or Steam's file check can also restore the game's file; then install
-  OpenComposite again. This is for 64-bit games, and the game must be closed. **Launch** asks first while
-  OpenComposite is missing. If another build of OpenComposite is in the game,
-  **Diagnostics** offers to switch to the one made to work with Cheeky, and keeps the
-  other as `openvr_api.dll_opencomposite`.
+- For games that start in native OpenVR, **Overview**, **Diagnostics**, and the
+  **Launch** prompt offer two ways to start Cheeky. Its OpenXR layer loads only
+  in OpenXR games. Close the 64-bit game before installing either option.
+  - **Install Native VR Proxy** keeps the game's VR runtime. Companion copies
+    the matching Cheeky runtime and one loader beside the executable, using
+    `version.dll` if `dxgi.dll` is occupied. The game has to load that DLL.
+    **Diagnostics** also offers this option for native LibOVR games. Launch the
+    game to connect live settings. The **Headset** page keeps eye calibration,
+    and **DLSS 5** offers before and after game upscaling. **Remove Native VR
+    Proxy** removes the loader and runtime that Companion installed.
+  - **Install OpenComposite** switches compatible OpenVR games to OpenXR for
+    Cheeky Frame Gen and Universal DLSS 5. The game's original `openvr_api.dll`
+    is saved as `openvr_api.dll_bak`. **Roll back** restores it, and **Update**
+    appears when a newer build is available. A game update or Steam file check
+    can restore the original file. Switching from another OpenComposite build
+    keeps that build as `openvr_api.dll_opencomposite`.
+  - To change routes, remove the Native VR Proxy or roll back OpenComposite
+    first. Both routes use the same Companion game settings.
 - When it starts, Cheeky Companion asks GitHub whether there is a newer Cheeky, and
   sends nothing else. **Update** downloads that release's installer, checks its SHA-256
   and runs it; nothing is downloaded before you press it. **Diagnostics** has

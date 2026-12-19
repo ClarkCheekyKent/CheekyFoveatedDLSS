@@ -23,6 +23,7 @@ inline unsigned method_of(const Values& values, std::string_view key) { return s
 // What is known about the game, kept beside the settings under names with "@".
 namespace fact {
 inline constexpr char live[] = "@live", // The game answers.
+    native_vr[] = "@native_vr",
     sr[] = "@sr", rr[] = "@rr", // The presets that apply; both if the game has not shown which it uses.
     dx11[] = "@dx11", hdr[] = "@hdr", // Seen now or the last time. Absent: no, or not known.
     uevr[] = "@uevr", // UEVR makes it a VR game.
@@ -105,7 +106,8 @@ inline constexpr Option flow_speed[]{{0, L"Quality"}, {1, L"Medium"}, {2, L"Fast
 inline constexpr Option quarter[]{{25, L"25%"}, {50, L"50%"}, {75, L"75%"}, {100, L"100%"}};
 inline constexpr Option refresh[]{{0, L"Automatic"}, {60, L"60 Hz"}, {72, L"72 Hz"}, {75, L"75 Hz"}, {80, L"80 Hz"}, {90, L"90 Hz"}, {100, L"100 Hz"},
     {120, L"120 Hz"}, {144, L"144 Hz"}, {165, L"165 Hz"}, {180, L"180 Hz"}, {200, L"200 Hz"}, {240, L"240 Hz"}, {360, L"360 Hz"}};
-inline constexpr Option nr_location[]{{2, L"Headset image (Universal)"}, {1, L"Game, before upscaling", true}, {0, L"Game, after upscaling", true}};
+inline constexpr Option nr_location[]{{2, L"Headset image (Universal)", false, [](const Values& v) { return is_on(v, fact::native_vr); }},
+    {1, L"Game, before upscaling", true}, {0, L"Game, after upscaling", true}};
 inline constexpr Option nr_motion[]{{0, L"Optical flow"}, {1, L"Game vectors", true}, {2, L"None"}};
 inline constexpr Option nr_depth[]{{0, L"Automatic"}, {1, L"Game depth"}, {2, L"None"}};
 inline constexpr Option packing[]{{0,L"Separate eyes"}, {1,L"Packed stereo"}, {2,L"Packed quad"}};
@@ -366,7 +368,7 @@ inline const std::vector<Row>& dlss5() {
     using namespace parts;
     static const std::vector<Row> rows{
         toggle("NrEnabled", L"DLSS 5 neural rendering", L"Needs a file from NVIDIA, which Cheeky Companion downloads."),
-        choice("NrProcessingOrder", L"Apply to", choices::nr_location, L"The headset image works in games without DLSS."),
+        choice("NrProcessingOrder", L"Apply to", choices::nr_location, L"Where DLSS 5 runs in the rendering pipeline."),
         choice("NrUniversalMotion", L"Motion Vectors", choices::nr_motion, L"", shown::universal),
         toggle("NrOpticalShare", L"Share Frame Gen's optical flow", L"Saves GPU work. Its quality is then set on the Frame Gen page.", shown::nr_can_share),
         choice("NrOpticalPreset", L"Optical flow", choices::flow_speed, L"", shown::nr_own_flow),

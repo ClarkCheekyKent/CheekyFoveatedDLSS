@@ -29,6 +29,7 @@ struct QuadOutputSize {
 struct LoadedDlss { int kind{}; FileVersion version{}; std::filesystem::path path; }; // Kinds as in DlssFiles.
 struct Status {
     bool running{}, reachable{}, ready{}, detached{}; // detached: turned off while the game runs.
+    bool native_vr{};
     bool uevr{}, afw_possible{}; // UEVR runs it, and its AFW rendering is on or not known to be off.
     double game_fps{}, headset_fps{};
     std::string message, frame_gen, dlss5, game_dlss;
@@ -80,6 +81,7 @@ inline Status read_status(std::string_view snapshot, bool details = false) {
     status.detached = json_member(snapshot, "attached") == "false";
     status.reachable = !json_member(snapshot, "protocol").empty() && !status.detached;
     status.ready = json_member(snapshot, "ready") == "true";
+    status.native_vr = json_text(json_member(snapshot, "host")) == "native_vr";
     status.message = json_text(json_member(snapshot, "message"));
     status.dlss5 = json_text(json_member(snapshot, "nr"));
     status.game_dlss = json_text(json_member(json_member(snapshot, "game_dlss"), "state"));

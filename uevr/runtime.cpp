@@ -127,6 +127,7 @@ const char* host_id(CheekyRuntimeHost host) noexcept {
     switch (host) {
     case CheekyRuntimeHost::uevr: return "uevr";
     case CheekyRuntimeHost::standalone: return "standalone";
+    case CheekyRuntimeHost::native_vr: return "native_vr";
     case CheekyRuntimeHost::openxr_layer: return "openxr_layer";
     }
     return "unknown";
@@ -135,6 +136,7 @@ const char* host_label(CheekyRuntimeHost host) noexcept {
     switch (host) {
     case CheekyRuntimeHost::uevr: return "UEVR plugin";
     case CheekyRuntimeHost::standalone: return "Standalone";
+    case CheekyRuntimeHost::native_vr: return "Native VR";
     case CheekyRuntimeHost::openxr_layer: return "OpenXR layer";
     }
     return "Unknown host";
@@ -706,6 +708,7 @@ void update_game_inputs(State& s) {
     s.next_game_input_check = now + 250;
     if (s.started && !s.dlss_loaded_before_hooks && !s.dlss_module_seen && !s.game_dlss_apis)
         s.dlss_module_seen = game_dlss_module_loaded();
+    if (s.host == CheekyRuntimeHost::native_vr) return;
     const std::string_view state = game_dlss_state(s);
     const bool absent = state == "not_used" || state == "unknown";
     if (state == "not_used") s.not_used_seen = true;
@@ -828,6 +831,7 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeSta
         switch (input->host) {
         case CheekyRuntimeHost::uevr:
         case CheekyRuntimeHost::standalone:
+        case CheekyRuntimeHost::native_vr:
         case CheekyRuntimeHost::openxr_layer:
             break;
         default:
@@ -846,11 +850,12 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeSta
         if (!s.started) {
             set_processing_allowed(false);
             s.host = input->host;
+            set_native_vr_mode(s.host == CheekyRuntimeHost::native_vr);
             s.directory = input->config_directory;
             std::filesystem::create_directories(s.directory);
             s.config = s.directory / L"CheekyFoveatedDLSS.ini";
-            // These hosts use the DLL in the shared, read-only install folder; NGX writes to its data folder.
-            if (s.host == CheekyRuntimeHost::openxr_layer || s.host == CheekyRuntimeHost::uevr) set_nr_data_directory(s.directory.c_str());
+            // Companion hosts keep NGX data with the per-user game settings.
+            if (s.host != CheekyRuntimeHost::standalone) set_nr_data_directory(s.directory.c_str());
             { std::lock_guard log_lock(s.log_mutex);
               s.log = CreateFileW((s.directory / runtime_log_filename(s.host)).c_str(), FILE_APPEND_DATA,
                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr); }
@@ -900,7 +905,7 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeSta
         set_processing_allowed(s.graphics_ready);
         request_save(s);
         static bool companion_started{};
-        if ((s.host == CheekyRuntimeHost::openxr_layer || s.host == CheekyRuntimeHost::uevr) && !companion_started) {
+        if (s.host != CheekyRuntimeHost::standalone && !companion_started) {
             std::array<wchar_t, 32768> executable{};
             GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size() - 1));
             companion_started = cheeky::companion::start_server({companion_request, trace_event, executable.data(), s.directory, s.host == CheekyRuntimeHost::uevr});

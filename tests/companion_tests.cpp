@@ -139,6 +139,9 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         };
         const auto on = [&](const std::vector<Row>& rows, const char* key) { return is_shown(find(rows, key), values, true); };
         const auto& outline = find(rows::dlss5(), "NrAlignmentBorder");
+        const auto& location = find(rows::dlss5(), "NrProcessingOrder");
+        const auto options = offered(location, Values{{fact::native_vr, 1}}, true);
+        require(options.size() == 2 && options[0].value == 1 && options[1].value == 0, "Native VR keeps both game DLSS 5 orders and hides Universal");
         Values area{{"NrProcessingOrder", 2}};
         require(!is_shown(outline, area, true), "Hide the focus outline when processing the whole eye");
         area["NrFoveated"] = 1;
@@ -847,13 +850,15 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         const std::vector<Layer> fine{{bin / "xr_apilayer_cheeky_foveated_dlss.json", L"CHEEKY", true, true}};
         setup.vr = state();
         auto problems = find_problems(setup, fine);
-        require(problems.size() == 1 && problems[0].fix == Fix::opencomposite && !problems[0].harmless, "Which is an error the app can fix");
+        require(problems.size() == 1 && problems[0].fix == Fix::install_native_vr && problems[0].also == Fix::opencomposite && !problems[0].harmless,
+            "A native SteamVR game offers both ways to start Cheeky");
         require(problems[0].title == L"This game uses SteamVR, not OpenXR", "It has no OpenXR");
         setup.vr.openxr = true;
         require(find_problems(setup, fine)[0].title == L"This game starts in SteamVR", "Or it has, but SteamVR comes first");
         setup.vr.game = setup.vr.openxr = false;
         problems = find_problems(setup, fine);
-        require(problems.size() == 1 && problems[0].harmless && problems[0].fix == Fix::opencomposite, "A game that only has the file can still get it");
+        require(problems.size() == 1 && problems[0].harmless && problems[0].fix == Fix::install_native_vr && problems[0].also == Fix::opencomposite,
+            "A game that only has the file can choose either setup if it starts in SteamVR");
         setup.vr.seen = true;
         require(setup.vr.needs_opencomposite() && !find_problems(setup, fine)[0].harmless, "Once SteamVR was in it, it is a problem again");
         setup.vr.works = true;

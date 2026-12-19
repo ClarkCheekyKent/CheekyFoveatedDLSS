@@ -251,7 +251,7 @@ struct Menu::View : cc::ui::View {
         float at = side_by_side ? y : bottom + 20;
         if (no_dlss()) at = draw_no_dlss(show_all, [this](bool on) { show_all = on; }, right_x, at, right_w);
         for (const auto page : {Page::upscaling, Page::frame_gen, Page::dlss5, Page::headset})
-            if (page != Page::upscaling || game_dlss) at = draw_section(page, right_x, at, right_w);
+            if (page_available(page) && (page != Page::upscaling || game_dlss)) at = draw_section(page, right_x, at, right_w);
         if (!side_by_side) at = draw_menu_card(x, at, width) + 10;
         return std::max(bottom, at - 10);
     }

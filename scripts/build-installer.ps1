@@ -55,6 +55,7 @@ if (-not $ArtifactsDirectory) {
 }
 $ArtifactsDirectory = (Resolve-Path -LiteralPath $ArtifactsDirectory).Path
 foreach ($name in @('CheekyCompanion.exe', 'CheekyUEVRBridge.dll', 'CheekyOpenXRLayer.dll', 'XR_APILAYER_CHEEKY_foveated_dlss.json',
+        'standalone-loader\dxgi.dll', 'version-loader\version.dll',
         'CheekyFoveatedDLSS\CheekyFoveatedDLSSHost.dll', 'CheekyFoveatedDLSS\CheekyFoveatedDLSSRuntime.dll')) {
     if (-not (Test-Path -LiteralPath (Join-Path $ArtifactsDirectory $name) -PathType Leaf)) {
         throw "Missing installer payload: $name. Build the Release OpenXR layer first."

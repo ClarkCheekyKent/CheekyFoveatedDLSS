@@ -16,5 +16,6 @@
   <ItemGroup><ProjectReference Include="CheekyFakeRealVR.vcxproj"><Project>{514AE60D-49DA-46DE-8541-4A8F45833213}</Project><LinkLibraryDependencies>false</LinkLibraryDependencies></ProjectReference></ItemGroup>
   <ItemGroup><ProjectReference Include="CheekyCtl.vcxproj"><Project>{514AE60D-49DA-46DE-8541-4A8F45833220}</Project><LinkLibraryDependencies>false</LinkLibraryDependencies></ProjectReference></ItemGroup>
   <ItemGroup><ProjectReference Include="CheekyOpenXRLayer.vcxproj"><Project>{FD60ACB6-2F8A-4ED2-A210-A80D5970D166}</Project><LinkLibraryDependencies>false</LinkLibraryDependencies></ProjectReference></ItemGroup>
+  <ItemGroup><ProjectReference Include="CheekyVersionProxy.vcxproj"><Project>{514AE60D-49DA-46DE-8541-4A8F45833212}</Project><LinkLibraryDependencies>false</LinkLibraryDependencies></ProjectReference><ProjectReference Include="CheekyStandaloneProxy.vcxproj"><Project>{514AE60D-49DA-46DE-8541-4A8F45833202}</Project><LinkLibraryDependencies>false</LinkLibraryDependencies></ProjectReference></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

@@ -20,6 +20,7 @@ namespace {
 std::mutex settings_mutex;
 Settings::FrameGeneration fg_settings;
 std::atomic<bool> processing_allowed{true};
+std::atomic<bool> native_vr_mode{false};
 // Missing game DLSS inputs (see set_game_input_fallback); never persisted.
 std::atomic<bool> game_fg_fallback{false}, game_nr_fallback{false};
 
@@ -334,8 +335,16 @@ Settings configured_settings() noexcept {
 }
 
 Settings universal_nr_settings() noexcept {
-    auto settings = without_game_inputs(configured_settings(),
-        game_fg_fallback.load(std::memory_order_acquire), game_nr_fallback.load(std::memory_order_acquire));
+    auto settings = configured_settings();
+    if (native_vr_mode.load(std::memory_order_acquire)) {
+        settings.fg.enabled = false;
+        settings.quad_publication = false;
+        if (settings.nr_processing_order == NrProcessingOrder::universal)
+            settings.nr_processing_order = NrProcessingOrder::after_upscaling;
+    } else {
+        settings = without_game_inputs(settings, game_fg_fallback.load(std::memory_order_acquire),
+            game_nr_fallback.load(std::memory_order_acquire));
+    }
     if (!processing_allowed.load(std::memory_order_acquire)) {
         settings.enabled = false;
         settings.nr_enabled = false;
@@ -344,12 +353,14 @@ Settings universal_nr_settings() noexcept {
     return settings;
 }
 
+void set_native_vr_mode(bool on) noexcept { native_vr_mode.store(on, std::memory_order_release); }
+
 bool eye_identity_gpu_requested() noexcept {
     return processing_allowed.load(std::memory_order_acquire) && eye_identity_gpu.load(std::memory_order_acquire);
 }
 
 bool universal_nr_requested() noexcept {
-    return processing_allowed.load(std::memory_order_acquire) &&
+    return !native_vr_mode.load(std::memory_order_acquire) && processing_allowed.load(std::memory_order_acquire) &&
         nr_enabled.load(std::memory_order_acquire) &&
         (nr_order.load(std::memory_order_acquire) == NrProcessingOrder::universal ||
          game_nr_fallback.load(std::memory_order_acquire));
@@ -391,7 +402,7 @@ void update_settings(const Settings& settings) noexcept {
         nr_extra_passes[i] = sanitized_extra_pass(settings.nr_extra_passes[i]);
     nr_universal = sanitized_universal(settings.nr_universal);
     if(!cheeky::fg::valid_dlssg_preset(fg_settings.dlssg_preset))fg_settings.dlssg_preset=3;
-    reflex_override::requested.store(settings.fg.force_reflex_off,std::memory_order_release);
+    reflex_override::requested.store(settings.fg.force_reflex_off && !native_vr_mode.load(std::memory_order_acquire), std::memory_order_release);
     fg_settings.multiplier=std::clamp(fg_settings.multiplier,2u,4u);
     const auto bounded = [](float value, float lo, float hi, float fallback) {
         return std::isfinite(value) ? std::clamp(value, lo, hi) : fallback;

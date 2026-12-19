@@ -111,7 +111,7 @@ inline std::string replace_launcher(const std::filesystem::path& launcher, const
 // The program that should have this game's place, or nothing when it is right as it is.
 inline std::filesystem::path replacement(const Game& game) {
     std::error_code error;
-    if (game.path.empty() || game.pid || !game.uevr.empty() || !std::filesystem::is_regular_file(game.path, error)) return {};
+    if (game.path.empty() || game.pid || game.native_vr || !game.uevr.empty() || !std::filesystem::is_regular_file(game.path, error)) return {};
     if (std::filesystem::exists(config_directory(game.path) / L"CheekyFoveatedDLSS-OpenXR.log", error)) return {}; // Cheeky ran in it, so it is the game.
     return real_program(game.path);
 }

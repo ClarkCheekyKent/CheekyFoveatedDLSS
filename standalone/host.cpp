@@ -4,6 +4,8 @@
 #include "overlay.hpp"
 #include "overlay_input.hpp"
 #include "../shared/startup_diagnostics.hpp"
+#include "../shared/companion.hpp"
+#include "../shared/native_vr_install.hpp"
 #include <d3d11.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -30,7 +32,9 @@ std::atomic_flag first_ready_present{};
 std::atomic<bool> started{};
 std::uint32_t active_host{};
 constexpr auto layer_host=static_cast<std::uint32_t>(CheekyRuntimeHost::openxr_layer);
+constexpr auto native_host=static_cast<std::uint32_t>(CheekyRuntimeHost::native_vr);
 const char* host_name() noexcept {
+    if (active_host==native_host) return "Native VR";
     return active_host==layer_host ? "OpenXR layer" : "Standalone";
 }
 std::atomic<ULONGLONG> last_present{};
@@ -336,8 +340,22 @@ bool start_host(std::uint32_t host,bool vulkan,const wchar_t* config_directory=n
         const auto length=GetModuleFileNameW(module,path,32768);
         if (!length || length>=32768) return false;
         const auto directory=std::filesystem::path(path).parent_path();
-        const auto settings=config_directory ? std::filesystem::path(config_directory) : directory;
-        if (config_directory) std::filesystem::create_directories(settings);
+        auto settings=config_directory ? std::filesystem::path(config_directory) : directory;
+        if (!config_directory && !vulkan) {
+            const auto marker=directory/cheeky::native_vr::marker_name;
+            if (GetFileAttributesW(marker.c_str())!=INVALID_FILE_ATTRIBUTES) {
+                const auto install=cheeky::native_vr::read_installation(marker);
+                const auto size=GetModuleFileNameW(nullptr,path,ARRAYSIZE(path));
+                if (!install || !size || size>=ARRAYSIZE(path)) return false;
+                const std::filesystem::path executable(path);
+                if (!install->matches(executable) || !cheeky::companion::opted_in(executable.filename().wstring())) return true;
+                host=native_host;
+                settings=cheeky::companion::config_directory(executable);
+                if (settings.empty()) return false;
+            }
+        }
+        const bool per_user=config_directory || host==native_host;
+        if (per_user) std::filesystem::create_directories(settings);
         std::call_once(host_log_once,[&] {
             host_log=CreateFileW((settings/L"CheekyFoveatedDLSS-Host.log").c_str(),FILE_APPEND_DATA,
                 FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
@@ -356,8 +374,8 @@ bool start_host(std::uint32_t host,bool vulkan,const wchar_t* config_directory=n
         std::lock_guard lock(start_mutex);
         waiting.end();
         if (started) return host==active_host;
-        log_host(host==layer_host ? "Initializing OpenXR layer host" : "Initializing standalone host");
-        if (config_directory) cheeky::standalone::set_menu_config_directory(settings.wstring());
+        log_host(host==layer_host ? "Initializing OpenXR layer host" : host==native_host ? "Initializing native VR host" : "Initializing standalone host");
+        if (per_user) cheeky::standalone::set_menu_config_directory(settings.wstring());
         auto runtime=cheeky::startup::win32(log_host,"host_load_runtime",[&] {
             return LoadLibraryExW((directory/L"CheekyFoveatedDLSSRuntime.dll").c_str(),nullptr,
                 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32); });
