@@ -25,7 +25,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check signing and package plumbing
+      - name: Check signing and installer packaging
         run: ./tests/signpath_packaging_tests.ps1
 
       - name: Check signing settings
@@ -54,6 +54,19 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Build unsigned Cheeky Companion Setup
+        if: ${{ !inputs.sign }}
+        run: ./scripts/build-installer.ps1 -SkipBuild
+
+      - name: Upload unsigned Companion setup
+        if: ${{ !inputs.sign }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: CheekyCompanionSetup-unsigned
+          path: bin/installer/CheekyCompanionSetup.exe
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Request test signatures
         if: inputs.sign
         uses: signpath/github-action-submit-signing-request@v3
@@ -67,21 +80,21 @@ jobs:
           wait-for-completion: true
           output-artifact-directory: build/signpath-signed
 
-      - name: Verify signed binaries and build OpenXR installer
+      - name: Verify signed binaries and build Cheeky Companion Setup
         if: inputs.sign
         run: |
           ./scripts/verify-signpath.ps1 -BinaryRoot build/signpath-signed
           Copy-Item -LiteralPath bin/Release/XR_APILAYER_CHEEKY_foveated_dlss.json -Destination build/signpath-signed/
           ./scripts/build-installer.ps1 -SkipBuild -ArtifactsDirectory build/signpath-signed
 
-      # Inno Setup embeds the already signed layer. Sign its outer EXE separately.
+      # Inno Setup embeds the signed binaries. Sign its outer EXE separately.
       - name: Upload installer for signing
         if: inputs.sign
         id: unsigned-installer
         uses: actions/upload-artifact@v4
         with:
           name: signpath-unsigned-installer
-          path: bin/installer/CheekyOpenXRSetup.exe
+          path: bin/installer/CheekyCompanionSetup.exe
           if-no-files-found: error
           retention-days: 14
 
@@ -98,16 +111,16 @@ jobs:
           wait-for-completion: true
           output-artifact-directory: build/signpath-signed-installer
 
-      - name: Package UEVR and Standalone with signed files
+      - name: Verify the signed Companion setup for distribution
         if: inputs.sign
-        id: packages
-        run: ./scripts/package-signpath.ps1 -BinaryRoot build/signpath-signed -InstallerPath build/signpath-signed-installer/CheekyOpenXRSetup.exe
+        id: verified-setup
+        run: ./scripts/package-signpath.ps1 -BinaryRoot build/signpath-signed -InstallerPath build/signpath-signed-installer/CheekyCompanionSetup.exe
 
-      - name: Upload test-signed release packages
+      - name: Upload test-signed Cheeky Companion Setup
         if: inputs.sign
         uses: actions/upload-artifact@v4
         with:
-          name: signpath-TEST-SIGNED-packages
-          path: ${{ steps.packages.outputs.directory }}/
+          name: CheekyCompanionSetup-TEST-SIGNED
+          path: ${{ steps.verified-setup.outputs.directory }}/CheekyCompanionSetup.exe
           if-no-files-found: error
           retention-days: 14

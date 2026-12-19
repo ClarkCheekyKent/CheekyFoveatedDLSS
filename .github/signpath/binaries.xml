@@ -3,7 +3,7 @@
   <zip-file>
     <pe-file path="CheekyUEVRBridge.dll"><authenticode-sign /></pe-file>
     <pe-file path="CheekyOpenXRLayer.dll"><authenticode-sign /></pe-file>
-    <pe-file path="CheekyVulkanLayer.dll"><authenticode-sign /></pe-file>
+    <pe-file path="CheekyCompanion.exe"><authenticode-sign /></pe-file>
     <pe-file path="CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll"><authenticode-sign /></pe-file>
     <pe-file path="CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll"><authenticode-sign /></pe-file>
     <pe-file path="standalone-loader/dxgi.dll"><authenticode-sign /></pe-file>

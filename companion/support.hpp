@@ -159,15 +159,15 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
     else if (uevr && game.in_uevr == UevrState::outdated)
         problems.push_back({L"Cheeky in UEVR is another version", L"It should be the one that came with this app. Update it, for all your UEVR games.", Fix::set_up_uevr});
     else if (uevr && game.in_uevr == UevrState::none)
-        problems.push_back({L"Cheeky's files for UEVR are missing", L"They belong beside this app. Run CheekyOpenXRSetup.exe again."});
+        problems.push_back({L"Cheeky's files for UEVR are missing", L"They belong beside this app. Run CheekyCompanionSetup.exe again."});
     const auto cheeky = std::find_if(layers.begin(), layers.end(), [](const Layer& layer) { return layer.cheeky; });
     const auto layer_problems = problems.size();
     if (!game.native_vr) {
-        if (cheeky == layers.end()) problems.push_back({L"Cheeky's OpenXR layer is not installed", L"Run CheekyOpenXRSetup.exe again to load Cheeky through OpenXR."});
+        if (cheeky == layers.end()) problems.push_back({L"Cheeky's OpenXR layer is not installed", L"Run CheekyCompanionSetup.exe again to load Cheeky through OpenXR."});
         else if (std::none_of(layers.begin(), layers.end(), [](const Layer& layer) { return layer.cheeky && layer.enabled; }))
             problems.push_back({L"Cheeky's OpenXR layer is turned off", (game.layer_off ? std::wstring(L"The switch at the bottom left is off") : std::wstring(L"Another program or an OpenXR layer tool turned it off")) + L", so Cheeky does not start in any OpenXR game. Turn it on, then start the game again.", Fix::layer_on});
         else if (!std::filesystem::is_regular_file(cheeky->manifest.parent_path() / L"CheekyOpenXRLayer.dll", error))
-            problems.push_back({L"Cheeky's OpenXR layer is incomplete", L"Its file is missing. Run CheekyOpenXRSetup.exe again."});
+            problems.push_back({L"Cheeky's OpenXR layer is incomplete", L"Its file is missing. Run CheekyCompanionSetup.exe again."});
         else if (GetEnvironmentVariableW(L"CHEEKY_OPENXR_LAYER_DISABLE", nullptr, 0))
             problems.push_back({L"Cheeky is turned off in Windows", L"The environment variable CHEEKY_OPENXR_LAYER_DISABLE is set. Remove it and sign in to Windows again."});
         else if (game.layer_off)
@@ -179,7 +179,7 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
     if (uevr && problems.size() > layer_problems) {
         auto& problem = problems.back();
         problem.harmless = true;
-        problem.text = L"Cheeky works without it in UEVR. Eye tracking, eye alignment and the performance overlay in OpenXR need it." + std::wstring(problem.fix == Fix::layer_on ? L"" : L" To add it, run CheekyOpenXRSetup.exe.");
+        problem.text = L"Cheeky works without it in UEVR. Eye tracking, eye alignment and the performance overlay in OpenXR need it." + std::wstring(problem.fix == Fix::layer_on ? L"" : L" To add it, run CheekyCompanionSetup.exe.");
     }
     if (only_here) problems.push_back({L"Windows still lists the layer as on", L"It does nothing in games, but Pimax Play and OpenXR layer tools show it as on. Windows asks for permission to change that.", Fix::layer_off, {}, true});
     const bool missing = !game.path.empty() && !std::filesystem::is_regular_file(game.path, error);
@@ -198,7 +198,7 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
         if (install && install->shared_runtime && (cheeky == layers.end() ||
                 !std::filesystem::is_regular_file(cheeky->manifest.parent_path() / L"Host" / native_vr::host_name, error) ||
                 !std::filesystem::is_regular_file(cheeky->manifest.parent_path() / L"Host" / native_vr::runtime_name, error)))
-            problems.push_back({L"The shared Cheeky runtime is missing", L"Run CheekyOpenXRSetup.exe to restore the files the Native VR Proxy loads."});
+            problems.push_back({L"The shared Cheeky runtime is missing", L"Run CheekyCompanionSetup.exe to restore the files the Native VR Proxy loads."});
     } else if (game.vr.needs_opencomposite() && !uevr)
         problems.push_back({game.vr.only_steamvr() ? L"This game uses SteamVR, not OpenXR" : L"This game starts in SteamVR",
             openvr_setup_text(game.vr.can_install_native_vr()), Fix::opencomposite, {}, false,

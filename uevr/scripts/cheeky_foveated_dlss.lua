@@ -20,7 +20,7 @@ local function status_text()
     if state == nil then return "Waiting for CheekyUEVRBridge.dll. Press Set up for UEVR in Cheeky Companion." end
     if state == "disabled" then return "Off." end
     if state == "openvr" then return "Cheeky needs OpenXR. Pick OpenXR in UEVR's injector." end
-    if state == "not_installed" then return "Cheeky is not installed on this PC. Run CheekyOpenXRSetup.exe, then start the game again." end
+    if state == "not_installed" then return "Cheeky is not installed on this PC. Run CheekyCompanionSetup.exe, then start the game again." end
     if state ~= "enabled" then
         local message = status and status.message
         return "Cheeky could not start. " .. (type(message) == "string" and message ~= "" and message or "UEVR's log has the reason.")

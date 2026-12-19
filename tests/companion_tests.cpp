@@ -770,9 +770,11 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
             newest->download == pages + "download/v0.7.0/CheekyFoveatedDLSS-0.7.0-Standalone-TEST-SIGNED.zip", "The highest version with a checked installer, not the first one");
         newest = newest_release(list, true);
         require(newest && newest->version == FileVersion{0, 8, 0, 0}, "Test versions only when asked for, drafts never");
-        newest = newest_release("[" + release("v0.8.0", zip("v0.8.0", sha) + "," + asset("v0.8.0", "CheekyOpenXRSetup.exe", other) + "," + zip("v0.8.0", sha)) + "]", false);
-        require(newest && !newest->zip && newest->sha256 == other, "The installer alone is the smaller download");
-        require(!newest_release("[" + release("v0.8.0", asset("v0.8.0", "CheekyOpenXRSetup.exe", sha, "https://example.com/")) + "]", false) && !newest_release("[]", false), "Only from this project's releases");
+        newest = newest_release("[" + release("v0.8.0", zip("v0.8.0", sha) + "," + asset("v0.8.0", "CheekyCompanionSetup.exe", other) + "," + zip("v0.8.0", sha)) + "]", false);
+        require(newest && !newest->zip && newest->sha256 == other && newest->download.ends_with("/CheekyCompanionSetup.exe"), "A release can publish just the renamed installer");
+        const auto legacy = newest_release("[" + release("v0.7.0", asset("v0.7.0", "CheekyOpenXRSetup.exe", sha)) + "]", false);
+        require(legacy && !legacy->zip && legacy->download.ends_with("/CheekyOpenXRSetup.exe"), "Older direct installer downloads are recognized");
+        require(!newest_release("[" + release("v0.8.0", asset("v0.8.0", "CheekyCompanionSetup.exe", sha, "https://example.com/")) + "]", false) && !newest_release("[]", false), "Only from this project's releases");
         require(!release_address(pages + "download/../x", pages, "download/") && !release_address(pages + "tag/v1\" & calc", pages, "tag/"), "Only plain addresses");
         bool refused{};
         try { newest_release(R"({"message":"API rate limit exceeded"})", false); } catch (const std::exception&) { refused = true; }
@@ -782,12 +784,13 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         const std::string setup = "the installer";
         const std::span bytes(reinterpret_cast<const BYTE*>(setup.data()), setup.size());
         const auto saved = save_update(bytes, false, folder);
-        require(saved == folder / "CheekyOpenXRSetup.exe" && read(saved) == setup, "An installer is saved as it is");
+        require(saved == folder / "CheekyCompanionSetup.exe" && read(saved) == setup, "Save the direct installer under its new name");
         write(folder / "stale.dll", "");
         cheeky::foveated_dlss::write_support_zip(root / "release.zip", {{"dxgi.dll", "loader"}, {"CheekyOpenXRSetup.exe", setup}});
         const auto packed = read(root / "release.zip");
         const auto unpacked = save_update({reinterpret_cast<const BYTE*>(packed.data()), packed.size()}, true, folder);
-        require(unpacked == saved && read(unpacked) == setup && !fs::exists(folder / "stale.dll"), "Or taken out of the release's ZIP, with nothing left of an earlier update");
+        require(unpacked == folder / "CheekyOpenXRSetup.exe" && read(unpacked) == setup && !fs::exists(folder / "stale.dll"),
+            "Older release ZIPs still work and remove earlier temporary downloads");
         cheeky::foveated_dlss::write_support_zip(root / "release.zip", {{"dxgi.dll", "loader"}});
         const auto empty = read(root / "release.zip");
         refused = false;

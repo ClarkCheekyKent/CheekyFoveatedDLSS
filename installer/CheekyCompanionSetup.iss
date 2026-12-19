@@ -8,7 +8,7 @@
 
 [Setup]
 AppId={{C12B3398-1446-49AE-B574-407638F641CA}
-AppName=Cheeky OpenXR Support
+AppName=Cheeky Companion
 AppVersion={#AppVersion}
 AppPublisher=Cheeky Foveated DLSS
 DefaultDirName={commonpf}\CheekyFoveatedDLSS\OpenXR
@@ -19,9 +19,13 @@ PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-UninstallDisplayName=Cheeky OpenXR Support
+UninstallDisplayName=Cheeky Companion
+UninstallDisplayIcon={app}\CheekyCompanion.exe
 OutputDir=..\bin\installer
-OutputBaseFilename=CheekyOpenXRSetup
+OutputBaseFilename=CheekyCompanionSetup
+SetupIconFile=..\companion\res\companion.ico
+VersionInfoVersion={#AppVersion}
+VersionInfoOriginalFileName=CheekyCompanionSetup.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -36,8 +40,8 @@ SetupMutex=CheekyOpenXREyeTrackingSetup
 [Files]
 Source: "{#SourceDir}\CheekyOpenXRLayer.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\XR_APILAYER_CHEEKY_foveated_dlss.json"; DestDir: "{app}"; Flags: ignoreversion
-; Used only by games turned on in Cheeky Companion or cheeky-openxr-game.ps1. Cheeky
-; Companion downloads nvngx_dlssnr.dll and nvngx_dlssg.dll for each user; setup never installs or removes them.
+; Shared by the OpenXR layer, Native VR Proxy and UEVR bridge. Companion downloads
+; optional NVIDIA DLLs for each user when requested.
 Source: "{#SourceDir}\CheekyFoveatedDLSS\CheekyFoveatedDLSSHost.dll"; DestDir: "{app}\Host"; Flags: ignoreversion
 Source: "{#SourceDir}\CheekyFoveatedDLSS\CheekyFoveatedDLSSRuntime.dll"; DestDir: "{app}\Host"; Flags: ignoreversion
 ; Companion installs one of these beside a game's executable on request.
@@ -65,6 +69,7 @@ Source: "..\third_party\nvof\LICENSE.txt"; DestDir: "{app}"; DestName: "NVIDIA-O
 Name: "{autoprograms}\Cheeky Companion"; Filename: "{app}\CheekyCompanion.exe"
 
 [Run]
+Filename: "{app}\CheekyCompanion.exe"; Description: "Open Cheeky Companion"; Flags: postinstall nowait runasoriginaluser skipifsilent
 ; Cheeky Companion's own update runs this setup silently and closes itself before.
 Filename: "{app}\CheekyCompanion.exe"; Flags: nowait runasoriginaluser skipifnotsilent
 
@@ -74,8 +79,8 @@ Filename: "{app}\CheekyCompanion.exe"; Flags: nowait runasoriginaluser skipifnot
 Root: HKLM64; Subkey: "SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit"; ValueType: dword; ValueName: "{app}\XR_APILAYER_CHEEKY_foveated_dlss.json"; ValueData: "0"; Flags: createvalueifdoesntexist uninsdeletevalue
 
 [Messages]
-WelcomeLabel2=This installs shared support for Cheeky Foveated DLSS. Close all games using Cheeky before installing or updating.%n%nIf Companion Diagnostics shows an older Native VR Proxy for a game, remove it there before installing the replacement. The new proxy loads the shared runtime.%n%nOpen Cheeky Companion from the Start menu to enable Cheeky for your games or set it up for UEVR.
-FinishedLabel=Cheeky OpenXR support is installed.%n%nOpen Cheeky Companion from the Start menu to enable Cheeky for your game. If the game is already running, restart it to load Cheeky. Press F8 in a standalone OpenXR game to open the Cheeky menu.
+WelcomeLabel2=Setup installs Cheeky Companion and the shared files for OpenXR, native SteamVR and LibOVR, and UEVR games.%n%nClose any games using Cheeky before installing or updating.%n%nIf Companion reports an older Native VR Proxy in Diagnostics, remove it there before installing the replacement.
+FinishedLabel=Open Cheeky Companion and turn on Cheeky for your game. Use Set up for UEVR if you play with UEVR, or open Diagnostics to choose a setup for native VR.%n%nStart the game and press F8 to open Cheeky's menu.
 
 [Code]
 function HasTrackedNativeVR: Boolean;
@@ -93,7 +98,7 @@ begin
     if not Exec(ExpandConstant('{app}\CheekyCompanion.exe'), '--native-vr remove-all', ExpandConstant('{app}'),
         SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then begin
       Log('Native VR Proxy removal returned ' + IntToStr(ExitCode));
-      SuppressibleMsgBox('Uninstall could not remove some Native VR Proxy files. Close any games using Cheeky and try again. Check the game''s Diagnostics page if the problem continues.', mbError, MB_OK, IDOK);
+      SuppressibleMsgBox('Cheeky Companion could not remove some Native VR Proxy files. Close any games using Cheeky and try uninstalling again. Check the game''s Diagnostics page if the problem continues.', mbError, MB_OK, IDOK);
       Abort;
     end;
   end;
@@ -107,7 +112,7 @@ begin
     if not Exec(ExpandConstant('{app}\CheekyCompanion.exe'),
         '--native-vr refresh-all', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then begin
       Log('Native VR Proxy refresh returned ' + IntToStr(ExitCode));
-      SuppressibleMsgBox('Setup could not update some Native VR Proxy files. Close any games using Cheeky and run Setup again. Check the game''s Diagnostics page if the problem continues.', mbError, MB_OK, IDOK);
+      SuppressibleMsgBox('Cheeky Companion Setup could not update some Native VR Proxy loaders. Close any games using Cheeky and run Setup again. Check the game''s Diagnostics page if the problem continues.', mbError, MB_OK, IDOK);
     end;
   end;
 end;

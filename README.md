@@ -1,6 +1,6 @@
 # Cheeky Foveated DLSS
 
-Reduce the cost of DLSS Super Resolution by concentrating it on the center of the image. Available for **OpenXR games**, for games played with **UEVR**, or as a **standalone integration**, for Vulkan, Direct3D 11 and Direct3D 12 games. With DLSS Performance FPS gains of 20%+ are standard, even more with eye tracked headsets which can make the foveated region even smaller.
+Reduce the cost of DLSS Super Resolution by concentrating it on the center of the image. Cheeky Companion manages Cheeky for OpenXR, native SteamVR and LibOVR, and games played with UEVR.
 
 This also supports foveating DLSS Neural Resolution (DLSS5), including running it pre-upscale and at lower resolutions (improves performance at a cost of quality).
 
@@ -23,53 +23,30 @@ Please help maintain and expand this list by submitting if a game has worked for
 
 ## Installation
 
-Close the game and choose **one** Cheeky integration. Do not load multiple Cheeky loaders together.
+Close the game and run **`CheekyCompanionSetup.exe`** from the release. It includes
+Cheeky Companion, the shared runtime, and the files for OpenXR, native VR and
+UEVR. Open **Cheeky Companion** from the Start menu and choose your setup.
 
 ### Native OpenXR
 
-Run **CheekyOpenXRSetup.exe** and turn the game on in **Cheeky Companion**.
-The installed OpenXR layer starts Cheeky in D3D11 and D3D12 games without
-adding files to the game folder. SteamVR can be the OpenXR runtime for this
+Add your game in **Cheeky Companion** and turn it on. The installed OpenXR layer
+starts Cheeky in D3D11 and D3D12 games. SteamVR can be the OpenXR runtime for this
 setup. [Companion setup](standalone/README.md#openxr-games-without-a-game-folder-loader-experimental)
 
 ### Native SteamVR and LibOVR
 
-Add the game's executable in **Cheeky Companion**. Choose **Install
-OpenComposite** for compatible OpenVR games to get Cheeky Frame Gen and
-**Headset image (Universal)** DLSS 5 through OpenXR. Some games and SteamVR
+Add your game's executable in **Cheeky Companion** and open its **Diagnostics**.
+**Install OpenComposite** switches compatible OpenVR games to OpenXR for Cheeky
+Frame Gen and **Headset image (Universal)** DLSS 5. Some games and SteamVR
 features may be incompatible. **Install Native VR Proxy** keeps native SteamVR
 or LibOVR and supports live settings, eye calibration and game DLSS 5 where
 available. [Choose a VR setup](USAGE.md#companion-app)
 
-### Standalone
-
-Use the **Standalone** ZIP for games that need a per-game loader, including
-flat-screen games and games using OpenVR or LibOVR directly. Copy the
-`CheekyFoveatedDLSS` folder and **one** loader beside the game executable.
-Use `dxgi.dll` by default or `version.dll` if another mod owns `dxgi.dll`.
-Press **F8** for Cheeky's in-game controls. [Standalone setup](standalone/README.md#standalone-installation)
-
 ### UEVR
 
-1. Run `CheekyOpenXRSetup.exe` and open **Cheeky Companion** from the Start menu.
-2. Press **Set up for UEVR** at the left. It puts Cheeky in UEVR for all games and adds the games UEVR was used with.
-3. Turn your game on in Cheeky Companion, start it and inject UEVR with OpenXR. Settings are in Cheeky Companion and the F8 menu. [More about UEVR](uevr/README.md)
-
-### Required VR setup
-
-**For OpenXR, run `CheekyOpenXRSetup.exe` from the matching release. This is required even without an eye-tracked headset.** It installs the shared layer used for automatic stereo alignment and eye calibration. Install it once for all OpenXR games, and update it alongside Cheeky.
-
-| Game's VR API | OpenXR installer |
-| --- | --- |
-| OpenXR, including UEVR in OpenXR mode | **Required** |
-| OpenXR through SteamVR or OpenComposite | **Required** |
-| Native OpenVR/SteamVR, such as ACC in SteamVR mode | Not needed; calibration is built in |
-| Oculus LibOVR, such as R.E.A.L. VR with `PreferredAPI2=1` on Pimax | Not needed; calibration and Pimax gaze are built in |
-| Flat-screen play | Not needed |
-
-SteamVR's presence alone does not identify the game's API. OpenXR games still need the installer when SteamVR is their OpenXR runtime.
-
-Keep **Automatic stereo alignment** and **Automatic eye calibration** enabled. Manual offsets are not a reliable replacement: eye assignments can change between loading videos, menus and gameplay.
+1. Choose **Set up for UEVR** in Cheeky Companion. It installs the bridge and menu script in UEVR's folder and adds your UEVR games.
+2. Turn the game on in Companion, start the game and inject UEVR in OpenXR mode.
+3. Use Companion or press **F8** in the game to change settings. [UEVR setup](uevr/README.md#installation)
 
 ### First launch
 
@@ -134,9 +111,13 @@ eye tracker, use [Simulated gaze](DEVELOPMENT.md#simulated-gaze-no-eye-tracker-r
 
 ## Updating and removing
 
-Close the game. For **OpenXR** and **UEVR**, run the new `CheekyOpenXRSetup.exe`; for UEVR, then press **Update for UEVR** in Cheeky Companion. Keep existing settings.
+Close your games and use **Update** in Companion or run the new
+`CheekyCompanionSetup.exe`. For UEVR, also choose **Update for UEVR** in Companion
+when offered. Per-game settings carry over.
 
-To remove the shared layer, uninstall **Cheeky OpenXR Support** in Windows **Settings → Apps**. Remove any per-game Standalone installation or UEVR plugin separately. OpenXR stereo calibration requires the shared layer.
+Uninstall **Cheeky Companion** from Windows **Settings → Apps**. This removes the
+shared installation and managed Native VR Proxies. To remove Cheeky from UEVR as
+well, remove its bridge and script from the UEVR folder.
 
 ## Compatibility and help
 

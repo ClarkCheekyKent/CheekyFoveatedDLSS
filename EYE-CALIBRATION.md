@@ -108,7 +108,7 @@ Vulkan support work is deferred.
 
 The same calibration core is shared by the OpenXR layer, UEVR and Standalone. Native OpenXR needs the
 **matching updated Cheeky OpenXR layer** installed using
-`CheekyOpenXRSetup.exe`.
+`CheekyCompanionSetup.exe`.
 Close the game before installing and restart it afterward. Copying the layer DLL
 beside the game does not register an OpenXR API layer.
 

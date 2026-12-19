@@ -7,7 +7,7 @@ with OpenVR (SteamVR) Cheeky stays off and says so in UEVR's menu.
 
 1. Close the game. Use UEVR with plugin API **2.39.0 or compatible newer 2.x**.
 2. Remove any older Cheeky add-on or loader from the game folder.
-3. Run `CheekyOpenXRSetup.exe`, and open **Cheeky Companion** from the Start menu.
+3. Run `CheekyCompanionSetup.exe`, and open **Cheeky Companion** from the Start menu.
 4. Press **Set up for UEVR** at the left. The page shows what it will do:
    - It copies `CheekyUEVRBridge.dll` and `cheeky_foveated_dlss.lua` to UEVR's folder
      for all games, `%APPDATA%\UnrealVRMod\UEVR`.
@@ -20,14 +20,6 @@ with OpenVR (SteamVR) Cheeky stays off and says so in UEVR's menu.
 
 The button is not shown when UEVR was never used on this PC, or when everything is in
 place. After an update of Cheeky it says **Update for UEVR**.
-
-By hand, the files go here, and the installer is still needed for the rest of Cheeky:
-
-```text
-%APPDATA%\UnrealVRMod\UEVR\
-  plugins\CheekyUEVRBridge.dll
-  scripts\cheeky_foveated_dlss.lua
-```
 
 Turning a game off detaches processing on the next frame. Cheeky stays in the game's
 memory until it exits, and turning it on again needs no restart.
@@ -102,7 +94,7 @@ Missing or ambiguous nested DLSS routes pass through to ordinary DLSS. Unknown w
 
 Hogwarts Legacy compatibility and overlapping fixed coverage have been tested in a headset. Automated tests cover native/Streamline/OTA routing, SR/NR histories, real copy hooks and GPU composites, and gaze/fallback transitions. Those tests substitute NVIDIA inference; additional games and real eye tracking still need headset testing.
 
-For final testing, compare SR off/on with peripheral DLSS, check both eyes during head and object motion, then exercise NR Before/After and gaze modes. Include loading screens, game-resolution changes and switching AFW off/on. If something fails, use **Report an issue...** to collect a support ZIP. Nothing is uploaded automatically. Run the previous `CheekyOpenXRSetup.exe` and press **Update for UEVR** to roll back.
+For final testing, compare SR off/on with peripheral DLSS, check both eyes during head and object motion, then exercise NR Before/After and gaze modes. Include loading screens, game-resolution changes and switching AFW off/on. If something fails, use **Report an issue...** to collect a support ZIP. Nothing is uploaded automatically. Run the previous `CheekyCompanionSetup.exe` and press **Update for UEVR** to roll back.
 
 ## FG GPU queue comparison
 

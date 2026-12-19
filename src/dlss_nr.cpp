@@ -1809,7 +1809,7 @@ DlssNrSnapshot dlss_nr_snapshot() noexcept {
     u.layer_reporting = u.requested && universal_reported_ms && GetTickCount64() - universal_reported_ms < 1000U;
     if (!u.layer_reporting) {
         u.evaluated[0] = u.evaluated[1] = false;
-        u.reason = !u.requested ? nullptr : "Waiting for the OpenXR layer (update it and re-run OpenXR setup if this persists)";
+        u.reason = !u.requested ? nullptr : "Waiting for the OpenXR layer. If this persists, run CheekyCompanionSetup.exe again.";
     }
     if (u.requested) {
         snapshot.processing_order = NrProcessingOrder::universal;

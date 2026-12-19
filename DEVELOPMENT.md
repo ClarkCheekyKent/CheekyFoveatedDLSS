@@ -247,23 +247,22 @@ until their creation contract is observed. The transport fixtures read back the
 entire output after a stale query, including with peripheral DLAA enabled.
 Native LibOVR D3D12 swap chains and LibOVR Vulkan remain outside these changes.
 
-## Packaging
+## Building the installer
 
 ```powershell
 ./scripts/build-installer.ps1
-./scripts/package-uevr.ps1 -Configuration Release
-./scripts/package-standalone.ps1 -Configuration Release -Label local
 ```
 
-Packages include `OpenXR/CheekyOpenXRSetup.exe` by default; build the matching
-installer before packaging. The Standalone package also includes
-the Vulkan layer and manifest by default. Release ZIPs contain runtime files,
-the installer and licenses, with no READMEs, diagnostic guides, build metadata
-or checksum files. Packaging still verifies the archived payload hashes.
+Distribute `bin/installer/CheekyCompanionSetup.exe`. It includes Companion, the
+shared host and runtime, the OpenXR layer, the Native VR loaders, the UEVR bridge
+and its Lua script, and licenses.
 
-The OpenXR installer requires Inno Setup 6.3 or newer. Pass `-IsccPath` if its compiler is outside the standard locations. To package existing Release binaries, use `-SkipBuild`; for CMake output also supply `-ArtifactsDirectory`.
+The installer requires Inno Setup 6.3 or newer. Pass `-IsccPath` if its compiler
+is outside the standard locations. To use existing Release binaries, pass
+`-SkipBuild`. For CMake output, also supply `-ArtifactsDirectory`.
 
-The installer output is `bin/installer/CheekyOpenXRSetup.exe`. The installer contains the shared layer, the host and runtime, Cheeky Companion, the two files for UEVR and licenses. The UEVR ZIP holds only those two files and this installer; users do not need it. Keep its AppId and install path stable so upgrades replace the existing installation. Verify install, upgrade and uninstall before publishing.
+Keep the installer AppId and install path stable so upgrades replace the existing
+installation. Verify install, upgrade and uninstall before publishing.
 
 Set the release version in `shared/version.h`; the UI, CMake and installer share it. NVIDIA runtimes and test fixtures are not included in packages.
 

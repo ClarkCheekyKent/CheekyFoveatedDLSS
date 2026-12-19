@@ -204,7 +204,7 @@ void draw_menu() {
             !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(present_menu), &pinned)) {
             const auto error = GetLastError();
             present_menu = nullptr; release_menu = nullptr;
-            log_error("Cheeky: cannot load the F8 menu (error %lu). Install Cheeky again with CheekyOpenXRSetup.exe.", error);
+            log_error("Cheeky: cannot load the F8 menu (error %lu). Install Cheeky again with CheekyCompanionSetup.exe.", error);
             return;
         }
         menu_failed = false;
@@ -226,7 +226,7 @@ bool initialize_dll() {
         std::error_code missing;
         not_installed = layer.empty() || !std::filesystem::is_regular_file(runtime_path, missing);
         if (not_installed) {
-            log_error("Cheeky is not installed on this PC. Install Cheeky Companion with CheekyOpenXRSetup.exe.");
+            log_error("Cheeky is not installed on this PC. Install Cheeky Companion with CheekyCompanionSetup.exe.");
             return false;
         }
         register_game(); // Now surely one that is played with UEVR.
@@ -238,7 +238,7 @@ bool initialize_dll() {
             ~Library() { if (value) FreeLibrary(value); }
         } dll{LoadLibraryExW(runtime_path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)};
         if (!dll.value) {
-            log_error("Cheeky: cannot load its runtime (error %lu). Install Cheeky again with CheekyOpenXRSetup.exe.", GetLastError());
+            log_error("Cheeky: cannot load its runtime (error %lu). Install Cheeky again with CheekyCompanionSetup.exe.", GetLastError());
             return false;
         }
         CheekyUEVRStartFn start_fn{};

@@ -576,8 +576,8 @@ void native_vr_changed(std::unique_ptr<NativeVrResult> result) {
             : result->error == ERROR_SHARING_VIOLATION || result->error == ERROR_USER_MAPPED_FILE ? L"Close the game before changing its loader."
             : result->error == ERROR_REVISION_MISMATCH ? L"Remove the older Native VR Proxy in Diagnostics before installing the replacement."
             : result->error == ERROR_FILE_INVALID ? L"Companion could not verify the proxy installation. Check the game's folder."
-            : result->error == ERROR_MOD_NOT_FOUND ? L"The files for Native VR are missing. Run the matching CheekyOpenXRSetup.exe again."
-            : result->error == ERROR_BAD_EXE_FORMAT ? L"This needs a 64-bit game executable and the matching Native VR files from CheekyOpenXRSetup.exe."
+            : result->error == ERROR_MOD_NOT_FOUND ? L"The files for Native VR are missing. Run the matching CheekyCompanionSetup.exe again."
+            : result->error == ERROR_BAD_EXE_FORMAT ? L"This needs a 64-bit game executable and the matching Native VR files from CheekyCompanionSetup.exe."
             : L"Windows could not change the Native VR Proxy files (error " + std::to_wstring(result->error) + L").";
         MessageBoxW(app.window, text.c_str(), L"Cheeky Companion", MB_ICONWARNING);
     }
@@ -830,7 +830,7 @@ float draw_hint(const Game& game, float x, float y, float width) {
         : live ? std::wstring(L"Live. Changes reach the game as you make them.") + (held ? L" The OpenXR layer is off from the next start." : L"")
         : game.pid ? (app.status.detached ? L"The game is running, but Cheeky is off in it." : L"The game is running, but Cheeky in it is not answering yet.")
         : starting(game.executable) ? (uevr ? L"Starting the game. Inject UEVR once it runs, and this page connects by itself." : L"Starting the game. This can take a minute.")
-        : held && app.windows_layer == LayerState::missing ? L"Cheeky's OpenXR layer is not installed. Run CheekyOpenXRSetup.exe again."
+        : held && app.windows_layer == LayerState::missing ? L"Cheeky's OpenXR layer is not installed. Run CheekyCompanionSetup.exe again."
         : held ? L"The OpenXR layer is off, so Cheeky does not start in any OpenXR game. Turn it on at the bottom left."
         : game.enabled && game.native_vr ? L"Native VR Proxy installed. Launch the game to connect Companion."
         : game.enabled && uevr ? L"You're set. Press Launch, then inject UEVR as usual. This page connects by itself. Changes save as you make them."

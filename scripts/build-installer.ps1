@@ -58,7 +58,7 @@ foreach ($name in @('CheekyCompanion.exe', 'CheekyUEVRBridge.dll', 'CheekyOpenXR
         'standalone-loader\dxgi.dll', 'version-loader\version.dll',
         'CheekyFoveatedDLSS\CheekyFoveatedDLSSHost.dll', 'CheekyFoveatedDLSS\CheekyFoveatedDLSSRuntime.dll')) {
     if (-not (Test-Path -LiteralPath (Join-Path $ArtifactsDirectory $name) -PathType Leaf)) {
-        throw "Missing installer payload: $name. Build the Release OpenXR layer first."
+        throw "Missing installer payload: $name. Build the Release binaries first."
     }
 }
 $manifest = Get-Content -LiteralPath (Join-Path $ArtifactsDirectory 'XR_APILAYER_CHEEKY_foveated_dlss.json') -Raw | ConvertFrom-Json
@@ -67,9 +67,9 @@ if ($manifest.api_layer.name -ne 'XR_APILAYER_CHEEKY_foveated_dlss' -or
     throw 'The manifest must identify the Cheeky layer and reference the adjacent CheekyOpenXRLayer.dll.'
 }
 
-& $IsccPath "/DAppVersion=$Version" "/DSourceDir=$ArtifactsDirectory" (Join-Path $projectRoot 'installer\CheekyOpenXRSetup.iss')
+& $IsccPath "/DAppVersion=$Version" "/DSourceDir=$ArtifactsDirectory" (Join-Path $projectRoot 'installer\CheekyCompanionSetup.iss')
 if ($LASTEXITCODE -ne 0) {
     throw "Installer compilation failed with exit code $LASTEXITCODE."
 }
-Write-Host 'Built OpenXR installer:'
-Write-Host (Join-Path $projectRoot 'bin\installer\CheekyOpenXRSetup.exe')
+Write-Host 'Built Cheeky Companion Setup'
+Write-Host (Join-Path $projectRoot 'bin\installer\CheekyCompanionSetup.exe')

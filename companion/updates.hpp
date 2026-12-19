@@ -1,5 +1,5 @@
 #pragma once
-// Looks for a newer Cheeky on GitHub and, when the user asks, gets its OpenXR
+// Looks for a newer Cheeky on GitHub and, when the user asks, gets its Companion
 // installer. The rules follow Sim-QVFR's launcher by Williem3
 // (src/launcher/update_check.cpp and install.cpp); see THIRD-PARTY.txt.
 #include "json.hpp"
@@ -12,6 +12,7 @@
 namespace cheeky::companion {
 inline constexpr wchar_t releases_host[] = L"api.github.com", downloads_host[] = L"github.com";
 inline constexpr std::string_view release_site = "https://github.com";
+inline constexpr wchar_t installer_filename[] = L"CheekyCompanionSetup.exe";
 enum class Asset { none, zip, file }; // A file of its own is better than one in a ZIP.
 struct Project {
     const wchar_t* releases;
@@ -19,7 +20,7 @@ struct Project {
     Asset (*asset)(std::string_view name);
 };
 inline constexpr Project cheeky_project{L"/repos/ClarkCheekyKent/CheekyFoveatedDLSS/releases?per_page=100", "https://github.com/ClarkCheekyKent/CheekyFoveatedDLSS/releases/", [](std::string_view name) {
-    return name.starts_with("CheekyOpenXRSetup") && name.ends_with(".exe") ? Asset::file
+    return (name.starts_with("CheekyCompanionSetup") || name.starts_with("CheekyOpenXRSetup")) && name.ends_with(".exe") ? Asset::file
         : name.starts_with("CheekyFoveatedDLSS-") && name.find("-Standalone") != name.npos && name.ends_with(".zip") ? Asset::zip : Asset::none; }};
 inline constexpr Project opencomposite_project{L"/repos/ClarkCheekyKent/OpenComposite/releases?per_page=100", "https://github.com/ClarkCheekyKent/OpenComposite/releases/",
     [](std::string_view name) { return name == "openvr_api-x64.dll" ? Asset::file : Asset::none; }};
@@ -118,15 +119,20 @@ inline std::filesystem::path save_update(std::span<const BYTE> data, bool zip, c
     std::error_code error;
     std::filesystem::remove_all(folder, error);
     std::filesystem::create_directories(folder, error);
-    const auto file = folder / (zip ? L"Cheeky.zip" : L"CheekyOpenXRSetup.exe");
+    const auto file = folder / (zip ? L"Cheeky.zip" : installer_filename);
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
     out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
     out.close();
     if (out.fail()) throw std::runtime_error("Could not save the update. Is the disk full?");
     if (!zip) return file;
     unpack_zip(file, folder);
-    for (std::filesystem::recursive_directory_iterator entry(folder, error), end; !error && entry != end; entry.increment(error))
-        if (lower(entry->path().filename().wstring()) == L"cheekyopenxrsetup.exe") return entry->path();
+    std::filesystem::path legacy;
+    for (std::filesystem::recursive_directory_iterator entry(folder, error), end; !error && entry != end; entry.increment(error)) {
+        const auto name = entry->path().filename().wstring();
+        if (CompareStringOrdinal(name.c_str(), -1, installer_filename, -1, TRUE) == CSTR_EQUAL) return entry->path();
+        if (lower(name) == L"cheekyopenxrsetup.exe") legacy = entry->path();
+    }
+    if (!legacy.empty()) return legacy;
     throw std::runtime_error("This release has no installer in it.");
 }
 // Refuses anything with another SHA-256.

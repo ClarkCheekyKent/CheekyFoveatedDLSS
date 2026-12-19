@@ -11,7 +11,7 @@ Start with the defaults, then tune the region while looking at a representative 
 1. Turn on **Show 5 px red alignment border** so the processed region is visible.
 2. Adjust **Fovea width** and **Fovea height**. Smaller values improve performance but make the transition easier to notice.
 3. Use **Height offset** to move the region vertically and **Transition width** to soften its boundary.
-4. In VR, keep **Automatic stereo alignment** and **Automatic eye calibration** enabled. For OpenXR, the matching OpenXR installer is required. Manual offsets and eye-order overrides are troubleshooting fallbacks: scene changes can invalidate them.
+4. In VR, keep **Automatic stereo alignment** and **Automatic eye calibration** enabled. For OpenXR, install the matching Cheeky Companion release. Manual offsets and eye-order overrides are troubleshooting fallbacks: scene changes can invalidate them.
 5. Turn the red alignment border off when calibration is complete.
 
 The main controls and their defaults are:
@@ -72,7 +72,7 @@ DLSS-SR and foveated DLSS-NR share the selected gaze/alignment center. NR keeps
 tracking when SR foveation is disabled. **Use DLSS-SR size and shape** also links
 width, height, roundness, and transition; otherwise those remain independent.
 
-For OpenXR, install the layer and your adapter from the same release using `CheekyOpenXRSetup.exe`.
+Run `CheekyCompanionSetup.exe` to install the matching OpenXR layer and shared runtime together.
 
 The **Diagnostics** and **Performance** panels show whether DLSS interception is active, the received resolutions and crop, call counts, GPU timing, and the last NGX result. If the panel remains on “Waiting for the first DLSS evaluation,” confirm that DLSS is enabled in the game and that Cheeky started through the intended loader.
 
@@ -91,8 +91,7 @@ The card moves with your head. **Size**, **Height** and **Side** set how large i
 
 ## Companion app
 
-The Companion app holds the settings of each OpenXR game, and of each game played
-with UEVR. They can be changed while the game runs or before it starts.
+The Companion app holds per-game settings for OpenXR, Native VR Proxy and UEVR games. They can be changed while the game runs or before it starts.
 
 - A page shows only what has an effect in the game. Upscaling presets follow what
   the game last used: DLSS Super Resolution or Ray Reconstruction. Quad-view
@@ -151,7 +150,7 @@ keeps each game's own switch as it is. It changes the layer in Windows, so Pimax
 OpenXR layer tools show the same, and Windows asks for permission. If you refuse, off
 still holds in every game, but those tools keep showing the layer as on. A change applies
 when a game next starts; a running game keeps what it started with. Updating Cheeky does
-not turn the layer back on. Games played with UEVR or a Standalone loader still start Cheeky, but without eye tracking and Frame Gen from the layer.
+not turn the layer back on. UEVR and Native VR Proxy games can still start Cheeky. Features that use the OpenXR layer are unavailable while it is off.
 
 Some games are started by a small launcher, such as the Xbox app's `gamelaunchhelper.exe`
 or the program in the main folder of an Unreal Engine game. If one is added, the app lists
@@ -348,9 +347,8 @@ without these diagnostics report `input: null`. Extension support alone does not
 mean the headset/runtime is providing gaze. Independent polling cannot override
 runtime focus or eye-tracking permissions.
 
-This change requires updating the installed **OpenXR layer**, as well as the game
-runtime. Close VR applications and run the matching OpenXR setup included in the
-RealVR gaze test package; replacing only the game's DLLs will not update the layer.
+Close VR applications and run `CheekyCompanionSetup.exe` to update the OpenXR
+layer and the shared runtime together.
 
 ### LibOVR games and Pimax eye tracking
 
