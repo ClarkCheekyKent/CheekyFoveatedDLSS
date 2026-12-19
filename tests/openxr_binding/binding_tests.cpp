@@ -1240,10 +1240,103 @@ void diagnostic_lifetime_test() {
 #include "stereo_alignment_validation.hpp"
 #include "submission_diagnostics_validation.hpp"
 #include "color_scale_bias_validation.hpp"
+
+void fov_crop_validation() {
+    using namespace cheeky::fov_crop;
+    const XrFovf original[]{{-.98F, .68F, .85F, -.71F}, {-.61F, .96F, .81F, -.69F}};
+    const auto same_fov = [](const XrFovf& a, const XrFovf& b) {
+        const auto close = [](float x, float y) { return std::abs(x - y) < 1e-6F; };
+        return close(a.angleLeft, b.angleLeft) && close(a.angleRight, b.angleRight) &&
+            close(a.angleUp, b.angleUp) && close(a.angleDown, b.angleDown);
+    };
+    const auto session = h<XrSession>(667);
+    const auto instance = h<XrInstance>(668);
+    auto& owner = sessions[session];
+    owner.instance = instance;
+    owner.running = true;
+    owner.view_configuration = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    auto& xr = instances[instance];
+    xr.dispatch.enumerate_view_configuration_views = [](XrInstance, XrSystemId, XrViewConfigurationType,
+        uint32_t capacity, uint32_t* count, XrViewConfigurationView* views) -> XrResult {
+        *count = 2;
+        for (unsigned eye = 0; eye < std::min(capacity, *count); ++eye)
+            views[eye] = {XR_TYPE_VIEW_CONFIGURATION_VIEW, nullptr, 2000, 4096, 1800, 4096, 1, 1};
+        return XR_SUCCESS;
+    };
+    xr.dispatch.get_view_configuration_properties = [](XrInstance, XrSystemId system, XrViewConfigurationType,
+        XrViewConfigurationProperties* props) -> XrResult { props->fovMutable = system == 1; return XR_SUCCESS; };
+    XrViewConfigurationView recommended[2]{};
+    uint32_t count{};
+    const auto enumerate = [&](XrSystemId system) {
+        return cheeky_xrEnumerateViewConfigurationViews(instance, system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &count, recommended);
+    };
+    check(enumerate(1) == XR_SUCCESS && recommended[0].recommendedImageRectWidth == 2000, "Default crop keeps the recommended dimensions");
+    Settings preferences{.advanced = true, .up = .8F, .down = .6F, .outer = .7F, .inner = .9F};
+    xr.fov_crop = owner.fov_crop = preferences;
+    check(enumerate(2) == XR_SUCCESS && recommended[0].recommendedImageRectWidth == 2000, "Fixed-FOV compositors keep the original recommendations");
+    check(enumerate(1) == XR_SUCCESS && recommended[0].recommendedImageRectWidth == 1600 &&
+        recommended[0].recommendedImageRectHeight == 1260 && recommended[1].recommendedImageRectWidth == 1600 &&
+        recommended[1].maxImageRectWidth == 4096, "Recommended sizes follow the retained area in both eyes");
+    const auto left = bounds(preferences, 0), right = bounds(preferences, 1);
+    check(std::abs(left.left - .15F) < 1e-6F && std::abs(right.left - .05F) < 1e-6F, "Outer and inner edges mirror between eyes");
+    check(bounds(Settings{.horizontal = .8F, .vertical = .6F}, 0) == bounds(Settings{.horizontal = .8F, .vertical = .6F}, 1),
+        "Simple mode uses the same centered crop in both eyes");
+
+    XrCompositionLayerDepthInfoKHR depth{XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR};
+    std::array<XrCompositionLayerProjectionView, 2> views;
+    for (unsigned eye = 0; eye < views.size(); ++eye) {
+        const auto region = bounds(preferences, eye);
+        const auto cropped = sub_fov(original[eye], region);
+        check(same_fov(full_fov(cropped, region), original[eye]), "Inverse crop restores asymmetric optics");
+        const float ray = std::lerp(std::tan(cropped.angleLeft), std::tan(cropped.angleRight), .7F);
+        const float full_ray = std::lerp(std::tan(original[eye].angleLeft), std::tan(original[eye].angleRight), std::lerp(region.left, region.right, .7F));
+        check(std::abs(ray - full_ray) < 1e-6F, "The same off-center point occupies the same angular position");
+        views[eye] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, &depth, {{0, 0, 0, 1}, {float(eye) * .06F, 0, 0}},
+            cropped, {h<XrSwapchain>(669), {{0, 0}, {1600, 1260}}, eye}};
+    }
+    const XrCompositionLayerProjection scene{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr, 0, h<XrSpace>(670), 2, views.data()};
+    const XrCompositionLayerBaseHeader* layers[]{reinterpret_cast<const XrCompositionLayerBaseHeader*>(&scene)};
+    XrFrameEndInfo frame{XR_TYPE_FRAME_END_INFO, nullptr, 1, XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 1, layers};
+    owner.crop_overlay.colors.swapchain = h<XrSwapchain>(671);
+    owner.crop_overlay.ready = true;
+    owner.crop_overlay.preview = Settings{.preview = true, .horizontal = .9F, .vertical = .8F};
+    const auto downstream = [](XrSession, const XrFrameEndInfo* submitted) -> XrResult {
+        check(submitted->layerCount == 5 && submitted->layers[2]->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION,
+            "Final submission has black and preview quads for both eyes around the original projection");
+        const auto* black = reinterpret_cast<const XrCompositionLayerQuad*>(submitted->layers[0]);
+        const auto* scene = reinterpret_cast<const XrCompositionLayerProjection*>(submitted->layers[2]);
+        const auto* outline = reinterpret_cast<const XrCompositionLayerQuad*>(submitted->layers[3]);
+        check(black->type == XR_TYPE_COMPOSITION_LAYER_QUAD && black->eyeVisibility == XR_EYE_VISIBILITY_LEFT &&
+            black->space == scene->space && black->subImage.swapchain != scene->views[0].subImage.swapchain &&
+            outline->layerFlags == XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT && scene->views[0].next &&
+            scene->views[0].subImage.imageRect.extent.width == 1600, "Black and preview layers preserve the eye images and depth chain");
+        check(std::abs(black->size.width - (std::tan(.68F) - std::tan(-.98F))) < 1e-6F &&
+            std::abs(outline->size.width - black->size.width * .9F) < 1e-6F,
+            "Live preview shows the newly selected edge while the render size is kept for this session");
+        return XR_SUCCESS;
+    };
+    check(end_frame_with_publication(session, &frame, downstream) == XR_SUCCESS, "Native final submission applies crop layers");
+    register_presenter_end_frame(session, downstream);
+    check(presenter_end_frame_with_menu_locked(session, &frame) == XR_SUCCESS, "Frame Gen final submission applies the same crop layers");
+    frame.displayTime = 400'000'000;
+    headset_crop::Frame between_flashes;
+    check(between_flashes.apply(session, &frame)->layerCount == 3, "Preview blinks without removing the black background");
+    owner.max_layers = 1;
+    headset_crop::Frame at_limit;
+    check(at_limit.apply(session, &frame) == &frame && frame.layerCount == 1 && frame.layers == layers,
+        "Layer limit leaves the application frame intact");
+    published_menus.erase(session);
+    sessions.erase(session);
+    instances.erase(instance);
+    std::cout << "PASS FOV crop recommendations, projection, and final submission\n";
+}
+
 int main(int argc,char** argv) {
     std::cout.setf(std::ios::unitbuf);
     try {
         if(argc>1&&std::string(argv[1])=="--openxr-stereo-alignment") {stereo_alignment_validation();return 0;}
+        if(argc>1&&std::string(argv[1])=="--fov-crop") {fov_crop_validation();return 0;}
+        if(argc==1) fov_crop_validation();
         if(argc>1&&std::string(argv[1])=="--nr-native") {submission_diagnostics_validation();color_scale_bias_validation();native_nr_validation();return 0;}
         if(argc>1&&std::string(argv[1])=="--menu-live-cursor") {
             for(auto format:{DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,DXGI_FORMAT_B8G8R8A8_UNORM_SRGB})menu_cursor_validation(format);

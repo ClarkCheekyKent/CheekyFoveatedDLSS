@@ -92,7 +92,7 @@ bool set_named_setting(Settings& s, std::string_view key, std::string_view value
     return false;
 }
 std::string_view setting_group(std::string_view key) {
-    if(key.starts_with("Quad"))return "gaze";
+    if(key.starts_with("Quad") || key.starts_with("FovCrop"))return "gaze";
     if (key.starts_with("Fg")) return "fg";
     if (key.starts_with("Nr")) return "nr";
     if (key.starts_with("PerformanceOverlay")) return "overlay";
@@ -171,6 +171,7 @@ bool read_settings_file(const std::filesystem::path& path, Settings& s, std::str
     candidate.manual_stereo_mapping = false;
     candidate.manual_stereo_right_first = false;
     candidate.quad_publication = cheeky::quad_publication::enabled_by_default;
+    candidate.fov_crop = {};
     candidate.quad_manual_assignment=false;candidate.quad_show_numbers=false;
     candidate.quad_saved_roles={};candidate.quad_saved_source_count=0;
     candidate.independent_openxr_gaze = false;

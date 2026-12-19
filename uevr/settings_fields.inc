@@ -140,3 +140,13 @@ CHEEKY_SETTING("NrPass3Style", nr_extra_passes[1].style)
 CHEEKY_SETTING("NrPass3Intensity", nr_extra_passes[1].intensity)
 CHEEKY_SETTING("NrPass3LocalStructureStrength", nr_extra_passes[1].local_structure_strength)
 CHEEKY_SETTING("NrPass3LocalToneStrength", nr_extra_passes[1].local_tone_strength)
+CHEEKY_SETTING("FovCropAdvanced", fov_crop.advanced)
+#ifndef CHEEKY_PROFILE_SETTINGS
+CHEEKY_SETTING("FovCropPreview", fov_crop.preview)
+#endif
+CHEEKY_SETTING("FovCropHorizontal", fov_crop.horizontal)
+CHEEKY_SETTING("FovCropVertical", fov_crop.vertical)
+CHEEKY_SETTING("FovCropUp", fov_crop.up)
+CHEEKY_SETTING("FovCropDown", fov_crop.down)
+CHEEKY_SETTING("FovCropOuter", fov_crop.outer)
+CHEEKY_SETTING("FovCropInner", fov_crop.inner)

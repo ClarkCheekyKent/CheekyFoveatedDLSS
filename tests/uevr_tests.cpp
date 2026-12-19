@@ -365,6 +365,14 @@ void settings_tests(const std::filesystem::path& root) {
         preview.gaze_fallback_fixed_offset == -.3F && !preview.preview_gaze_fallback &&
         serialize_settings(configured_settings()).find("PreviewGazeFallback") == std::string::npos,
         "The offset roundtrips through the profile and preview starts off");
+    require(set_named_setting(preview, "FovCropAdvanced", "1") && set_named_setting(preview, "FovCropInner", ".75") &&
+        set_named_setting(preview, "FovCropPreview", "1"), "FOV crop and preview accept live settings edits");
+    update_settings(preview);
+    require(configured_settings().fov_crop.preview && settings_json(configured_settings()).find("\"FovCropPreview\":true") != std::string::npos,
+        "Crop preview is visible in live settings");
+    require(write_settings_file(path, configured_settings(), error) && read_settings_file(path, preview, error) &&
+        preview.fov_crop.advanced && preview.fov_crop.inner == .75F && preview.fov_crop.outer == 1.F && !preview.fov_crop.preview,
+        "Crop amounts survive a restart while the flashing preview starts off");
     require(!Settings{}.performance_overlay, "The performance overlay starts off");
     require(set_named_setting(preview, "PerformanceOverlay", "3") && set_named_setting(preview, "PerformanceOverlaySize", "30") &&
         set_named_setting(preview, "PerformanceOverlayHeight", "-99") && set_named_setting(preview, "PerformanceOverlaySide", "12"), "Performance overlay settings are known");

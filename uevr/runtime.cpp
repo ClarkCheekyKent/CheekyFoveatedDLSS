@@ -990,6 +990,12 @@ extern "C" __declspec(dllexport) void __cdecl CheekyPerformance_PublishV1(const 
         performance_numbers.json.assign(json, length); performance_numbers.at = GetTickCount64();
     } catch (...) {}
 }
+extern "C" __declspec(dllexport) bool __cdecl CheekyFovCrop_GetPreviewV1(cheeky::fov_crop::PreviewV1* out) noexcept {
+    if (!out || out->size != sizeof(*out)) return false;
+    out->settings = configured_settings().fov_crop;
+    return true;
+}
+
 extern "C" __declspec(dllexport) bool __cdecl CheekyPerformanceOverlay_GetOptionsV1(CheekyPerformanceOverlayOptionsV1* out) noexcept {
     if (!out || out->abi != 1 || out->size < performance_overlay_first_options_size) return false;
     const auto settings = configured_settings();

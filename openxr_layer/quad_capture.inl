@@ -70,6 +70,7 @@ XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEnumerateViewConfigurations(XrInstance i
 XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEnumerateViewConfigurationViews(XrInstance instance,XrSystemId system,
     XrViewConfigurationType type,uint32_t capacity,uint32_t* count,XrViewConfigurationView* output) {
     Dispatch dispatch;bool enabled{};
+    cheeky::fov_crop::Settings fov_crop;
     const auto finish=[&](XrResult result){
         const bool count_valid=count&&(XR_SUCCEEDED(result)||result==XR_ERROR_SIZE_INSUFFICIENT);
         log_startup("QUAD-CAPTURE enumerate_views instance=%p system=%llu configuration=%d capacity=%u result=%d count_valid=%u count=%u provider=%u\n",
@@ -81,9 +82,15 @@ XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEnumerateViewConfigurationViews(XrInstan
         return result;
     };
     {std::lock_guard lock(state_mutex);auto it=instances.find(instance);if(it==instances.end())return finish(XR_ERROR_HANDLE_INVALID);
-        dispatch=it->second.dispatch;enabled=it->second.quad_capture_enabled;}
+        dispatch=it->second.dispatch;enabled=it->second.quad_capture_enabled;fov_crop=it->second.fov_crop;}
     if(!dispatch.enumerate_view_configuration_views)return finish(XR_ERROR_FUNCTION_UNSUPPORTED);
-    if(!enabled||!cheeky::quad_capture::is_quad(type))return finish(dispatch.enumerate_view_configuration_views(instance,system,type,capacity,count,output));
+    if(!enabled||!cheeky::quad_capture::is_quad(type)) {
+        const auto result = dispatch.enumerate_view_configuration_views(instance, system, type, capacity, count, output);
+        if (XR_SUCCEEDED(result) && capacity >= 2 && count && *count == 2 && output &&
+            type == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO && cheeky::fov_crop::enabled(fov_crop) &&
+            headset_crop::mutable_stereo(dispatch, instance, system)) cheeky::fov_crop::recommend(fov_crop, output);
+        return finish(result);
+    }
     if(!count||(capacity&&!output))return finish(XR_ERROR_VALIDATION_FAILURE);
     *count=4;if(!capacity)return finish(XR_SUCCESS);if(capacity<4)return finish(XR_ERROR_SIZE_INSUFFICIENT);
     std::array<XrViewConfigurationView,2> stereo{{{XR_TYPE_VIEW_CONFIGURATION_VIEW},{XR_TYPE_VIEW_CONFIGURATION_VIEW}}};uint32_t n{};

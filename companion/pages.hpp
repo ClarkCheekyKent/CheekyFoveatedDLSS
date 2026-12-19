@@ -92,6 +92,7 @@ inline Values without_game_dlss(Values values) {
 }
 
 namespace choices {
+inline constexpr Option fov_crop_mode[]{{0, L"Simple"}, {1, L"Advanced"}};
 inline constexpr Option center_preset[]{{0, L"Game default"}, {5, L"E (fastest)"}, {10, L"J"}, {11, L"K"}, {12, L"L"}, {13, L"M"}};
 inline constexpr Option periphery_preset[]{{5, L"E (fastest)"}, {10, L"J"}, {11, L"K"}, {12, L"L"}, {13, L"M"}};
 inline constexpr Option multiplier[]{{2, L"2x"}, {3, L"3x"}, {4, L"4x"}};
@@ -169,6 +170,10 @@ namespace shown {
 using V = const Values&;
 inline bool quad(V v) { return is_on(v, fact::quad); }
 inline bool not_quad(V v) { return !quad(v); }
+inline bool fov_crop(V v) { return v.contains("FovCropHorizontal") && !is_on(v, fact::native_vr) && !quad(v); }
+inline bool simple_fov_crop(V v) { return fov_crop(v) && !is_on(v, "FovCropAdvanced"); }
+inline bool advanced_fov_crop(V v) { return fov_crop(v) && is_on(v, "FovCropAdvanced"); }
+inline bool fov_crop_preview(V v) { return fov_crop(v) && is_on(v, fact::live) && !is_on(v, fact::quad_publication_active); }
 inline bool sr_preset(V v) { return is_on(v, fact::sr); }
 inline bool rr_preset(V v) { return is_on(v, fact::rr); }
 inline bool peripheral_dlss(V v) { return is_on(v, "PeripheralDlaa"); }
@@ -446,6 +451,7 @@ inline const std::vector<Row>& dlss5() {
 }
 inline const std::vector<Row>& headset() {
     using namespace parts;
+    constexpr auto minimum = cheeky::fov_crop::minimum_retained;
     static const std::vector<Row> rows{
         choice("CenterMode", L"Focus area follows", choices::center_mode, L"Eye tracking needs a headset that has it. Without a signal the area returns to its fixed place.", shown::not_quad),
         choice("SimulationPattern", L"Simulated movement", choices::pattern, L"", shown::simulated),
@@ -454,6 +460,16 @@ inline const std::vector<Row>& headset() {
         slider("AlignedHeightOffset", L"Height offset", -1, 1, .01F, Unit::offset, L"", shown::fixed_aligned),
         slider("HeightOffset", L"Height offset", -1, 1, .01F, Unit::offset, L"", shown::fixed_manual),
         slider("XOffset", L"Stereo offset", -1, 1, .01F, Unit::offset, L"", shown::stereo_offset),
+        when(shown::fov_crop, heading(L"FOV crop")),
+        choice("FovCropAdvanced", L"Controls", choices::fov_crop_mode,
+            L"100% keeps the full view. Restart the game to apply the new render size. Requires compatible stereo OpenXR in DirectX 11 or 12.", shown::fov_crop),
+        slider("FovCropHorizontal", L"Horizontal", minimum, 1, .01F, Unit::percent, L"", shown::simple_fov_crop),
+        slider("FovCropVertical", L"Vertical", minimum, 1, .01F, Unit::percent, L"", shown::simple_fov_crop),
+        slider("FovCropUp", L"Up", minimum, 1, .01F, Unit::percent, L"", shown::advanced_fov_crop),
+        slider("FovCropDown", L"Down", minimum, 1, .01F, Unit::percent, L"", shown::advanced_fov_crop),
+        slider("FovCropOuter", L"Outer", minimum, 1, .01F, Unit::percent, L"Keeps this much of each outward half.", shown::advanced_fov_crop),
+        slider("FovCropInner", L"Inner", minimum, 1, .01F, Unit::percent, L"Keeps this much of each nose-side half, which affects binocular overlap.", shown::advanced_fov_crop),
+        toggle("FovCropPreview", L"Flash crop edges", L"Flashes a thin outline in the headset as you adjust the crop.", shown::fov_crop_preview),
         heading(L"Quad views"),
         when(shown::quad_publication_game, fold("@quad_advanced", L"Advanced")),
         in("@quad_advanced", toggle("QuadPublication", L"Allow quad views",

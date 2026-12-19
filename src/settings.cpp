@@ -29,6 +29,7 @@ std::atomic<bool> d3d12_lower_hook{true};
 std::atomic<bool> d3d11_use_d3d12_transport{false};
 std::atomic<bool> d3d12_quad_compose_wait{true};
 std::atomic<bool> quad_publication{cheeky::quad_publication::enabled_by_default};
+cheeky::fov_crop::Settings fov_crop;
 std::atomic<bool> peripheral_dlaa_enabled{true};
 std::atomic<std::uint32_t> peripheral_dlaa_scale_bits{0x3F400000U};
 std::atomic<std::uint32_t> center_preset{};
@@ -254,6 +255,7 @@ Settings configured_settings() noexcept {
         d3d11_use_d3d12_transport.load(std::memory_order_acquire);
     settings.d3d12_quad_compose_wait = d3d12_quad_compose_wait.load(std::memory_order_acquire);
     settings.quad_publication = quad_publication.load(std::memory_order_acquire);
+    settings.fov_crop = fov_crop;
     settings.peripheral_dlaa_enabled =
         peripheral_dlaa_enabled.load(std::memory_order_acquire);
     settings.peripheral_dlaa_scale = load_float(peripheral_dlaa_scale_bits);
@@ -408,6 +410,9 @@ void update_settings(const Settings& settings) noexcept {
     const auto bounded = [](float value, float lo, float hi, float fallback) {
         return std::isfinite(value) ? std::clamp(value, lo, hi) : fallback;
     };
+    fov_crop = settings.fov_crop;
+    for (auto* retained : {&fov_crop.horizontal, &fov_crop.vertical, &fov_crop.up, &fov_crop.down, &fov_crop.outer, &fov_crop.inner})
+        *retained = bounded(*retained, cheeky::fov_crop::minimum_retained, 1.F, 1.F);
     fg_settings.width = bounded(fg_settings.width, 0.2F, 1.0F, 0.55F);
     fg_settings.height = bounded(fg_settings.height, 0.2F, 1.0F, 0.45F);
     fg_settings.x = bounded(fg_settings.x, -0.5F, 0.5F, 0.0F);

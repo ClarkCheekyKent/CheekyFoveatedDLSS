@@ -20,6 +20,7 @@
 #include "eye_calibration.hpp"
 #include "layer_host.hpp"
 #include "projection_selection.hpp"
+#include "fov_crop.hpp"
 #include "fg_async.hpp"
 #include "fg_restart_policy.hpp"
 #include "quad_capture.hpp"
@@ -37,6 +38,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstdarg>
@@ -613,6 +615,15 @@ struct SessionState {
         std::int64_t last_frame{};
         bool failed{}, counting{};
     } performance_card;
+    struct CropOverlay {
+        Menu colors;
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> uploads;
+        cheeky::fov_crop::Settings preview;
+        ULONGLONG next_query{};
+        bool ready{}, failed{};
+    } crop_overlay;
+    cheeky::fov_crop::Settings fov_crop;
+    bool fov_crop_supported{};
     Microsoft::WRL::ComPtr<ID3D12Resource> cursor_upload;
     bool cursor_ready{}, cursor_failed{}, cursor_controller_drag{};
     struct LocatedProjection {
@@ -765,6 +776,8 @@ void note_runtime_queue_counters_locked(SessionState& session) noexcept {
         static_cast<unsigned long long>(releases.signal_failures.load()), static_cast<unsigned long long>(releases.wait_fallbacks.load()));
 }
 struct InstanceState {
+    cheeky::fov_crop::Settings fov_crop;
+    bool fov_crop_d3d{};
     bool quad_capture_enabled{};
     bool quad_capture_prefer_quad{};
     bool quad_output_extension{};
@@ -1927,6 +1940,7 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetCadenceV1(CheekyFgCade
 extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetPerformance(CheekyFgPerformance* out) noexcept;
 extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetBatchTimingsV2(CheekyFgBatchTimingsV2* out) noexcept;
 #include "performance_overlay.inl"
+#include "fov_crop.inl"
 
 struct SnapshotSlot {
     std::atomic<std::uint32_t> readers{};
@@ -2914,6 +2928,16 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
 
     InstanceState state{};
     state.instance = *instance;
+    bool other_graphics{};
+    for (uint32_t i = 0; i < info->enabledExtensionCount; ++i) {
+        const auto* name = info->enabledExtensionNames[i];
+        state.fov_crop_d3d |= std::strcmp(name, XR_KHR_D3D11_ENABLE_EXTENSION_NAME) == 0 ||
+            std::strcmp(name, XR_KHR_D3D12_ENABLE_EXTENSION_NAME) == 0;
+        other_graphics |= std::strcmp(name, "XR_KHR_vulkan_enable") == 0 || std::strcmp(name, "XR_KHR_vulkan_enable2") == 0 ||
+            std::strcmp(name, "XR_KHR_opengl_enable") == 0 || std::strcmp(name, "XR_KHR_opengl_es_enable") == 0;
+    }
+    state.fov_crop_d3d &= !other_graphics;
+    if (state.fov_crop_d3d) state.fov_crop = headset_crop::read_profile();
     state.quad_capture_enabled = quad_requested;
     state.quad_capture_prefer_quad = quad_requested&&prefer_quad_host;
     state.quad_output_extension = quad_output_extension || downstream_api >= XR_MAKE_VERSION(1,1,0);
@@ -3034,6 +3058,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
 ) {
     std::lock_guard menu_lock(menu_mutex);
     std::vector<std::shared_ptr<cheeky::fg::Presenter>> retired_presenters;
+    std::vector<SessionState::CropOverlay> retired_crops;
     Dispatch dispatch{};
     XrAction action{XR_NULL_HANDLE};
     XrActionSet action_set{XR_NULL_HANDLE};
@@ -3058,6 +3083,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
                 destroy_menu(session_it->second.cursor_menu, dispatch);
                 destroy_menu(session_it->second.performance_card.next, dispatch);
                 destroy_menu(session_it->second.performance_card.shown, dispatch);
+                if (session_it->second.crop_overlay.colors.swapchain)
+                    retired_crops.push_back(std::move(session_it->second.crop_overlay));
                 session_it->second.calibration.destroy(cheeky::openxr_calibration::bridge());
                 if(session_it->second.fg)retired_presenters.push_back(std::move(session_it->second.fg));
                 session_it = sessions.erase(session_it);
@@ -3079,6 +3106,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
     }
     for(auto& presenter:retired_presenters)presenter->invalidate_temporal();
     retired_presenters.clear();
+    for (auto& crop : retired_crops) destroy_menu(crop.colors, dispatch);
     if (action != XR_NULL_HANDLE && dispatch.destroy_action != nullptr) {
         static_cast<void>(dispatch.destroy_action(action));
     }
@@ -3255,6 +3283,12 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
     // graphics_queue stays the game's queue: captures and the layer's own
     // work keep using it. The runtime's queue follows it through the handoff.
     session_state.runtime_order = order;
+    if (instance_state->fov_crop_d3d && (session_state.graphics_api == 11 || session_state.graphics_api == 12)) {
+        session_state.fov_crop_supported = headset_crop::mutable_stereo(instance_state->dispatch, instance, info->systemId);
+        if (session_state.fov_crop_supported) session_state.fov_crop = instance_state->fov_crop;
+        if (cheeky::fov_crop::enabled(instance_state->fov_crop))
+            log_startup("FOV-CROP runtime=%s mutable_stereo=%u\n", instance_state->runtime_name.c_str(), unsigned(session_state.fov_crop_supported));
+    }
     session_state.generation = next_session_generation.fetch_add(
         1U, std::memory_order_relaxed
     );
@@ -3298,6 +3332,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     std::lock_guard menu_lock(menu_mutex);
     std::shared_ptr<cheeky::fg::Presenter> retired_fg;
     std::shared_ptr<cheeky::quad_publication::Output> retired_output;
+    SessionState::CropOverlay retired_crop;
     Dispatch dispatch{};
     XrSpace gaze_space{XR_NULL_HANDLE};
     XrSpace calibration_local_space{XR_NULL_HANDLE}, view_space{XR_NULL_HANDLE};
@@ -3318,6 +3353,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
         destroy_menu(session_it->second.cursor_menu, dispatch);
         destroy_menu(session_it->second.performance_card.next, dispatch);
         destroy_menu(session_it->second.performance_card.shown, dispatch);
+        retired_crop = std::move(session_it->second.crop_overlay);
         gaze_space = session_it->second.gaze_space;
         calibration_local_space = session_it->second.calibration_local_space;
         view_space = session_it->second.view_space;
@@ -3340,6 +3376,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     }
     if(retired_fg)retired_fg->invalidate_temporal();
     retired_fg.reset();
+    destroy_menu(retired_crop.colors, dispatch);
     if (retired_output) retired_output->close();
     age_retired_chains(session,true);
     gate_swapchain_calls.store(false,std::memory_order_release); // No presenter is left.
@@ -3457,7 +3494,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginSession(
             runtime_offers_quad_output(instance->instance, instance->dispatch, owner.system_id)) {
             if (owner.graphics_api == 11) vram_adapter = cheeky::quad_publication::adapter_for(static_cast<ID3D11Device*>(owner.graphics_device));
             else vram_adapter = quad_output_adapter12(static_cast<ID3D12Device*>(owner.graphics_device));
-            if (quad_output_requested) {
+            if (quad_output_requested && !cheeky::fov_crop::enabled(owner.fov_crop)) {
                 if (owner.graphics_api == 11) quad_output = prepare_quad_output11(instance->instance, instance->dispatch, owner, wide_percent);
                 else quad_output = prepare_quad_output12(instance->instance, instance->dispatch, owner, wide_percent);
                 if (quad_output) {
@@ -3915,6 +3952,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrLocateViews(
     PFN_xrGetActionStatePose get_pose{};
     PFN_xrLocateSpace locate_space{};
     bool emulating_quad{};
+    cheeky::fov_crop::Settings fov_crop;
     std::shared_ptr<cheeky::quad_publication::Output> quad_output;
     XrAction gaze_action{XR_NULL_HANDLE};
     XrSpace gaze_space{XR_NULL_HANDLE};
@@ -3932,6 +3970,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrLocateViews(
         emulating_quad = session_state.quad_capture && locate_info && cheeky::quad_capture::is_quad(locate_info->viewConfigurationType);
         if (locate_info && locate_info->viewConfigurationType == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO)
             quad_output = session_state.quad_output;
+        if (locate_info && locate_info->viewConfigurationType == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO &&
+            !quad_output && !session_state.quad_capture) fov_crop = session_state.fov_crop;
         if (locate_info && locate_info->viewConfigurationType == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO)
             poll_independent_gaze_locked(*instance, session_state, locate_info->displayTime);
         gaze_space = session_state.gaze_space;
@@ -3971,6 +4011,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrLocateViews(
     // The runtime's recommended optics can differ from the application's
     // submitted projection. Apply the last submitted FOV and relative eye
     // rotation to the current tracked poses; never reuse an old absolute pose.
+    if (view_state && (view_state->viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT)) cheeky::fov_crop::locate(fov_crop, views);
     std::array<XrView, 2> effective_views{views[0], views[1]};
     bool submitted_projection{};
     std::size_t located_slot{};
@@ -5352,6 +5393,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
         forward_held_app_releases(AppReleaseForward::passthrough);
         return end_frame_with_publication(session,info,next);};
     performance_overlay::Frame with_card;
+    if (menu_session) headset_crop::update(*menu_session, menu_dispatch, frame_end_info);
     const auto* shown_info = menu_session ? with_card.apply(frame_end_info, *menu_session, menu_dispatch, bool(presenter)) : frame_end_info;
     const auto result = menu_session ? submit_menu_frame(shown_info,menu_dispatch,*menu_session,bool(presenter),downstream)
                                      : downstream(frame_end_info);
