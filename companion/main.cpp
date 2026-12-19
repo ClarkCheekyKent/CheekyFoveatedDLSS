@@ -776,8 +776,9 @@ void alert_panel(const Rect& r) {
     app.canvas.stroke(r.inset(5, 5), {t::cream, .35F}, 1, t::radius - 2);
 }
 std::wstring steamvr_text(const Game& game) {
-    return std::wstring(app.details[game.executable].dlss.vr.only_steamvr() ? L"This game uses native SteamVR." : L"This game starts in native SteamVR.") +
-        L" Cheeky's OpenXR layer only starts in OpenXR games.\n\nNative VR Proxy keeps SteamVR and enables live settings, eye calibration, and game DLSS 5 where supported. OpenComposite switches the game to OpenXR for Cheeky Frame Gen and Universal DLSS 5 on supported setups.";
+    const auto& vr = app.details[game.executable].dlss.vr;
+    return std::wstring(vr.only_steamvr() ? L"This game uses native SteamVR." : L"This game starts in native SteamVR.") +
+        L"\n\n" + openvr_setup_text(vr.can_install_native_vr());
 }
 constexpr wchar_t cannot_load[] = L"Choose how Cheeky starts";
 constexpr wchar_t install_native_label[] = L"Install Native VR Proxy", install_composite_label[] = L"Install OpenComposite";
@@ -785,10 +786,9 @@ float draw_steamvr(const Game& game, float x, float y, float width) {
     auto& canvas = app.canvas;
     const auto text = steamvr_text(game);
     const float room = width - 48, title_h = canvas.measure_height(cannot_load, t::hero_small, room), text_h = canvas.measure_height(text, t::body, room);
-    std::vector<Entry> choices;
+    std::vector<Entry> choices{{"opencomposite", install_composite_label, true, !app.composing, [] { start_opencomposite(Fix::opencomposite); }}};
     if (app.details[game.executable].dlss.vr.can_install_native_vr())
-        choices.push_back({"native-vr", install_native_label, true, !app.composing, [] { start_native_vr(); }});
-    choices.push_back({"opencomposite", install_composite_label, choices.empty(), !app.composing, [] { start_opencomposite(Fix::opencomposite); }});
+        choices.push_back({"native-vr", install_native_label, false, !app.composing, [] { start_native_vr(); }});
     const auto places = place_buttons(choices, x + 24, y + 40 + title_h + text_h, x + width - 24);
     const float height = places.back().bottom() + 20 - y;
     alert_panel({x, y, width, height});
@@ -1380,13 +1380,11 @@ void draw_question(float width, float height) {
     app.hits.clear();
     canvas.fill({0, 0, width, height}, {0x000000, .6F});
     const auto text = steamvr_text(*game) + L"\n\nLaunch anyway to play without Cheeky.";
-    const bool native = app.details[game->executable].dlss.vr.can_install_native_vr();
-    std::vector<Entry> actions;
-    if (native) actions.push_back({"ask-native", install_native_label, true, !app.composing, [] { app.asking.clear(); start_native_vr(); app.redraw(); }});
-    const Entry other_actions[]{{"ask-composite", install_composite_label, !native, !app.composing, [] { app.asking.clear(); start_opencomposite(Fix::opencomposite); }},
-        {"ask-launch", L"Launch anyway", false, true, [name = game->executable] { app.asking.clear(); launch_game(name); }},
-        {"ask-cancel", L"Cancel", false, true, [] { app.asking.clear(); app.redraw(); }}};
-    actions.insert(actions.end(), std::begin(other_actions), std::end(other_actions));
+    std::vector<Entry> actions{{"ask-composite", install_composite_label, true, !app.composing, [] { app.asking.clear(); start_opencomposite(Fix::opencomposite); }}};
+    if (app.details[game->executable].dlss.vr.can_install_native_vr())
+        actions.push_back({"ask-native", install_native_label, false, !app.composing, [] { app.asking.clear(); start_native_vr(); app.redraw(); }});
+    actions.push_back({"ask-launch", L"Launch anyway", false, true, [name = game->executable] { app.asking.clear(); launch_game(name); }});
+    actions.push_back({"ask-cancel", L"Cancel", false, true, [] { app.asking.clear(); app.redraw(); }});
     const float w = std::min(width - 40, 680.F), room = w - 56, title_h = canvas.measure_height(cannot_load, t::hero_small, room), text_h = canvas.measure_height(text, t::body, room);
     const float bx = (width - w) / 2, button_y = 52 + title_h + text_h;
     const auto places = place_buttons(actions, bx + 28, button_y, bx + w - 28);

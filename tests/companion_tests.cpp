@@ -853,8 +853,8 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         const std::vector<Layer> fine{{bin / "xr_apilayer_cheeky_foveated_dlss.json", L"CHEEKY", true, true}};
         setup.vr = state();
         auto problems = find_problems(setup, fine);
-        require(problems.size() == 1 && problems[0].fix == Fix::install_native_vr && problems[0].also == Fix::opencomposite && !problems[0].harmless,
-            "A native SteamVR game offers both ways to start Cheeky");
+        require(problems.size() == 1 && problems[0].fix == Fix::opencomposite && problems[0].also == Fix::install_native_vr && !problems[0].harmless,
+            "A native SteamVR game recommends OpenComposite and offers the proxy as an alternative");
         require(problems[0].title == L"This game uses SteamVR, not OpenXR", "It has no OpenXR");
         setup.vr.openxr = true;
         problems = find_problems(setup, fine);

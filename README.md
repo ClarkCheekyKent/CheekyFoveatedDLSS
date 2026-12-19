@@ -34,13 +34,12 @@ setup. [Companion setup](standalone/README.md#openxr-games-without-a-game-folder
 
 ### Native SteamVR and LibOVR
 
-Add the game's executable in **Cheeky Companion** and choose **Install Native
-VR Proxy**. The OpenXR layer only starts in OpenXR games. The proxy gives
-Cheeky a way to start while the game keeps its OpenVR or LibOVR runtime.
-Companion connects for live settings, including eye calibration and game DLSS 5
-where supported. On compatible OpenVR games, **Install OpenComposite** is the
-alternative that switches the game to OpenXR for Cheeky Frame Gen and
-**Headset image (Universal)** DLSS 5. [Choose a VR setup](USAGE.md#companion-app)
+Add the game's executable in **Cheeky Companion**. Choose **Install
+OpenComposite** for compatible OpenVR games to get Cheeky Frame Gen and
+**Headset image (Universal)** DLSS 5 through OpenXR. Some games and SteamVR
+features may be incompatible. **Install Native VR Proxy** keeps native SteamVR
+or LibOVR and supports live settings, eye calibration and game DLSS 5 where
+available. [Choose a VR setup](USAGE.md#companion-app)
 
 ### Standalone
 

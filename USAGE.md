@@ -114,21 +114,22 @@ with UEVR. They can be changed while the game runs or before it starts.
   layer. **Clean up** moves an older Cheeky from the game's
   folder to the Recycle Bin, after showing the list.
 - For games that start in native OpenVR, **Overview**, **Diagnostics**, and the
-  **Launch** prompt offer two ways to start Cheeky. Its OpenXR layer loads only
-  in OpenXR games. Close the 64-bit game before installing either option.
+  **Launch** prompt recommend **Install OpenComposite**. Close the 64-bit game
+  before changing how Cheeky starts.
+  - **Install OpenComposite** switches compatible OpenVR games to OpenXR for
+    Cheeky Frame Gen and Universal DLSS 5. Some games and SteamVR-specific
+    features may be incompatible. **Roll back** restores the original
+    `openvr_api.dll` from `openvr_api.dll_bak`. A game update or Steam file check
+    can restore the original file. Switching from another OpenComposite build
+    keeps that build as `openvr_api.dll_opencomposite`.
   - **Install Native VR Proxy** keeps the game's VR runtime. Companion copies
     the matching Cheeky runtime and one loader beside the executable, using
     `version.dll` if `dxgi.dll` is occupied. The game has to load that DLL.
     **Diagnostics** also offers this option for native LibOVR games. Launch the
     game to connect live settings. The **Headset** page keeps eye calibration,
-    and **DLSS 5** offers before and after game upscaling. **Remove Native VR
-    Proxy** removes the loader and runtime that Companion installed.
-  - **Install OpenComposite** switches compatible OpenVR games to OpenXR for
-    Cheeky Frame Gen and Universal DLSS 5. The game's original `openvr_api.dll`
-    is saved as `openvr_api.dll_bak`. **Roll back** restores it, and **Update**
-    appears when a newer build is available. A game update or Steam file check
-    can restore the original file. Switching from another OpenComposite build
-    keeps that build as `openvr_api.dll_opencomposite`.
+    and **DLSS 5** offers before and after game upscaling. Cheeky Frame Gen and
+    Universal DLSS 5 are unavailable on this route. **Remove Native VR Proxy**
+    removes the loader and runtime that Companion installed.
   - To change routes, remove the Native VR Proxy or roll back OpenComposite
     first. Both routes use the same Companion game settings.
 - When it starts, Cheeky Companion asks GitHub whether there is a newer Cheeky, and
