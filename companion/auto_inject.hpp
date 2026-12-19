@@ -84,6 +84,8 @@ inline std::wstring problem(const std::vector<Step>& steps) {
     if (steps.back().action != Action::inject) return L"The last step must inject UEVR.";
     return {};
 }
+// Its setup page was finished once: only then can it be turned on and off from the menu.
+inline bool is_set_up(const Plan& plan) { return !plan.steps.empty(); }
 inline std::wstring problem(const Plan& plan) {
     if (plan.injector.empty()) return L"Choose UEVR's injector.";
     return problem(plan.steps);

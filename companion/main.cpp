@@ -60,7 +60,7 @@ struct UevrSetup {
     std::vector<Choice> games; // Those not on the list.
     bool remove_old{true};
 };
-// The Auto Inject page of one game, with its choices until Done.
+// The Auto Inject page of one game, with its choices until Enable, Save or Cancel.
 struct AutoInjectSetup {
     std::wstring executable, name;
     auto_inject::Plan plan;
@@ -68,7 +68,8 @@ struct AutoInjectSetup {
     std::vector<std::wstring> others, other_names; // Games to copy from.
     int editing{-1}; // The step whose text is being typed.
     std::size_t caret{};
-    std::wstring problem; // Why Done did not close the page.
+    std::wstring problem; // Why Enable or Save did not close the page.
+    bool set_up{}; // Saved before: the page saves, and keeps whether it is on.
 };
 // Auto Inject at work after Launch, or how it ended.
 struct AutoRun {
@@ -1262,12 +1263,12 @@ void read_injectors(AutoInjectSetup& setup) {
     setup.labels.clear();
     for (const auto& path : setup.injectors) setup.labels.push_back(std::filesystem::path(path).parent_path().filename().wstring());
 }
-void open_auto_setup(const Game& game, bool enable) {
+void open_auto_setup(const Game& game) {
     auto setup = std::make_unique<AutoInjectSetup>();
     setup->executable = game.executable;
     setup->name = game.name;
     setup->plan = ai::load(game.executable);
-    if (enable) setup->plan.enabled = true;
+    setup->set_up = ai::is_set_up(setup->plan);
     if (setup->plan.steps.empty()) setup->plan.steps = ai::press_any();
     read_injectors(*setup);
     if (setup->plan.injector.empty() && !setup->injectors.empty()) setup->plan.injector = setup->injectors.front();
@@ -1295,7 +1296,8 @@ void close_auto_setup(bool keep) {
     if (keep) {
         auto& setup = *app.auto_setup;
         setup.editing = -1;
-        setup.problem = setup.plan.enabled ? ai::problem(setup.plan) : std::wstring{};
+        if (!setup.set_up) setup.plan.enabled = true; // Enable.
+        setup.problem = ai::problem(setup.plan);
         if (!setup.problem.empty()) { app.redraw(); return; }
         if (!ai::save(setup.executable, setup.plan)) { fail("Could not save Auto Inject"); return; }
     }
@@ -1468,14 +1470,10 @@ float draw_auto_setup(float x, float y, float width) {
         const std::wstring add_label = L"Add injector...";
         const float add_w = app.button_width(add_label), list_w = 280, injector_w = list_w + 10 + add_w;
         const std::wstring folder = plan.injector.empty() ? L"Choose UEVRInjector.exe. Its folder must have UEVRBackend.dll." : std::filesystem::path(plan.injector).parent_path().wstring();
-        const float on_h = row_height({}, t::switch_width), injector_h = row_height(folder, injector_w);
+        const float injector_h = row_height(folder, injector_w);
         const std::wstring give_up_help = L"If the steps are not done by then, Cheeky stops. The game keeps running.";
         const float give_up_h = row_height(give_up_help, 136);
-        app.panel({x, y, width, on_h + injector_h + give_up_h});
-        row_text(y, on_h, L"Auto Inject", {}, t::switch_width);
-        app.switch_control("ai-enabled", right, y + on_h / 2, plan.enabled, {x, y, width, on_h}, [] { if (app.auto_setup) { auto& p = app.auto_setup->plan; p.enabled = !p.enabled; app.auto_setup->problem.clear(); app.redraw(); } });
-        y += on_h;
-        divider(y);
+        app.panel({x, y, width, injector_h + give_up_h});
         row_text(y, injector_h, L"UEVR injector", folder, injector_w);
         const float middle = y + injector_h / 2;
         std::vector<Option> options;
@@ -1612,7 +1610,7 @@ float draw_auto_setup(float x, float y, float width) {
         canvas.text(problem, t::detail, {x + 4, y, width - 40, h + 4}, setup.problem.empty() ? t::muted : t::warning, Align::leading, true);
         y += h + 14;
     }
-    const Entry entries[]{{"ai-done", L"Done", true, true, [] { close_auto_setup(true); }},
+    const Entry entries[]{{"ai-save", setup.set_up ? L"Save" : L"Enable", true, true, [] { close_auto_setup(true); }},
         {"ai-cancel", L"Cancel", false, true, [] { close_auto_setup(false); }}};
     const auto places = place_buttons(entries, x, y, x + width);
     draw_buttons(entries, places);
@@ -1629,7 +1627,7 @@ bool start_auto_inject(const Game& game) {
         return true;
     }
     app.auto_run.reset();
-    if (const auto wrong = ai::problem(plan); !wrong.empty()) { open_auto_setup(game, false); app.auto_setup->problem = wrong; return true; }
+    if (const auto wrong = ai::problem(plan); !wrong.empty()) { open_auto_setup(game); app.auto_setup->problem = wrong; return true; }
     if (!locate_game(game.executable)) return true;
     auto cancel = std::make_shared<std::atomic<bool>>(false);
     const unsigned id = ++app.auto_runs;
@@ -1673,15 +1671,17 @@ void auto_inject_menu(const Game game, const Rect& anchor) { // A copy: the list
     if (app.auto_run && !app.auto_run->busy()) app.auto_run.reset();
     auto plan = ai::load(game.executable);
     const auto menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, 1, plan.enabled ? L"Disable Auto Inject" : L"Enable Auto Inject");
-    AppendMenuW(menu, MF_STRING, 2, L"Set up Auto Inject...");
+    // On and off only once it is set up; the tick says which it is.
+    const bool set_up = ai::is_set_up(plan);
+    if (set_up) AppendMenuW(menu, MF_STRING | (plan.enabled ? MF_CHECKED : MF_UNCHECKED), 1, L"Auto Inject");
+    AppendMenuW(menu, MF_STRING, 2, set_up ? L"Change setup..." : L"Set up Auto Inject...");
     POINT at{static_cast<LONG>(anchor.right() * app.window_canvas.scale()), static_cast<LONG>((anchor.bottom() + 4) * app.window_canvas.scale())};
     ClientToScreen(app.window, &at);
     const auto chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_RIGHTALIGN, at.x, at.y, 0, app.window, nullptr);
     DestroyMenu(menu);
-    if (chosen == 2) { open_auto_setup(game, false); return; }
+    if (chosen == 2) { open_auto_setup(game); return; }
     if (chosen != 1) return;
-    if (!plan.enabled && !ai::problem(plan).empty()) { open_auto_setup(game, true); return; } // Nothing to run yet.
+    if (!plan.enabled && !ai::problem(plan).empty()) { open_auto_setup(game); return; } // Its injector is gone, say: it shows what to fix.
     plan.enabled = !plan.enabled;
     if (!ai::save(game.executable, plan)) fail("Could not change Auto Inject");
     app.redraw();

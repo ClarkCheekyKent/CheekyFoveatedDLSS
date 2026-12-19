@@ -8,8 +8,11 @@
 #include "launch.hpp"
 #include "screen_text.hpp"
 #include <UIAutomation.h>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <fstream>
 #include <functional>
 #include <optional>
 #include <thread>
@@ -81,6 +84,70 @@ inline std::wstring image_path(HANDLE process) {
 }
 inline constexpr wchar_t not_elevated[] = L"runs as administrator and Cheeky Companion does not. Run them the same way.";
 
+struct KeyMessage { UINT message; WPARAM key; LPARAM lparam; };
+// A key press as two posted messages, exactly as post_enter() in
+// HogwartsStartScreen.cpp posts Enter: WM_KEYDOWN with the scan code and a
+// repeat count of 1, then WM_KEYUP with the previous-state and transition bits.
+// Never WM_SYSKEYDOWN and never the context bit (29), which together would read
+// as Alt and the key; Alt+Enter switches a game out of fullscreen. Arrows add
+// the extended-key bit, as a keyboard sends them.
+inline std::array<KeyMessage, 2> key_messages(unsigned key) {
+    const auto scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC);
+    const bool extended = key == VK_UP || key == VK_DOWN || key == VK_LEFT || key == VK_RIGHT;
+    const auto down = static_cast<LPARAM>((scan << 16) | 1U | (extended ? 1U << 24 : 0U));
+    return {{{WM_KEYDOWN, key, down}, {WM_KEYUP, key, down | static_cast<LPARAM>(0xC0000000U)}}};
+}
+// Lets go of Alt in the game. Unreal remembers Alt as held when the game loses
+// focus during Alt+Tab, and reads a later Enter as Alt+Enter: out of fullscreen,
+// and the Enter is lost. A release that was not needed does nothing.
+inline KeyMessage alt_release() {
+    return {WM_KEYUP, VK_MENU, static_cast<LPARAM>((MapVirtualKeyW(VK_MENU, MAPVK_VK_TO_VSC) << 16) | 1U | 0xC0000000U)};
+}
+// Alt, Ctrl and Shift held on the keyboard now, as words; empty when none.
+inline std::wstring held_modifiers() {
+    std::wstring held;
+    const auto down = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
+    if (down(VK_MENU) || down(VK_LMENU) || down(VK_RMENU)) held += L"Alt ";
+    if (down(VK_CONTROL)) held += L"Ctrl ";
+    if (down(VK_SHIFT)) held += L"Shift ";
+    if (!held.empty()) held.pop_back();
+    return held;
+}
+// What Auto Inject did, in the game's settings folder, so a support report has it.
+inline std::filesystem::path log_file(const std::wstring& executable) {
+    const auto folder = config_directory(executable);
+    return folder.empty() ? std::filesystem::path{} : folder / L"CheekyAutoInject.log";
+}
+inline void log_line(const std::wstring& executable, const std::wstring& line) {
+    const auto file = log_file(executable);
+    if (file.empty()) return;
+    std::error_code error;
+    std::filesystem::create_directories(file.parent_path(), error);
+    const bool full = std::filesystem::file_size(file, error) > (256U << 10) && !error; // Starts again rather than growing.
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    wchar_t stamp[32]{};
+    swprintf_s(stamp, L"%04u-%02u-%02u %02u:%02u:%02u.%03u ", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
+    std::ofstream out(file, std::ios::binary | (full ? std::ios::trunc : std::ios::app));
+    out << utf8(stamp + line) << "\r\n";
+}
+inline std::wstring quoted_list(const std::vector<std::wstring>& phrases) {
+    std::wstring list;
+    for (const auto& phrase : phrases) list += (list.empty() ? L"\"" : L", \"") + phrase + L"\"";
+    return list;
+}
+inline std::wstring describe_window(HWND window) {
+    if (!window) return L"none";
+    DWORD pid{};
+    GetWindowThreadProcessId(window, &pid);
+    std::wstring name;
+    if (const Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)); process) name = std::filesystem::path(image_path(process.value)).filename().wstring();
+    wchar_t handle[24]{};
+    swprintf_s(handle, L"%p", static_cast<void*>(window));
+    return (name.empty() ? L"pid " + std::to_wstring(pid) : name) + L" (window " + handle + L")";
+}
+
+// Sends the key. Only with `front` does it touch which window is in front.
 inline void press(HWND window, unsigned key, bool front) {
     const auto scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC);
     const bool extended = key == VK_UP || key == VK_DOWN || key == VK_LEFT || key == VK_RIGHT;
@@ -100,9 +167,7 @@ inline void press(HWND window, unsigned key, bool front) {
             return;
         }
     }
-    const auto down = static_cast<LPARAM>((scan << 16) | 1U | (extended ? 1U << 24 : 0U));
-    PostMessageW(window, WM_KEYDOWN, key, down);
-    PostMessageW(window, WM_KEYUP, key, down | static_cast<LPARAM>(0xC0000000U));
+    for (const auto& message : key_messages(key)) PostMessageW(window, message.message, message.key, message.lparam);
 }
 
 // ---- UEVR's injector ----
@@ -201,6 +266,29 @@ struct Runner {
     Handle process;
 
     void say(Stage stage, int seconds = 0) { report({stage, seconds, {}}); }
+    void log(const std::wstring& line) const { log_line(executable, line); }
+    // Presses the step's key once Alt, Ctrl and Shift are let go, and writes down
+    // how. Whether the game was in front when it went.
+    bool send_key(const Step& step) {
+        if (auto held = held_modifiers(); !held.empty()) {
+            log(L"Waiting for " + held + L" to be let go before pressing " + key_name(step.key) + L".");
+            while (!held_modifiers().empty()) wait(100ms);
+        }
+        const auto before = GetForegroundWindow();
+        const bool in_front = before == window;
+        std::wstring how = step.front ? L"brought to front" : L"posted";
+        if (!step.front && !in_front) {
+            const auto release = alt_release();
+            PostMessageW(window, release.message, release.key, release.lparam);
+            how += L" after an Alt release";
+        }
+        press(window, step.key, step.front);
+        const auto after = GetForegroundWindow();
+        const auto held = held_modifiers();
+        log(L"Pressed " + key_name(step.key) + L" (" + how + L") to " + describe_window(window) + L". In front: " + describe_window(before) +
+            (after != before ? L", then " + describe_window(after) : L"") + L". Held: " + (held.empty() ? L"none" : held) + L".");
+        return after == window;
+    }
     // The game: a process of this name with a window.
     bool find_game() {
         for (const auto candidate : processes_named(executable))
@@ -249,7 +337,7 @@ struct Runner {
         for (;;) {
             check();
             std::wstring words;
-            if (reader->read(words, error) && all_visible(words, wanted)) return reader;
+            if (reader->read(words, error) && all_visible(words, wanted)) { log(L"Found the text: " + quoted_list(wanted) + L"."); return reader; }
             if (!error.empty()) throw Stop{Stage::failed, error};
             wait(250ms);
         }
@@ -275,6 +363,7 @@ struct Runner {
             check();
             stop_if_loaded();
         }
+        log(L"Starting " + injector.wstring() + L" --attach=" + game + (start ? L"." : L": the open one is already waiting for it."));
         if (start) start_injector(injector, game);
         // It attaches by itself; done once UEVR is in the game.
         for (const auto until = Clock::now() + 45s; Clock::now() < until; wait(500ms)) {
@@ -311,11 +400,21 @@ struct Runner {
             count_down(step.seconds);
             if (step.action == Action::inject) { inject(); return; }
             stop_if_loaded();
-            press(window, step.key, step.front);
+            const bool in_front = send_key(step);
             say(Stage::key_sent);
-            if (reader) { // Pressed in the background, a key can be lost; once more when the game is in front.
-                wait(2s);
-                if (still_visible(*reader, wanted) && GetForegroundWindow() == window) { press(window, step.key, step.front); say(Stage::key_sent); }
+            // A key posted to a game in the background can be lost. If so, once
+            // more, only after 2 s, only once the game is in front, and only while
+            // the text still shows: never on the next screen.
+            if (reader && !in_front) {
+                for (const auto sent = Clock::now();;) {
+                    wait(250ms);
+                    if (!still_visible(*reader, wanted)) break;
+                    if (Clock::now() - sent >= 2s && GetForegroundWindow() == window) {
+                        log(L"The text still shows and the game is now in front: pressing once more.");
+                        send_key(step);
+                        break;
+                    }
+                }
             } else wait(500ms);
         }
         throw Stop{Stage::failed, L"No step injects UEVR."};
@@ -328,6 +427,7 @@ inline void run(const std::wstring& executable, const Plan& plan, const std::ato
     const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     Progress last{Stage::done, 0, {}};
     try {
+        detail::log_line(executable, L"Auto Inject started, " + std::to_wstring(plan.steps.size()) + L" steps.");
         if (const auto wrong = problem(plan); !wrong.empty()) throw detail::Stop{Stage::failed, wrong};
         detail::Runner{executable, plan, cancel, report, {}}.run();
     } catch (const detail::Stop& stop) {
@@ -336,6 +436,8 @@ inline void run(const std::wstring& executable, const Plan& plan, const std::ato
         last = {Stage::failed, 0, L"Auto Inject stopped: " + from_utf8(error.what())};
     }
     if (SUCCEEDED(initialized)) CoUninitialize();
+    constexpr const wchar_t* endings[]{L"", L"", L"", L"", L"", L"UEVR loaded", L"UEVR was already loaded", L"Failed", L"Gave up", L"Stopped"};
+    detail::log_line(executable, std::wstring(endings[static_cast<int>(last.stage)]) + (last.reason.empty() ? L"." : L": " + last.reason));
     report(last);
 }
 }
