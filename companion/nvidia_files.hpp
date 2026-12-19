@@ -5,10 +5,9 @@
 #include "games.hpp"
 #include "lzma2.hpp"
 #include <atomic>
-#include <bcrypt.h>
+#include "../shared/sha256.hpp"
 #include <functional>
 #include <winhttp.h>
-#pragma comment(lib, "bcrypt.lib")
 #pragma comment(lib, "winhttp.lib")
 
 namespace cheeky::companion {
@@ -44,13 +43,6 @@ struct Internet {
     Internet& operator=(const Internet&) = delete;
     ~Internet() { WinHttpCloseHandle(value); }
 };
-inline std::string sha256(std::span<const BYTE> data) {
-    BYTE hash[32]{};
-    if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, const_cast<BYTE*>(data.data()), static_cast<ULONG>(data.size()), hash, sizeof(hash)) < 0) return {};
-    std::string text;
-    for (const auto b : hash) { char part[3]{}; sprintf_s(part, "%02x", b); text += part; }
-    return text;
-}
 inline std::vector<BYTE> fetch(const RemoteFile& file, const std::atomic<bool>& cancel, const std::function<void(std::uint32_t)>& progress) {
     const auto require = [](bool fine) { if (!fine) throw std::runtime_error("The download was interrupted. Check your internet connection and try again."); };
     const Internet session(WinHttpOpen(L"CheekyCompanion", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0));

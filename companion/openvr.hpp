@@ -20,13 +20,38 @@ struct OpenVr {
     bool managed{};                            // Sim-QVFR put its own in place, and brings OpenComposite along.
     bool other{};                              // The installed OpenComposite is not Cheeky's build.
     FileVersion version{};                     // Of Cheeky's build, if it is a release.
+    bool has_opencomposite_target() const { return original && !installed && !managed; }
     bool needs_opencomposite() const { return (game || seen) && original && !works && !managed; }
+    bool offers_opencomposite(bool folder_only) const {
+        return folder_only ? has_opencomposite_target() && !works : needs_opencomposite();
+    }
+    bool prompt_for_opencomposite(bool folder_only, bool prefer_openxr) const {
+        return !prefer_openxr && offers_opencomposite(folder_only);
+    }
     bool only_steamvr() const { return game && !openxr; }
     bool can_install_native_vr() const {
-        return !openxr && !works && !installed && !managed && ((game && original) || seen || libovr);
+        // A SteamVR run establishes the native route even when an OpenXR loader ships alongside it.
+        return !works && !installed && !managed && (seen || (!openxr && ((game && original) || libovr)));
     }
     bool operator==(const OpenVr&) const = default;
 };
+
+inline constexpr wchar_t openxr_launch_key[] = L"Software\\CheekyFoveatedDLSS\\Companion\\OpenXRLaunch";
+inline std::wstring openxr_launch_id(const Game& game) {
+    return game.store_target.empty() ? lower(game.executable) : store_selection(game.store_target);
+}
+inline bool prefers_openxr_launch(const Game& game) {
+    const auto id = openxr_launch_id(game);
+    DWORD value{}, bytes = sizeof(value);
+    return !id.empty() && RegGetValueW(HKEY_CURRENT_USER, openxr_launch_key, id.c_str(), RRF_RT_REG_DWORD,
+        nullptr, &value, &bytes) == ERROR_SUCCESS && value != 0;
+}
+inline bool remember_openxr_launch(const Game& game) {
+    const auto id = openxr_launch_id(game);
+    const DWORD value = 1;
+    return !id.empty() && RegSetKeyValueW(HKEY_CURRENT_USER, openxr_launch_key, id.c_str(), REG_DWORD,
+        &value, sizeof(value)) == ERROR_SUCCESS;
+}
 
 // The numbers at the start of "v0.7.0" or "0.8.0.1-beta". All 0 without any.
 inline FileVersion parse_version(std::string_view text) {

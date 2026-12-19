@@ -49,6 +49,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="openxr_layer\openxr_layer.cpp" />
+    <ClCompile Include="uevr\settings_io.cpp" />
     <ResourceCompile Include="openxr_layer\openxr_layer.rc" />
     <ClCompile Include="openxr_layer\dlssg_worker.cpp" />
     <ClCompile Include="openxr_layer\fg_focus.cpp" />

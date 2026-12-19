@@ -26,8 +26,10 @@ struct Game {
     bool native_vr{};
     bool legacy_native_vr{};
     std::wstring store_target;
+    std::filesystem::path install_folder{}; // The store's folder, available before its exe.
 
     bool awaiting_openxr() const { return pending_selection(executable); }
+    const std::filesystem::path& inspection_path() const { return awaiting_openxr() ? install_folder : path; }
 
     void read_native_vr() {
         const auto install = cheeky::native_vr::installation_for(path);
@@ -239,6 +241,7 @@ inline bool remove_game(const std::wstring& executable) {
             (record.program.empty() || lower(record.program.filename().wstring()) != program)) continue;
         const auto result = RegDeleteKeyValueW(HKEY_CURRENT_USER, store_games_key, record.target.c_str());
         if (result != ERROR_SUCCESS && result != ERROR_FILE_NOT_FOUND) return false;
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, store_switches_key, record.target.c_str());
     }
     return true;
 }
@@ -266,7 +269,7 @@ inline std::vector<Game> list_games(const std::vector<std::wstring>& kept) {
     for (const auto& name : kept) if (!pending_selection(name)) add(name);
     for (const auto& record : stored_games()) {
         if (record.program.empty()) {
-            games.push_back({store_selection(record.target), record.title, true, 0, {}, {}, false, false, record.target});
+            games.push_back({store_selection(record.target), record.title, store_game_enabled(record.target), 0, {}, {}, false, false, record.target, record.folder});
             continue;
         }
         auto& game = add(record.program.filename().wstring());

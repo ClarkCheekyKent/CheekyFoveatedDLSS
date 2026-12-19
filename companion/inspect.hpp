@@ -29,6 +29,8 @@ struct DlssFiles {
     std::array<std::filesystem::path, 3> files; // Super Resolution, Ray Reconstruction, frame generation.
     std::array<FileVersion, 3> versions{};
     OpenVr vr; // Found on the same way through the game's folder.
+    bool scan_complete{};
+    bool original_openvr_backup{}, previous_opencomposite_backup{};
     void read_versions() { for (int kind = 0; kind < 3; ++kind) versions[kind] = files[kind].empty() ? FileVersion{} : file_version(files[kind]); }
 };
 inline constexpr const wchar_t* dlss_names[]{L"nvngx_dlss.dll", L"nvngx_dlssd.dll", fg_file};
@@ -90,8 +92,58 @@ inline DlssFiles find_dlss(const std::filesystem::path& folder, const std::atomi
     }
     if (error) complete = false;
     result.read_versions();
+    result.scan_complete = complete;
     result.state = result.parts ? GameDlss::found : complete ? GameDlss::none : GameDlss::unknown;
     return result;
+}
+
+// The store folder supplies the same file data without using an executable or its logs.
+inline DlssFiles inspect_store_folder(const std::filesystem::path& folder, const std::atomic<bool>& stop,
+                                     const Builds& builds = known_builds()) {
+    if (!folder.is_absolute()) return {};
+    std::error_code error;
+    const auto root = std::filesystem::canonical(folder, error);
+    if (error || !root.has_relative_path()) return {};
+    std::filesystem::directory_iterator probe(root, error);
+    if (error) return {};
+    auto found = find_dlss(root, stop);
+    // A usual search location or a backup can be a link out of the game folder.
+    std::erase_if(found.vr.copies, [&](const auto& file) {
+        const auto actual = std::filesystem::canonical(file, error);
+        if (error || !in_install_folder(actual, root)) return true;
+        for (const auto& path : {file, backup_of(file), other_build_of(file)}) {
+            const auto attrs = GetFileAttributesW(path.c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return true;
+        }
+        return false;
+    });
+    read_openvr(found.vr, builds, true);
+    for (const auto& file : found.vr.copies) {
+        if (!is_opencomposite(read_file(file))) continue;
+        found.original_openvr_backup |= is_original(backup_of(file));
+        found.previous_opencomposite_backup |= is_opencomposite(read_file(other_build_of(file)));
+    }
+    return found;
+}
+
+enum class StoreOpenVrChange { install, update, switch_build, restore_original, restore_previous };
+// Fresh installs use the original OpenVR copies. All other actions are scoped to libraries already using OpenComposite.
+inline DWORD change_store_openvr_files(DlssFiles found, const std::filesystem::path& source,
+                                       const Builds& builds, StoreOpenVrChange change) {
+    if (!found.scan_complete || found.vr.managed) return ERROR_NOT_SUPPORTED;
+    const bool install = change == StoreOpenVrChange::install;
+    const bool previous = change == StoreOpenVrChange::restore_previous;
+    const bool restore = previous || change == StoreOpenVrChange::restore_original;
+    if (restore != source.empty()) return ERROR_INVALID_PARAMETER;
+    if (install && found.vr.installed) return ERROR_NOT_SUPPORTED;
+    auto& copies = found.vr.copies;
+    std::erase_if(copies, [install](const auto& file) {
+        return install ? !is_original(file) : !is_opencomposite(read_file(file));
+    });
+    if (copies.empty()) return ERROR_FILE_NOT_FOUND;
+    if (!restore) return install_opencomposite(copies, source, builds, change == StoreOpenVrChange::switch_build);
+    if (previous ? !found.previous_opencomposite_backup : !found.original_openvr_backup) return ERROR_FILE_NOT_FOUND;
+    return roll_back_opencomposite(copies, builds, previous);
 }
 
 // Kept per game: the last result, what it was seen doing while it ran, and the user's choice.
@@ -115,6 +167,24 @@ inline std::uint64_t dlss_stamp(const std::filesystem::path& executable) {
     return error ? 0 : format + static_cast<std::uint64_t>(program) * 31 + static_cast<std::uint64_t>(folder) + std::hash<std::wstring>{}(lower(executable.wstring()));
 }
 inline constexpr wchar_t switched_value[] = L"OpenCompositeSwitched", installed_value[] = L"OpenCompositeInstalled";
+inline constexpr wchar_t store_openvr_key[] = L"Software\\CheekyFoveatedDLSS\\Companion\\StoreOpenComposite";
+inline std::optional<bool> store_openvr_switch(const std::wstring& target) {
+    if (target.empty()) return {};
+    DWORD value{}, bytes = sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER, store_openvr_key, target.c_str(), RRF_RT_REG_DWORD, nullptr, &value, &bytes) != ERROR_SUCCESS) return {};
+    return value != 0;
+}
+inline void remember_store_openvr_switch(const std::wstring& target, bool switched) {
+    if (target.empty()) return;
+    const DWORD value = switched;
+    RegSetKeyValueW(HKEY_CURRENT_USER, store_openvr_key, target.c_str(), REG_DWORD, &value, sizeof(value));
+}
+inline bool openvr_switched(const std::filesystem::path& program) {
+    const auto name = lower(program.filename().wstring());
+    if (const auto game = store_game_for(name); game && lower(game->program.wstring()) == lower(program.wstring()))
+        if (const auto switched = store_openvr_switch(game->target)) return *switched;
+    return dlss_flag(name, switched_value);
+}
 // The start of the last run in which Cheeky's layer was in the game and SteamVR was not. 0: none.
 inline std::uint64_t openxr_time(const std::wstring& executable) {
     std::uint64_t value{};
@@ -132,7 +202,7 @@ inline void note_openxr(const std::filesystem::path& executable, DWORD pid) {
 inline void read_openvr(DlssFiles& found, const std::filesystem::path& executable) {
     const auto name = executable.filename().wstring();
     std::error_code error;
-    read_openvr(found.vr, known_builds(), dlss_flag(name, switched_value));
+    read_openvr(found.vr, known_builds(), openvr_switched(executable));
     const auto steamvr = steamvr_time(steam_logs(), executable);
     found.vr.seen = steamvr != 0;
     // The layer's log says that Cheeky was in it already. That counts without any OpenComposite, and
@@ -314,9 +384,10 @@ public:
     }
     void icon(const std::filesystem::path& program) { add({program, false, false}, true); }
     void dlss(const std::filesystem::path& program, bool again) { add({program, true, again}, false); }
+    void store_folder(const std::wstring& selection, const std::filesystem::path& folder) { add({folder, true, true, selection}, false); }
 
 private:
-    struct Job { std::filesystem::path program; bool dlss{}, again{}; };
+    struct Job { std::filesystem::path path; bool dlss{}, again{}; std::wstring store_selection{}; };
     void add(Job job, bool first) { // Icons are quick, so they never wait behind a search.
         { std::lock_guard lock(mutex_); if (first) jobs_.push_front(std::move(job)); else jobs_.push_back(std::move(job)); }
         wake_.notify_all();
@@ -332,13 +403,14 @@ private:
                 job = std::move(jobs_.front());
                 jobs_.pop_front();
             }
-            auto finding = std::make_unique<Finding>(Finding{lower(job.program.filename().wstring()), {}, {}, {}});
+            auto finding = std::make_unique<Finding>(Finding{job.store_selection.empty() ? lower(job.path.filename().wstring()) : job.store_selection, {}, {}, {}});
             if (job.dlss) finding->dlss.emplace();
             try {
                 if (job.dlss) {
                     finding->swapper = find_swapper();
-                    finding->dlss = game_dlss(job.program, job.again, stop_);
-                } else finding->icon = game_icon(job.program);
+                    finding->dlss = job.store_selection.empty() ? game_dlss(job.path, job.again, stop_)
+                        : inspect_store_folder(job.path, stop_);
+                } else finding->icon = game_icon(job.path);
             } catch (const std::exception&) {}
             if (!stop_ && PostMessageW(window_, message_, 0, reinterpret_cast<LPARAM>(finding.get()))) finding.release();
         }

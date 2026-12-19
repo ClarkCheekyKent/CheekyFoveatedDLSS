@@ -142,12 +142,13 @@ struct SetupCheck {
     FileVersion opencomposite{}; // The newest there is, if it was looked up.
     UevrState in_uevr{UevrState::current}; // Cheeky's part in UEVR.
     bool native_vr{};
+    bool prefer_openxr{};
     bool operator==(const SetupCheck&) const = default;
 };
 inline std::wstring openvr_setup_text(bool offer_proxy) {
     std::wstring text = L"OpenComposite switches compatible games to OpenXR for Cheeky Frame Gen and Universal DLSS 5. Some games or SteamVR-specific features may be incompatible.";
     if (offer_proxy)
-        text += L"\n\nNative VR Proxy keeps SteamVR, with live settings, eye calibration and game DLSS 5 where supported. Cheeky Frame Gen and Universal DLSS 5 are unavailable on this route.";
+        text += L"\n\nCheeky Hook keeps SteamVR, with live settings, eye calibration and game DLSS 5 where supported. Cheeky Frame Gen and Universal DLSS 5 are unavailable on this route.";
     return text;
 }
 inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vector<Layer>& layers) {
@@ -199,11 +200,19 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
                 !std::filesystem::is_regular_file(cheeky->manifest.parent_path() / L"Host" / native_vr::host_name, error) ||
                 !std::filesystem::is_regular_file(cheeky->manifest.parent_path() / L"Host" / native_vr::runtime_name, error)))
             problems.push_back({L"The shared Cheeky runtime is missing", L"Run CheekyCompanionSetup.exe to restore the files the Native VR Proxy loads."});
-    } else if (game.vr.needs_opencomposite() && !uevr)
-        problems.push_back({game.vr.only_steamvr() ? L"This game uses SteamVR, not OpenXR" : L"This game starts in SteamVR",
-            openvr_setup_text(game.vr.can_install_native_vr()), Fix::opencomposite, {}, false,
-            game.vr.can_install_native_vr() ? Fix::install_native_vr : Fix::none});
-    else if (game.vr.installed && game.vr.other && !game.vr.managed && !uevr)
+    } else if (const bool pending = pending_selection(game.executable); !uevr &&
+        (game.vr.offers_opencomposite(pending) || (game.prefer_openxr && game.vr.has_opencomposite_target()))) {
+        if (game.prefer_openxr)
+            problems.push_back({L"OpenComposite is available", L"You launch this game with OpenXR. OpenComposite is available for SteamVR launches.",
+                Fix::opencomposite, {}, true});
+        else if (pending)
+            problems.push_back({L"OpenComposite is available", L"OpenVR files were found in the game's install folder. " + openvr_setup_text(false) +
+                L" The Cheeky Hook needs the executable location.", Fix::opencomposite, {}, true, Fix::install_native_vr});
+        else
+            problems.push_back({game.vr.only_steamvr() ? L"This game uses SteamVR, not OpenXR" : L"This game starts in SteamVR",
+                openvr_setup_text(game.vr.can_install_native_vr()), Fix::opencomposite, {}, false,
+                game.vr.can_install_native_vr() ? Fix::install_native_vr : Fix::none});
+    } else if (game.vr.installed && game.vr.other && !game.vr.managed && !uevr)
         problems.push_back({L"Another OpenComposite is installed", L"Cheeky can load with it, but it is not the build made to work with Cheeky. Switching keeps the other one as openvr_api.dll_opencomposite, so you can roll back.",
             Fix::switch_opencomposite, {}, true, game.vr.can_roll_back ? Fix::roll_back : Fix::none});
     else if (game.vr.installed && !game.vr.managed && !uevr) {

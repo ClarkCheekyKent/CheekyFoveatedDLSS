@@ -4,6 +4,7 @@
 #include "launch.hpp"
 #include "nvidia_files.hpp"
 #include "snapshot.hpp"
+#include "uevr_scan.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -63,6 +64,7 @@ private:
         auto kept = startup_kept_games();
         std::set<std::filesystem::path> seen;                                // Checked for being a launcher.
         std::vector<std::pair<std::wstring, std::wstring>> replaced;         // By this run of the app.
+        std::wstring last_selected;
         std::map<std::wstring, std::string> refused; // Shown until the next edit of that game works.
         for (;;) {
             std::map<std::wstring, std::map<std::string, std::string>> pending;
@@ -89,6 +91,17 @@ private:
                     std::string message;
                     if (send_command(executable, name, payload, message)) refused.erase(executable);
                     else refused[executable] = message;
+                }
+                if (next.executable != last_selected) {
+                    last_selected = next.executable;
+                    if (pending_selection(last_selected)) {
+                        const auto record = store_game_for(last_selected);
+                        if (record && record->program.empty()) {
+                            const auto profiles = scan_uevr(uevr_root());
+                            if (const auto* profile = find_store_uevr(*record, profiles))
+                                bind_store_game(profile->program, {}, profile->profile);
+                        }
+                    }
                 }
                 next.games = list_games(kept);
                 // Cheeky runs in the game, not in its launcher. After the edits, so none is lost.
@@ -136,7 +149,7 @@ private:
         }
         Settings settings;
         std::string error;
-        if (next.executable.empty() || pending_selection(next.executable)) return;
+        if (next.executable.empty()) return;
         if (load_settings(next.executable, settings, error)) next.values = settings_values(settings);
         else { next.failed = true; next.message = error; }
     }

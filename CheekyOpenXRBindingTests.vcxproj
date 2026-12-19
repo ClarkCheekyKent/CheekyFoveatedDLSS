@@ -8,6 +8,7 @@
   <ItemGroup>
     <ClCompile Include="tests\openxr_binding\binding_tests.cpp"><AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <ClCompile Include="shared\gaze_math.cpp" />
+    <ClCompile Include="uevr\settings_io.cpp" />
     <ClCompile Include="openxr_layer\dlssg_worker.cpp" />
     <ClCompile Include="openxr_layer\fg_focus.cpp" />
     <ClCompile Include="third_party\minhook\src\buffer.c" />

@@ -1,6 +1,7 @@
 #pragma once
-#include "settings.hpp"
+#include "../src/settings.hpp"
 #include <filesystem>
+#include <map>
 #include <string>
 #include <string_view>
 
@@ -10,6 +11,10 @@ bool set_named_setting(Settings&, std::string_view key, std::string_view value);
 std::string serialize_settings(const Settings&);
 bool read_settings_file(const std::filesystem::path&, Settings&, std::string& error);
 bool write_settings_file(const std::filesystem::path&, const Settings&, std::string& error);
+using SettingsEdits = std::map<std::string, std::string>;
+// Reads the same INI format but keeps the supplied values for keys absent from the file.
+bool read_settings_overrides(const std::filesystem::path&, Settings&, std::string& error, SettingsEdits* edits = nullptr);
+bool write_settings_overrides(const std::filesystem::path&, const SettingsEdits&, std::string& error);
 std::string json_escape(std::string_view);
 std::string settings_json(const Settings&);
 std::string_view setting_group(std::string_view key);

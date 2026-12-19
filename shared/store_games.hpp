@@ -1,10 +1,11 @@
 #pragma once
 
-#include "companion.hpp"
+#include "store_settings.hpp"
 #include <appmodel.h>
 #include <optional>
 
 namespace cheeky::companion {
+inline constexpr wchar_t store_switches_key[] = L"Software\\CheekyFoveatedDLSS\\Companion\\StoreGameOff";
 inline constexpr wchar_t store_games_key[] = L"Software\\CheekyFoveatedDLSS\\Companion\\StoreGames";
 
 struct StoreGame {
@@ -52,14 +53,19 @@ inline std::optional<StoreGame> store_game_for(const std::wstring& selection) {
     return {};
 }
 
-inline bool save_store_game(const StoreGame& game) {
+inline bool valid_store_game(const StoreGame& game) {
     if (!store_target(game.target) || game.title.empty() ||
         (!game.folder.is_absolute() && game.family.empty()) ||
         (!game.program.empty() && (!game.program.is_absolute() || !valid_executable_name(game.program.filename().wstring())))) return false;
     const auto folder = game.folder.wstring(), program = game.program.wstring();
     for (const auto* field : {&game.title, &folder, &game.family, &program})
         if (field->find_first_of(L"\r\n") != field->npos) return false;
-    const auto data = game.title + L'\n' + folder + L'\n' + game.family + L'\n' + program;
+    return true;
+}
+
+inline bool save_store_game(const StoreGame& game) {
+    if (!valid_store_game(game)) return false;
+    const auto data = game.title + L'\n' + game.folder.wstring() + L'\n' + game.family + L'\n' + game.program.wstring();
     return RegSetKeyValueW(HKEY_CURRENT_USER, store_games_key, game.target.c_str(), REG_SZ,
         data.c_str(), static_cast<DWORD>((data.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
 }
@@ -91,23 +97,53 @@ struct StoreGamesLock {
     ~StoreGamesLock() { if (held) ReleaseMutex(mutex.value); }
 };
 
-inline bool add_store_game(const StoreGame& game) {
+inline bool store_game_enabled(const std::wstring& target) {
+    return RegGetValueW(HKEY_CURRENT_USER, store_switches_key, target.c_str(), RRF_RT_REG_DWORD,
+        nullptr, nullptr, nullptr) != ERROR_SUCCESS;
+}
+
+inline bool set_store_game_enabled(const std::wstring& selection, bool enabled) {
     const StoreGamesLock lock;
     if (!lock.held) return false;
-    const auto previous = read_store_game(game.target);
-    if (!save_store_game(game)) return false;
-    if (game.program.empty()) return true;
+    const auto game = store_game_for(selection);
+    if (!game) return false;
+    if (!game->program.empty()) return set_opted_in(game->program.filename().wstring(), enabled);
+    if (enabled) {
+        const auto result = RegDeleteKeyValueW(HKEY_CURRENT_USER, store_switches_key, game->target.c_str());
+        return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND;
+    }
+    const DWORD off = 1;
+    return RegSetKeyValueW(HKEY_CURRENT_USER, store_switches_key, game->target.c_str(), REG_DWORD,
+        &off, sizeof(off)) == ERROR_SUCCESS;
+}
+
+inline bool resolve_store_game(const StoreGame& game, bool enabled, const std::filesystem::path& profile) {
+    if (!valid_store_game(game)) return false;
     const auto name = lower(game.program.filename().wstring());
-    if (!remember_folder(paths_key, game.program, game.program) || !set_opted_in(name, true)) {
-        if (previous) save_store_game(*previous);
-        else RegDeleteKeyValueW(HKEY_CURRENT_USER, store_games_key, game.target.c_str());
+    if (!remember_folder(paths_key, game.program, game.program)) return false;
+    const bool was_enabled = opted_in(name);
+    if (!set_opted_in(name, enabled)) return false;
+    if (!merge_store_edits(game.target, game.program, profile) || !save_store_game(game)) {
+        set_opted_in(name, was_enabled);
         return false;
     }
+    clear_store_settings(game.target);
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, store_switches_key, game.target.c_str());
+    if (!profile.empty()) remember_uevr(game.program, profile);
     set_removed(name, false);
     return true;
 }
 
-inline bool bind_store_game(const std::filesystem::path& program, const std::wstring& family) {
+inline bool add_store_game(const StoreGame& game, const std::filesystem::path& profile = {}) {
+    const StoreGamesLock lock;
+    if (!lock.held) return false;
+    const auto previous = read_store_game(game.target);
+    if (previous && !previous->program.empty() && game.program.empty()) return true;
+    if (game.program.empty()) return save_store_game(game);
+    return resolve_store_game(game, !previous || !previous->program.empty() || store_game_enabled(game.target), profile);
+}
+
+inline bool bind_store_game(const std::filesystem::path& program, const std::wstring& family, const std::filesystem::path& profile = {}) {
     const auto name = lower(program.filename().wstring());
     if (!valid_executable_name(name) || name == L"gamelaunchhelper.exe") return false;
     const StoreGamesLock lock;
@@ -118,20 +154,12 @@ inline bool bind_store_game(const std::filesystem::path& program, const std::wst
         if (match) return false;
         match = std::move(game);
     }
-    if (!match || !remember_folder(paths_key, program, program)) return false;
-    const bool enabled = opted_in(name);
-    if (!enabled && !set_opted_in(name, true)) return false;
+    if (!match) return false;
     match->program = program;
-    if (!save_store_game(*match)) {
-        if (!enabled) set_opted_in(name, false);
-        return false;
-    }
-    set_removed(name, false);
-    return true;
+    return resolve_store_game(*match, store_game_enabled(match->target), profile);
 }
 
 inline void bind_current_store_game(const std::filesystem::path& program) {
-    if (layer_off()) return;
     Key key;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, store_games_key, 0, KEY_QUERY_VALUE, &key.value) != ERROR_SUCCESS) return;
     wchar_t family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1]{};

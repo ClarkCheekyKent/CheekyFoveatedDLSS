@@ -138,9 +138,10 @@ public:
                 canvas.fill(icon, t::rail, 5);
                 canvas.text(short_code(game.game.title), t::badge, icon, t::cream, Align::center);
             }
-            const bool waiting = game.game.program.empty();
-            canvas.text(game.game.title, t::strong, {icon.right() + 13, row.y + (waiting ? 8.F : 0), row.w - 250, waiting ? 22.F : row.h}, t::text);
-            if (waiting) canvas.text(L"Identifies its program when you enter OpenXR", t::detail,
+            const wchar_t* detail = !game.uevr.empty() ? L"UEVR profile found"
+                : game.game.program.empty() ? L"Executable identified on OpenXR or UEVR startup" : nullptr;
+            canvas.text(game.game.title, t::strong, {icon.right() + 13, row.y + (detail ? 8.F : 0), row.w - 250, detail ? 22.F : row.h}, t::text);
+            if (detail) canvas.text(detail, t::detail,
                 {icon.right() + 13, row.y + 32, row.w - 250, 18}, t::muted);
             const auto color = game.store == Store::xbox ? t::live : game.store == Store::steam ? t::headset : t::muted;
             canvas.circle(list.right() - 137, row.y + row.h / 2, 3, color);

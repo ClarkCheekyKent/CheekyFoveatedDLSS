@@ -84,6 +84,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="uevr\plugin.cpp" />
+    <ClCompile Include="uevr\settings_io.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\*.hpp" />

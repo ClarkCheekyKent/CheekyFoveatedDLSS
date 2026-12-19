@@ -3,7 +3,7 @@
 // settings folder are the ones the OpenXR layer uses in other games.
 #include "runtime_api.hpp"
 #include "../shared/cheeky_fg_bridge.hpp"
-#include "../shared/companion.hpp"
+#include "../shared/store_games.hpp"
 #include "../standalone/host_api.hpp"
 #include <uevr/API.h>
 #include <atomic>
@@ -322,7 +322,10 @@ extern "C" __declspec(dllexport) bool uevr_plugin_initialize(const UEVR_PluginIn
     callbacks_registered = true;
     try {
         // New games show up in the companion, turned off, the first time UEVR starts with them.
-        if (companion::is_unreal_game(executable) && !companion::is_removed(executable.filename().wstring())) register_game();
+        if (companion::is_unreal_game(executable) && !companion::is_removed(executable.filename().wstring())) {
+            register_game();
+            companion::bind_current_store_game(executable);
+        }
         if (const auto old = GetModuleHandleW(L"CheekyFoveatedDLSS.dll"); old && GetProcAddress(old, "uevr_plugin_initialize"))
             log_error("Cheeky: its old UEVR plugin CheekyFoveatedDLSS.dll is also in UEVR's plugins folder. Remove it, or press Set up for UEVR in Cheeky Companion.");
     } catch (...) {}

@@ -51,7 +51,7 @@ inline bool uevr_is_host() noexcept {
 inline void start(const std::filesystem::path& layer_directory, Log log) noexcept {
     try {
         const auto executable = module_path(nullptr);
-        companion::bind_current_store_game(executable);
+        if (!companion::layer_off()) companion::bind_current_store_game(executable);
         if (!opted_in(executable.filename().wstring())) return;
         if (native_vr::manages(executable)) {
             log("LAYER-HOST skipped: game uses the native VR proxy\n");

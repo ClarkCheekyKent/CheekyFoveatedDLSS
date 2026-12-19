@@ -69,6 +69,18 @@ inline std::vector<UevrGame> scan_uevr(const std::filesystem::path& root) {
     std::sort(games.begin(), games.end(), [](const UevrGame& a, const UevrGame& b) { return lower(a.profile.wstring()) < lower(b.profile.wstring()); });
     return games;
 }
+// A unique UEVR log can establish which program actually ran from the store install.
+inline const UevrGame* find_store_uevr(const StoreGame& game, const std::vector<UevrGame>& profiles) {
+    const UevrGame* found{};
+    for (const auto& profile : profiles) {
+        const bool matches = game.program.empty() ? same_store_install(game, profile.program)
+            : lower(game.program.wstring()) == lower(profile.program.wstring());
+        if (!matches) continue;
+        if (found) return nullptr;
+        found = &profile;
+    }
+    return found;
+}
 // The older plugin, in UEVR's folder for all games and in those of single games.
 // The script in the shared folder is the new one's, so it is never listed.
 inline std::vector<std::filesystem::path> old_uevr_plugins(const std::filesystem::path& root) {

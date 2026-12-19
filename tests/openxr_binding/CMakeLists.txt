@@ -6,11 +6,13 @@ set(root "${CMAKE_CURRENT_LIST_DIR}/../..")
 enable_testing()
 if(NOT TARGET CheekyOpenXRLayer)
     add_library(CheekyOpenXRLayer SHARED "${root}/openxr_layer/openxr_layer.cpp" "${root}/shared/gaze_math.cpp"
-        "${root}/openxr_layer/dlssg_worker.cpp" "${root}/openxr_layer/fg_focus.cpp")
+        "${root}/openxr_layer/dlssg_worker.cpp" "${root}/openxr_layer/fg_focus.cpp"
+        "${root}/uevr/settings_io.cpp")
     set(binding_layer_target CheekyOpenXRLayer)
 endif()
 add_executable(CheekyOpenXRBindingTests binding_tests.cpp "${root}/shared/gaze_math.cpp"
     "${root}/openxr_layer/dlssg_worker.cpp" "${root}/openxr_layer/fg_focus.cpp"
+    "${root}/uevr/settings_io.cpp"
     "${root}/third_party/minhook/src/buffer.c" "${root}/third_party/minhook/src/hook.c"
     "${root}/third_party/minhook/src/trampoline.c" "${root}/third_party/minhook/src/hde/hde64.c")
 target_include_directories(CheekyOpenXRBindingTests PRIVATE "${root}/third_party/minhook/include")

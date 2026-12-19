@@ -33,6 +33,7 @@ template<class T> auto number(T n) {
     if constexpr (std::is_enum_v<T>) return static_cast<std::uint32_t>(n);
     else return n;
 }
+constexpr auto settings_header = "[CheekyFoveatedDLSS]\nSchemaVersion=1\n";
 std::string_view trim(std::string_view s) {
     const auto a = s.find_first_not_of(" \t\r\n");
     if (a == s.npos) return {};
@@ -137,7 +138,7 @@ std::string setting_groups_json() {
 }
 std::string serialize_settings(const Settings& s) {
     std::ostringstream out; out.imbue(std::locale::classic()); out << std::setprecision(9);
-    out << "[CheekyFoveatedDLSS]\nSchemaVersion=1\n";
+    out << settings_header;
 #define CHEEKY_SETTING(name, field) out << name << '=' << number(s.field) << '\n';
 #define CHEEKY_PROFILE_SETTINGS
 #include "settings_fields.inc"
@@ -163,8 +164,6 @@ std::string json_escape(std::string_view s) {
     return out;
 }
 bool read_settings_file(const std::filesystem::path& path, Settings& s, std::string& error) {
-    std::ifstream in(path);
-    if (!in) { error = "Cannot read settings file"; return false; }
     auto candidate = s;
     candidate.fg = Settings{}.fg;
     candidate.d3d12_lower_hook = true; // Older files use the new lower-hook default.
@@ -184,6 +183,15 @@ bool read_settings_file(const std::filesystem::path& path, Settings& s, std::str
     candidate.nr_style = 0U; // Older files used the hardcoded Standard style.
     candidate.nr_universal = NrUniversalSettings{}; // Older files predate Universal DLSS 5.
     candidate.afw_warp_margin = Settings{}.afw_warp_margin;
+    if (!read_settings_overrides(path, candidate, error)) return false;
+    s = candidate;
+    return true;
+}
+bool read_settings_overrides(const std::filesystem::path& path, Settings& s, std::string& error, SettingsEdits* edits) {
+    std::ifstream in(path);
+    if (!in) { error = "Cannot read settings file"; return false; }
+    auto candidate = s;
+    SettingsEdits parsed;
     std::string line; bool section = false, explicit_release_point = false, legacy_swap = false;
     while (std::getline(in, line)) {
         const auto text = trim(line);
@@ -196,7 +204,9 @@ bool read_settings_file(const std::filesystem::path& path, Settings& s, std::str
         if (key == "FgReleasePoint") explicit_release_point = true;
         if (key == "SchemaVersion") {
             if (value != "1") { error = "Unsupported settings schema"; return false; }
-        } else if (key == "InvertStereoXOffset") {
+            continue;
+        }
+        if (key == "InvertStereoXOffset") {
             // Older files swapped the eyes here; Manual's right-first order
             // replaces it, and writing the file drops the old key.
             bool swap{}; if (!parse(value, swap)) { error = "Invalid setting: InvertStereoXOffset"; return false; }
@@ -214,19 +224,29 @@ bool read_settings_file(const std::filesystem::path& path, Settings& s, std::str
                 error = "Invalid setting: " + std::string(key); return false;
             }
         }
+        if (edits) parsed[std::string(key)] = value;
     }
     if (in.bad()) { error = "Settings read failed"; return false; }
     if (legacy_swap) candidate.manual_stereo_right_first = true;
+    if (edits) *edits = std::move(parsed);
     s = candidate; error.clear(); return true;
 }
-bool write_settings_file(const std::filesystem::path& path, const Settings& s, std::string& error) {
+static bool write_settings_text(const std::filesystem::path& path, std::string_view text, std::string& error) {
     auto temporary = path; temporary += L".tmp";
     { std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-      out << serialize_settings(s); out.flush();
+      out << text; out.flush();
       if (!out) { error = "Cannot write settings file"; return false; } }
     if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         error = "Cannot replace settings file"; return false;
     }
     error.clear(); return true;
+}
+bool write_settings_file(const std::filesystem::path& path, const Settings& s, std::string& error) {
+    return write_settings_text(path, serialize_settings(s), error);
+}
+bool write_settings_overrides(const std::filesystem::path& path, const SettingsEdits& edits, std::string& error) {
+    std::string text = settings_header;
+    for (const auto& [key, value] : edits) text += key + '=' + value + '\n';
+    return write_settings_text(path, text, error);
 }
 }

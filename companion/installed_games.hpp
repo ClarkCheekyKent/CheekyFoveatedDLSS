@@ -1,6 +1,7 @@
 #pragma once
 // Installed titles only. Finding a launch target does not require opening a game.
 #include "launch.hpp"
+#include "uevr_scan.hpp"
 #include "json.hpp"
 #include <shlobj.h>
 #include <map>
@@ -13,6 +14,7 @@ struct InstalledGame {
     Store store;
     std::filesystem::path art;
     std::shared_ptr<const ui::Picture> icon{};
+    std::filesystem::path uevr{};
 };
 
 inline std::string store_file(const std::filesystem::path& path, std::size_t limit = 4 * 1024 * 1024, bool tail = false) {
@@ -220,6 +222,14 @@ inline void find_xbox_games(std::vector<InstalledGame>& games, const std::atomic
     }
 }
 
+// An existing UEVR log can name the actual game before it runs with Cheeky.
+inline void match_store_uevr(InstalledGame& title, const std::vector<UevrGame>& profiles) {
+    if (const auto* found = find_store_uevr(title.game, profiles)) {
+        title.game.program = found->program;
+        title.uevr = found->profile;
+    }
+}
+
 inline bool already_added(const StoreGame& title, const std::vector<Game>& library) {
     return std::ranges::any_of(library, [&](const Game& game) {
         if (!game.store_target.empty() && lower(game.store_target) == lower(title.target)) return true;
@@ -253,7 +263,13 @@ inline std::vector<InstalledGame> find_installed_games(const std::atomic<bool>& 
         CoTaskMemFree(data);
         find_epic_games(games, folder, stop);
     }
-    if (!stop) find_xbox_games(games, stop);
+    if (!stop) {
+        find_xbox_games(games, stop);
+        if (!stop) {
+            const auto profiles = scan_uevr(uevr_root());
+            for (auto& title : games) match_store_uevr(title, profiles);
+        }
+    }
     std::set<std::wstring> seen;
     std::erase_if(games, [&](const auto& title) { return already_added(title.game, library) || !seen.insert(lower(title.game.target)).second; });
     std::ranges::sort(games, [](const auto& left, const auto& right) { return lower(left.game.title) < lower(right.game.title); });

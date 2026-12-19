@@ -98,7 +98,7 @@ struct App : View {
     std::map<std::wstring, Details> details; // By executable name.
     std::vector<Game> games;
     std::wstring selected;
-    bool loaded{};
+    bool loaded{}, prefer_openxr{};
     std::array<std::shared_ptr<Download>, nvidia_file_count> downloads; // While a file is on its way.
     std::array<std::wstring, nvidia_file_count> download_errors;
     std::array<bool, nvidia_file_count> just_downloaded{}; // Until the page or the game is left.
@@ -184,27 +184,28 @@ void refresh_shown() {
 }
 void search_dlss(bool again) {
     const auto* game = current_game();
-    if (!game || game->path.empty()) return;
+    if (!game || game->inspection_path().empty()) return;
     auto& details = app.details[game->executable];
     if (details.searching) return;
-    details.dlss_path = game->path;
+    details.dlss_path = game->inspection_path();
     details.searching = true;
-    details.show_all = dlss_flag(game->executable, L"ShowAll");
+    if (!game->awaiting_openxr()) details.show_all = dlss_flag(game->executable, L"ShowAll");
     if (again) set_dlss_flag(game->executable, L"SeenRunning", false);
     details.seen_running = dlss_flag(game->executable, L"SeenRunning");
     const auto seen = [&](const wchar_t* name) { return static_cast<Seen>(std::min<DWORD>(dlss_number(game->executable, name), static_cast<DWORD>(Seen::yes))); };
     details.ray_reconstruction = seen(L"RayReconstruction");
     details.dx11 = seen(L"Dx11");
     details.hdr = seen(L"Hdr");
-    app.inspector->dlss(game->path, again);
+    if (game->awaiting_openxr()) app.inspector->store_folder(game->executable, game->install_folder);
+    else app.inspector->dlss(game->path, again);
     app.redraw();
 }
 void inspect_games() {
     for (const auto& game : app.games) {
-        if (game.path.empty()) continue;
+        if (game.inspection_path().empty()) continue;
         auto& details = app.details[game.executable];
-        if (details.icon_path != game.path) { details.icon_path = game.path; app.inspector->icon(game.path); }
-        if (game.executable == app.selected && details.dlss_path != game.path) search_dlss(false);
+        if (!game.path.empty() && details.icon_path != game.path) { details.icon_path = game.path; app.inspector->icon(game.path); }
+        if (game.executable == app.selected && details.dlss_path != game.inspection_path()) search_dlss(false);
     }
 }
 void receive_finding(std::unique_ptr<Finding> finding) {
@@ -234,6 +235,8 @@ void set_show_all(const std::wstring& executable, bool on) {
 void select_game(const std::wstring& executable) {
     if (app.selected == executable) return;
     app.selected = executable;
+    const auto* game = current_game();
+    app.prefer_openxr = game && prefers_openxr_launch(*game);
     remember_selected_game(executable);
     app.reveal_selected_game = true;
     app.just_downloaded = {};
@@ -242,6 +245,7 @@ void select_game(const std::wstring& executable) {
     app.checked.reset(); app.report_error.clear();
     app.worker->select(executable);
     search_dlss(false); // Quick unless the game's files changed since the last time.
+    check_setup();
     app.redraw();
 }
 void App::set_value(const char* key, double value) {
@@ -255,7 +259,9 @@ void App::set_value(const char* key, double value) {
 }
 void App::send(const std::string& command, const std::string& payload) { app.last_edit = app.worker->command(app.selected, command, payload); app.redraw(); }
 void toggle_game(const Game& game) {
-    if (!set_opted_in(game.executable, !game.enabled)) { fail("Could not change this game"); return; }
+    const bool changed = game.awaiting_openxr() ? set_store_game_enabled(game.executable, !game.enabled)
+        : set_opted_in(game.executable, !game.enabled);
+    if (!changed) { fail("Could not change this game"); return; }
     for (auto& entry : app.games) if (entry.executable == game.executable) entry.enabled = !game.enabled;
     app.worker->refresh();
     app.redraw();
@@ -388,11 +394,11 @@ void receive_picker(std::unique_ptr<PickerResult> result) {
 bool include_installed(const InstalledGame& installed) {
     const auto& record = installed.game;
     if (already_added(record, app.games)) return true;
-    if (!add_store_game(record)) { fail("Could not add this game"); return false; }
+    if (!add_store_game(record, installed.uevr)) { fail("Could not add this game"); return false; }
     const auto name = record.program.empty() ? store_selection(record.target) : lower(record.program.filename().wstring());
     auto& details = app.details[name];
     details.icon = installed.icon;
-    auto& game = app.games.emplace_back(Game{name, record.title, true, 0, record.program, uevr_profile(name), false, false, record.target});
+    auto& game = app.games.emplace_back(Game{name, record.title, true, 0, record.program, uevr_profile(name), false, false, record.target, record.folder});
     if (!game.awaiting_openxr()) game.read_native_vr();
     select_game(name);
     app.worker->refresh();
@@ -420,7 +426,9 @@ void browse_game() {
         }
         auto resolved = *record;
         resolved.program = program;
-        if (!add_store_game(resolved)) { fail("Could not use this program"); return; }
+        const auto profiles = scan_uevr(uevr_root());
+        const auto* uevr = find_store_uevr(resolved, profiles);
+        if (!add_store_game(resolved, uevr ? uevr->profile : std::filesystem::path{})) { fail("Could not use this program"); return; }
         app.worker->refresh();
         return;
     }
@@ -444,8 +452,12 @@ void browse_game() {
     if (const auto* game = current_game(); game && !game->native_vr && !other_cheeky(game->path).empty()) app.go(Page::diagnostics);
 }
 // Windows or Steam can take a moment to answer, so this never waits for them.
-// It would start in SteamVR.
-bool not_ready(const Game& game) { return !game.native_vr && !game.pid && game.enabled && game.uevr.empty() && app.details[game.executable].dlss.vr.needs_opencomposite(); }
+// Folder evidence is enough for an offer. Launch prompts still use the identified runtime.
+bool not_ready(const Game& game, bool show_folder_offer = false) {
+    const auto& vr = app.details[game.executable].dlss.vr;
+    return !game.native_vr && !game.pid && game.enabled && game.uevr.empty() &&
+        vr.prompt_for_opencomposite(show_folder_offer && game.awaiting_openxr(), app.prefer_openxr);
+}
 bool starting(const std::wstring& executable) { return app.launching == executable && GetTickCount64() - app.launched < 45000; }
 // Asks where the game is when that is not known. False: not found.
 bool locate_game(const std::wstring& executable) {
@@ -600,28 +612,92 @@ DWORD change_openvr(const std::filesystem::path& program, const std::filesystem:
     auto copies = game_dlss(program, false, {}).vr.copies;
     const auto folder = game_folder(program);
     std::erase_if(copies, [&](const auto& file) { return lower(file.filename().wstring()) != openvr_file || !is_game_openvr(file, folder); }); // They were kept in the registry.
-    const auto name = program.filename().wstring();
-    return source.empty() ? roll_back_opencomposite(copies, known_builds(), dlss_flag(name, switched_value)) : install_opencomposite(copies, source, known_builds(), switching);
+    return source.empty() ? roll_back_opencomposite(copies, known_builds(), openvr_switched(program)) : install_opencomposite(copies, source, known_builds(), switching);
+}
+bool openvr_folder_running(const std::filesystem::path& folder, const std::filesystem::path& real_folder) {
+    const Handle list(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    if (!list) return true;
+    std::wstring path(32768, L'\0');
+    PROCESSENTRY32W entry{sizeof(entry)};
+    for (BOOL more = Process32FirstW(list.value, &entry); more; more = Process32NextW(list.value, &entry)) {
+        const Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID));
+        DWORD size = static_cast<DWORD>(path.size());
+        if (!process || !QueryFullProcessImageNameW(process.value, 0, path.data(), &size)) continue;
+        const std::filesystem::path program(std::wstring_view(path.data(), size));
+        if (in_install_folder(program, folder) || in_install_folder(program, real_folder)) return true;
+    }
+    return false;
+}
+constexpr std::array<std::wstring_view, 5> store_openvr_actions{L"install", L"update", L"switch", L"original", L"previous"};
+DWORD change_openvr_store(const std::wstring& target, const std::filesystem::path& source, StoreOpenVrChange change) {
+    const auto game = read_store_game(target);
+    if (!game || !game->folder.is_absolute()) return ERROR_PATH_NOT_FOUND;
+    std::error_code error;
+    const auto real = std::filesystem::canonical(game->folder, error);
+    if (error || !real.has_relative_path()) return ERROR_PATH_NOT_FOUND;
+    if (!source.empty()) {
+        const auto paths = native_vr_registry_paths();
+        if (std::ranges::any_of(paths, [&](const auto& program) { return in_install_folder(program, game->folder) || in_install_folder(program, real); }))
+            return ERROR_ALREADY_EXISTS;
+    }
+    const auto builds = known_builds();
+    const std::atomic<bool> stop{};
+    auto found = inspect_store_folder(real, stop, builds);
+    if (openvr_folder_running(game->folder, real)) return ERROR_SHARING_VIOLATION;
+    return change_store_openvr_files(std::move(found), source, builds, change);
 }
 void start_opencomposite(Fix fix) {
-    const auto* game = current_game();
-    if (!game || app.composing) return;
-    if (game->native_vr && fix != Fix::roll_back) { MessageBoxW(app.window, L"Remove the Native VR Proxy in Diagnostics before switching to OpenComposite.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
-    if (is_running(*game)) { MessageBoxW(app.window, L"Close the game first.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
+    const auto* selected = current_game();
+    if (!selected || app.composing) return;
+    const Game game = *selected; // A rollback confirmation can let the selection change.
+    const bool pending = game.awaiting_openxr();
+    if (pending && app.details[game.executable].searching) return;
+    if (game.native_vr && fix != Fix::roll_back) { MessageBoxW(app.window, L"Remove the Native VR Proxy in Diagnostics before switching to OpenComposite.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
+    if (is_running(game)) { MessageBoxW(app.window, L"Close the game first.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
+    if (pending ? game.store_target.empty() || game.store_target.find(L'"') != std::wstring::npos : game.path.empty()) return;
+    bool restore_previous = false;
+    if (pending && fix == Fix::roll_back) {
+        const auto& found = app.details[game.executable].dlss;
+        if (!found.vr.can_roll_back) return;
+        restore_previous = found.previous_opencomposite_backup && !found.original_openvr_backup;
+        if (found.previous_opencomposite_backup && found.original_openvr_backup) {
+            if (const auto switched = store_openvr_switch(game.store_target)) restore_previous = *switched;
+            else {
+                const int choice = MessageBoxW(app.window,
+                    L"Both an original OpenVR DLL and a previous OpenComposite build were saved.\n\n"
+                    L"Yes restores the previous OpenComposite build where available. No restores the original OpenVR DLL.",
+                    L"Roll back OpenComposite", MB_ICONQUESTION | MB_YESNOCANCEL | MB_DEFBUTTON3);
+                if (choice != IDYES && choice != IDNO) return;
+                restore_previous = choice == IDYES;
+            }
+        }
+    }
     app.composing = true;
     app.redraw();
-    std::thread([program = game->path, fix, window = app.window] {
+    std::thread([program = game.path, target = game.store_target, pending, restore_previous, fix, window = app.window] {
         const bool install = fix != Fix::roll_back, switching = fix == Fix::switch_opencomposite;
         auto error = std::make_unique<std::string>();
         try {
             std::filesystem::path source;
             if (install) source = get_opencomposite();
-            auto result = change_openvr(program, source, switching);
-            if (result == ERROR_ACCESS_DENIED) result = run_elevated(L"--openvr \"" + (install ? source.wstring() : std::wstring(L"-")) + L"\" \"" + program.wstring() + (switching ? L"\" switch" : L"\""), window);
-            if (result == ERROR_SHARING_VIOLATION) *error = "The game's openvr_api.dll is in use. Close the game and SteamVR, then try again.";
+            const auto change = fix == Fix::opencomposite ? StoreOpenVrChange::install : fix == Fix::update_opencomposite ? StoreOpenVrChange::update
+                : switching ? StoreOpenVrChange::switch_build : restore_previous ? StoreOpenVrChange::restore_previous : StoreOpenVrChange::restore_original;
+            auto result = pending ? change_openvr_store(target, source, change) : change_openvr(program, source, switching);
+            if (result == ERROR_ACCESS_DENIED) {
+                const auto command = pending ? L"--openvr-store \"" : L"--openvr \"";
+                const auto key = pending ? target : program.wstring();
+                const auto mode = pending ? L"\" " + std::wstring(store_openvr_actions[static_cast<std::size_t>(change)])
+                    : switching ? L"\" switch" : L"\"";
+                result = run_elevated(command + (install ? source.wstring() : std::wstring(L"-")) + L"\" \"" + key + mode, window);
+            }
+            if (result == ERROR_SHARING_VIOLATION) *error = "Close the game and SteamVR before changing openvr_api.dll.";
+            else if (result == ERROR_ALREADY_EXISTS) *error = "Remove the Native VR Proxy in Diagnostics before switching to OpenComposite.";
             else if (result != ERROR_SUCCESS && result != ERROR_CANCELLED) *error = "Windows could not change the game's openvr_api.dll (error " + std::to_string(result) + ").";
-            if (fix != Fix::update_opencomposite && result == ERROR_SUCCESS) set_dlss_flag(program.filename().wstring(), switched_value, switching);
-            if (install && result == ERROR_SUCCESS) set_dlss_flag(program.filename().wstring(), installed_value, true);
+            if (fix != Fix::update_opencomposite && result == ERROR_SUCCESS) {
+                if (!target.empty()) remember_store_openvr_switch(target, switching);
+                if (!pending) set_dlss_flag(program.filename().wstring(), switched_value, switching);
+            }
+            if (!pending && install && result == ERROR_SUCCESS) set_dlss_flag(program.filename().wstring(), installed_value, true);
         } catch (const std::exception& problem) { *error = problem.what(); }
         if (PostMessageW(window, opencomposite_message, 0, reinterpret_cast<LPARAM>(error.get()))) error.release();
     }).detach();
@@ -654,7 +730,7 @@ void start_native_vr(NativeVrChange change = NativeVrChange::install) {
     const auto program = game->path;
     const auto question = change == NativeVrChange::remove ? L"Remove the Native VR Proxy from this game?\n\nYour per-game settings are kept."
         : change == NativeVrChange::refresh ? L"Refresh the Native VR Proxy files from this installation of Cheeky?\n\nGame folder:\n" + program.parent_path().wstring()
-        : L"Install the Native VR Proxy beside this game's executable?\n\nCheeky will start with the game and use its current SteamVR or LibOVR runtime. Companion will connect when the game opens. Cheeky Frame Gen and Universal DLSS 5 require the OpenXR path.\n\nGame executable:\n" + program.wstring();
+        : L"Install the Cheeky Hook beside this game's executable?\n\nCheeky will start with the game and use its current SteamVR or LibOVR runtime. Companion will connect when the game opens. Cheeky Frame Gen and Universal DLSS 5 require the OpenXR path.\n\nGame executable:\n" + program.wstring();
     if (MessageBoxW(app.window, question.c_str(), L"Cheeky Companion", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
     change_game_proxies({program}, change);
 }
@@ -923,18 +999,42 @@ void alert_panel(const Rect& r) {
 }
 std::wstring steamvr_text(const Game& game) {
     const auto& vr = app.details[game.executable].dlss.vr;
-    return std::wstring(vr.only_steamvr() ? L"This game uses native SteamVR." : L"This game starts in native SteamVR.") +
-        L"\n\n" + openvr_setup_text(vr.can_install_native_vr());
+    const bool pending = game.awaiting_openxr();
+    const wchar_t* detected = pending ? L"OpenVR files were found in the game's install folder."
+        : vr.only_steamvr() ? L"This game uses native SteamVR." : L"This game starts in native SteamVR.";
+    return std::wstring(detected) + L"\n\n" + openvr_setup_text(pending || vr.can_install_native_vr()) +
+        (pending ? L" The Cheeky Hook needs the executable location." : L"");
 }
 constexpr wchar_t cannot_load[] = L"Choose how Cheeky starts";
-constexpr wchar_t install_native_label[] = L"Install Native VR Proxy", install_composite_label[] = L"Install OpenComposite";
+constexpr wchar_t install_native_label[] = L"Install Cheeky Hook", install_composite_label[] = L"Install OpenComposite";
+std::vector<Entry> steamvr_choices(const Game& game) {
+    const auto& details = app.details[game.executable];
+    const bool pending = game.awaiting_openxr();
+    const bool composing = app.composing || (pending && details.searching);
+    const bool can_install_proxy = !app.composing && !game.path.empty() && details.dlss.vr.can_install_native_vr();
+    return {
+        {"opencomposite", install_composite_label, true, !composing, [] {
+            app.asking.clear(); start_opencomposite(Fix::opencomposite); app.redraw();
+        }},
+        {"native-vr", install_native_label, false, can_install_proxy, [] {
+            app.asking.clear(); start_native_vr(); app.redraw();
+        }},
+        {"prefer-openxr", L"Game uses OpenXR", false, true, [] {
+            const auto* selected = current_game();
+            if (!selected) return;
+            if (!remember_openxr_launch(*selected)) { fail("Could not save the OpenXR launch preference"); return; }
+            app.prefer_openxr = true;
+            app.asking.clear();
+            app.checked.reset();
+            app.redraw();
+        }}
+    };
+}
 float draw_steamvr(const Game& game, float x, float y, float width) {
     auto& canvas = app.canvas;
     const auto text = steamvr_text(game);
     const float room = width - 48, title_h = canvas.measure_height(cannot_load, t::hero_small, room), text_h = canvas.measure_height(text, t::body, room);
-    std::vector<Entry> choices{{"opencomposite", install_composite_label, true, !app.composing, [] { start_opencomposite(Fix::opencomposite); }}};
-    if (app.details[game.executable].dlss.vr.can_install_native_vr())
-        choices.push_back({"native-vr", install_native_label, false, !app.composing, [] { start_native_vr(); }});
+    const auto choices = steamvr_choices(game);
     const auto places = place_buttons(choices, x + 24, y + 40 + title_h + text_h, x + width - 24);
     const float height = places.back().bottom() + 20 - y;
     alert_panel({x, y, width, height});
@@ -945,7 +1045,8 @@ float draw_steamvr(const Game& game, float x, float y, float width) {
 }
 float draw_hint(const Game& game, float x, float y, float width) {
     const bool live = app.status.reachable, uevr = !game.uevr.empty();
-    if (!live && not_ready(game)) return draw_steamvr(game, x, y, width);
+    if (!live && not_ready(game, true)) return draw_steamvr(game, x, y, width);
+    if (game.awaiting_openxr()) return y; // The identification banner already covers its status.
     const bool held = held_off(game);
     const std::wstring text = game.legacy_native_vr ? L"Older Native VR Proxy installed. Open Diagnostics to remove it before installing the replacement."
         : live ? std::wstring(L"Live. Changes reach the game as you make them.") + (held ? L" The OpenXR layer is off from the next start." : L"")
@@ -965,7 +1066,7 @@ float draw_hint(const Game& game, float x, float y, float width) {
     return y + height + 18;
 }
 std::wstring dlss_summary(const Game& game, const Details& details) {
-    if (game.path.empty()) return L"Start the game once so Cheeky knows its folder.";
+    if (game.inspection_path().empty()) return L"Companion doesn't have the game's install folder yet.";
     if (details.searching && details.dlss.state == GameDlss::unknown) return L"Looking in the game's folder...";
     if (details.dlss.state == GameDlss::unknown) return L"Could not search the game's folder.";
     if (details.dlss.state == GameDlss::none) return details.seen_running ? L"In use when the game last ran." : L"No DLSS files in the game's folder.";
@@ -991,7 +1092,9 @@ float draw_game(const Game& game, float x, float y, float width) {
     }
     const auto& title = longest > room || canvas.measure_height(game.name, t::hero, room) > 100 ? t::hero_small : t::hero;
     const float name_h = canvas.measure_height(game.name, title, room), hero = 118 + name_h;
-    const std::wstring help = app.status.detached ? L"Running now, but Cheeky is off." : game.pid ? (game.enabled ? L"Running now with Cheeky." : L"Running now. Cheeky stays off from the next start.")
+    const std::wstring help = game.awaiting_openxr()
+        ? (game.enabled ? L"Cheeky will start once the executable is identified." : L"Cheeky is off for this game.")
+        : app.status.detached ? L"Running now, but Cheeky is off." : game.pid ? (game.enabled ? L"Running now with Cheeky." : L"Running now. Cheeky stays off from the next start.")
         : game.enabled && held_off(game) ? L"On, but the OpenXR layer is off." : game.enabled ? (game.uevr.empty() ? L"Cheeky starts with this game." : L"Cheeky starts when you inject UEVR.") : L"Turn on to use Cheeky in this game.";
     const auto& own = app.files[frame_gen_file];
     const auto& wanted = nvidia_files[frame_gen_file];
@@ -1006,7 +1109,7 @@ float draw_game(const Game& game, float x, float y, float width) {
     const bool old = std::any_of(versions.begin(), versions.end(), [](const DlssLine& line) { return line.old; });
     const std::wstring dlss = versions.empty() ? dlss_summary(game, details) : std::wstring{}, rescan = L"Rescan", swapper = app.swapper.empty() ? L"Get DLSS Swapper" : L"Open DLSS Swapper";
     const std::wstring advice = L"The newest is " + version_name(newest_dlss) + (app.swapper.empty() ? L". DLSS Swapper, a free tool, can update the files marked old. Close the game first." : L". DLSS Swapper can update the files marked old. Close the game first.");
-    const float rescan_w = game.path.empty() ? 0 : app.button_width(rescan), dlss_room = room - (rescan_w > 0 ? rescan_w + 12 : 0);
+    const float rescan_w = game.inspection_path().empty() ? 0 : app.button_width(rescan), dlss_room = room - (rescan_w > 0 ? rescan_w + 12 : 0);
     const float help_h = canvas.measure_height(help, t::detail, room - 60), switch_h = 52 + help_h,
         advice_h = old ? canvas.measure_height(advice, t::detail, room) : 0, offer_h = offer ? canvas.measure_height(offer_text, t::detail, room) : 0;
     float dlss_h = versions.empty() ? 52 + std::max(17.F, canvas.measure_height(dlss, t::detail, dlss_room)) : 56 + (old ? advice_h + t::control_height + 18 : 0) + (offer ? offer_h + (download ? 8 : t::control_height + 18) : 0);
@@ -1026,7 +1129,10 @@ float draw_game(const Game& game, float x, float y, float width) {
     canvas.text(L"Selected game", t::section, {x + pad, y + 34, room, 18}, t::text);
     const Rect icon{x + width - pad - 46, y + 11, 46, 46};
     canvas.text(game.name, title, {x + pad, y + 79, room, name_h + 2}, t::text, Align::leading, true);
-    canvas.text(game.uevr.empty() ? game.executable : game.executable + L", with UEVR", t::detail, {x + pad, y + 83 + name_h, room, 18}, t::cream);
+    const std::wstring subtitle = game.awaiting_openxr()
+        ? (game.store_target.starts_with(L"steam:") ? L"Steam" : game.store_target.starts_with(L"com.epicgames.launcher:") ? L"Epic Games" : L"Xbox")
+        : game.uevr.empty() ? game.executable : game.executable + L", with UEVR";
+    canvas.text(subtitle, t::detail, {x + pad, y + 83 + name_h, room, 18}, t::cream);
     app.badge_finish(all);
     app.draw_icon(details.icon, icon, 1); // Over the wear, so it stays clean.
     float at = y + hero;
@@ -1062,13 +1168,14 @@ float draw_game(const Game& game, float x, float y, float width) {
 }
 
 // ---- Diagnostics ----
-SetupCheck setup_of(const Game& game) { return {game.executable, game.path, app.files[dlss5_file].path, game.enabled, game.pid != 0, is_on(app.values, "NrEnabled"), game.uevr, app.layer_off, app.details[game.executable].dlss.vr, app.opencomposite, app.in_uevr, game.native_vr}; }
+SetupCheck setup_of(const Game& game) { return {game.executable, game.path, app.files[dlss5_file].path, game.enabled, game.pid != 0, is_on(app.values, "NrEnabled"), game.uevr, app.layer_off, app.details[game.executable].dlss.vr, app.opencomposite, app.in_uevr, game.native_vr, app.prefer_openxr}; }
 // Looks again when something about the game changes, and every few seconds while the page is open.
 void check_setup() {
     const auto* game = current_game();
-    if (app.open_page != Page::diagnostics || !game || game->awaiting_openxr() || !app.loaded || app.checking) return;
+    if (app.open_page != Page::diagnostics || !game || app.checking) return;
+    if (!app.loaded && !game->awaiting_openxr()) return;
     auto wanted = setup_of(*game);
-    if (app.checked && app.checked->setup == wanted && GetTickCount64() - app.checked_at < 5000) return;
+    if (app.checked && app.checked->setup == wanted && app.checked_at && GetTickCount64() - app.checked_at < 5000) return;
     app.checking = true;
     std::thread([wanted = std::move(wanted), window = app.window] {
         auto result = std::make_unique<Checked>(Checked{wanted, {}});
@@ -1189,9 +1296,14 @@ float draw_problems(float x, float y, float width) {
         const bool alert = !problem.harmless && (problem.fix == Fix::opencomposite || problem.fix == Fix::install_native_vr);
         std::vector<Entry> choices;
         for (const auto fix : {problem.fix, problem.also}) if (const auto* choice = label_of(fix)) {
-            const bool busy = app.composing && (fix == Fix::opencomposite || fix == Fix::update_opencomposite || fix == Fix::switch_opencomposite ||
-                fix == Fix::roll_back || fix == Fix::install_native_vr || fix == Fix::refresh_native_vr || fix == Fix::remove_native_vr);
-            choices.push_back({nullptr, choice, !problem.harmless && fix == problem.fix, !busy, [problem, fix] { repair(problem, fix); }});
+            const bool opencomposite = fix == Fix::opencomposite || fix == Fix::update_opencomposite ||
+                fix == Fix::switch_opencomposite || fix == Fix::roll_back;
+            const auto* game = current_game();
+            const bool scanning = opencomposite && game && game->awaiting_openxr() && app.details[game->executable].searching;
+            const bool proxy = fix == Fix::install_native_vr || fix == Fix::refresh_native_vr || fix == Fix::remove_native_vr;
+            const bool busy = scanning || (app.composing && (opencomposite || proxy));
+            const bool enabled = !busy && (!proxy || (game && !game->path.empty()));
+            choices.push_back({nullptr, choice, !problem.harmless && fix == problem.fix, enabled, [problem, fix] { repair(problem, fix); }});
         }
         const auto places = place_buttons(choices, x + 20, y + 28 + title_h + text_h, x + width - 20);
         const float height = places.empty() ? 32 + title_h + text_h : places.back().bottom() - y + 14;
@@ -1209,7 +1321,9 @@ float draw_problems(float x, float y, float width) {
 void open_game_folder(const std::filesystem::path& program) {
     std::error_code error;
     const auto real = std::filesystem::canonical(program, error);
-    show_in_folder(error ? program : real);
+    const auto& path = error ? program : real;
+    if (std::filesystem::is_directory(path, error)) open_folder(path);
+    else show_in_folder(path);
 }
 float draw_help(const Game& game, float x, float y, float width) {
     auto& canvas = app.canvas;
@@ -1219,10 +1333,16 @@ float draw_help(const Game& game, float x, float y, float width) {
         : failed ? L"Could not create the ZIP: " + app.report_error
         : L"The ZIP holds Cheeky's logs, this game's settings and recent crashes" + std::wstring(app.status.reachable ? L", and pictures of both eyes" : L"") + L". Look through it before you share it.";
     const float room = width - 40, text_h = canvas.measure_height(text, t::detail, room);
-    const Entry entries[]{{"report", app.reporting ? L"Creating..." : L"Create support ZIP", true, !app.reporting, [] { create_report(false); }},
-        {"report-issue", L"Report an issue...", false, !app.reporting, [] { create_report(true); }},
-        {"folder", L"Open settings folder", false, true, [file = settings_file(game.executable)] { show_in_folder(file); }},
-        {"game-folder", L"Open game folder", false, !game.path.empty(), [program = game.path] { open_game_folder(program); }}};
+    const bool can_report = !app.reporting && !game.awaiting_openxr();
+    const Entry entries[]{{"report", app.reporting ? L"Creating..." : L"Create support ZIP", true, can_report, [] { create_report(false); }},
+        {"report-issue", L"Report an issue...", false, can_report, [] { create_report(true); }},
+        {"folder", L"Open settings folder", false, true, [name = game.executable] {
+            std::string error;
+            const auto file = settings_file_to_open(name, error);
+            if (file.empty()) fail(error.empty() ? "No settings folder" : error.c_str());
+            else show_in_folder(file);
+        }},
+        {"game-folder", L"Open game folder", false, !game.inspection_path().empty(), [path = game.inspection_path()] { open_game_folder(path); }}};
     const auto places = place_buttons(entries, x + 20, y + 28 + text_h, x + width - 16);
     const float bottom = places.back().bottom();
     app.panel({x, y, width, bottom + 18 - y});
@@ -1234,6 +1354,7 @@ float draw_help(const Game& game, float x, float y, float width) {
 float draw_diagnostics(const Game& game, float x, float y, float width) {
     const auto& page = app.info(Page::diagnostics);
     y = app.draw_header(page, x, y, width) + 4;
+    if (!app.loaded) return draw_problems(x, y, width);
     const bool side_by_side = width >= 960;
     const float right_w = side_by_side ? 372.F : width, left_w = side_by_side ? width - right_w - 24 : width;
     app.tint = page.color;
@@ -1248,14 +1369,36 @@ float draw_diagnostics(const Game& game, float x, float y, float width) {
     if (!side_by_side) return right - 18;
     return app.draw_details(x, std::max(left, app.draw_details_switch(right_x, right, right_w)), width) - 18;
 }
+float draw_executable_setup(float x, float y, float width) {
+    auto& canvas = app.canvas;
+    constexpr float pad = 22;
+    const float room = width - 2 * pad;
+    const std::wstring label = L"Browse for executable\u2026";
+    const float button_w = app.button_width(label), text_w = room - button_w - 24;
+    const wchar_t* start = app.windows_layer == LayerState::missing
+        ? L"You can edit settings now. Run Companion Setup to enable OpenXR detection, or identify the exe manually."
+        : !app.layer_on()
+            ? L"You can edit settings now. Turn on the OpenXR layer to detect the exe on launch. Restart the game if OpenXR was already active."
+            : L"You can edit settings now. Launch it in OpenXR or inject UEVR to identify the exe. Restart if OpenXR was already active.";
+    const float text_h = canvas.measure_height(start, t::detail, text_w);
+    const Rect card{x, y, width, 55 + text_h};
+    app.panel(card);
+    canvas.fill({x, y, 5, card.h}, t::warning, 2);
+    canvas.text(L"Executable not identified", t::heading, {x + pad, y + 12, text_w, 24}, t::text);
+    canvas.text(start, t::detail, {x + pad, y + 38, text_w, text_h + 2}, t::muted, Align::leading, true);
+    app.button("store-program", {card.right() - pad - button_w, y + (card.h - t::control_height) / 2, button_w, t::control_height}, label, false, browse_game, true);
+    return card.bottom();
+}
 float draw_overview(const Game& game, float x, float y, float width) {
     const bool side_by_side = width >= 720;
     const float left = side_by_side ? std::min(330.F, width * .36F) : width;
     y = draw_update(x, y, width);
+    if (game.awaiting_openxr()) y = draw_executable_setup(x, y, width) + 16;
     float bottom = draw_game(game, x, y, left);
     if (side_by_side) bottom = app.draw_focus_card(x, bottom + 16, left);
     const float right_x = side_by_side ? x + left + 24 : x, right_w = side_by_side ? width - left - 24 : width;
-    float at = draw_hint(game, right_x, side_by_side ? y : bottom + 20, right_w);
+    const float right_y = side_by_side ? y : bottom + 20;
+    float at = draw_hint(game, right_x, right_y, right_w);
     at = draw_dlss_note(game, right_x, at, right_w);
     for (const auto page : {Page::upscaling, Page::frame_gen, Page::dlss5, Page::headset})
         if (app.page_available(page) && (page != Page::upscaling || app.game_dlss)) at = app.draw_section(page, right_x, at, right_w);
@@ -1781,7 +1924,8 @@ void auto_inject_menu(const Game game, const Rect& anchor) { // A copy: the list
 // ---- Window ----
 const wchar_t* layer_switch_note() {
     if (app.layer_busy) return L"Asking Windows...";
-    if (app.windows_layer == LayerState::missing) return L"See Diagnostics";
+    if (app.windows_layer == LayerState::missing)
+        return pending_selection(app.selected) ? L"Run Companion Setup" : L"See Diagnostics";
     if (app.layer_off == (app.windows_layer == LayerState::off)) return nullptr;
     return app.layer_off ? L"Windows: still on" : L"Off in Windows";
 }
@@ -1932,7 +2076,9 @@ void draw_topbar(float width) {
     const bool uevr = !game->uevr.empty();
     const float segment = uevr ? 30.F : 0.F; // Opens the Auto Inject menu.
     const std::wstring launch_label = game->pid ? L"" : busy ? L"Starting..." : L"Launch " + short_code(game->name);
-    const float x = game->awaiting_openxr() ? bar.x + 28 : app.draw_tabs(bar.x + 28, bar.w - 48 - (launch_label.empty() ? 0 : canvas.measure(launch_label, t::launch) + 72 + segment));
+    const bool pending = game->awaiting_openxr();
+    const float x = app.draw_tabs(bar.x + 28,
+        bar.w - 48 - (launch_label.empty() ? 0 : canvas.measure(launch_label, t::launch) + 72 + segment));
     float right = bar.right() - 20;
     if (!game->pid) {
         const auto& label = launch_label;
@@ -1981,8 +2127,8 @@ void draw_topbar(float width) {
     const auto* run = app.auto_run && app.auto_run->executable == game->executable && !live ? &*app.auto_run : nullptr;
     const auto stage = run ? run->progress.stage : cheeky::companion::auto_inject::Stage::done;
     const bool run_failed = run && (stage == cheeky::companion::auto_inject::Stage::failed || stage == cheeky::companion::auto_inject::Stage::gave_up);
-    const std::wstring label = run ? auto_word(*run) : live ? L"Live" : silent ? L"Not answering" : steamvr ? L"Not ready" : game->enabled && !app.status.detached && !held_off(*game) ? L"Ready" : L"Off";
-    const auto color = run_failed ? t::warning : run ? t::accent : live ? t::live : silent ? t::warning : game->enabled && !app.status.detached && !held_off(*game) ? t::accent : t::muted;
+    const std::wstring label = pending ? L"Setup pending" : run ? auto_word(*run) : live ? L"Live" : silent ? L"Not answering" : steamvr ? L"Not ready" : game->enabled && !app.status.detached && !held_off(*game) ? L"Ready" : L"Off";
+    const auto color = pending || run_failed ? t::warning : run ? t::accent : live ? t::live : silent ? t::warning : game->enabled && !app.status.detached && !held_off(*game) ? t::accent : t::muted;
     const float w = canvas.measure(label, t::badge) + 16;
     if (right - w < x) return;
     if (steamvr && !run) {
@@ -2003,9 +2149,7 @@ void draw_question(float width, float height) {
     app.hits.clear();
     canvas.fill({0, 0, width, height}, {0x000000, .6F});
     const auto text = steamvr_text(*game) + L"\n\nLaunch anyway to play without Cheeky.";
-    std::vector<Entry> actions{{"ask-composite", install_composite_label, true, !app.composing, [] { app.asking.clear(); start_opencomposite(Fix::opencomposite); }}};
-    if (app.details[game->executable].dlss.vr.can_install_native_vr())
-        actions.push_back({"ask-native", install_native_label, false, !app.composing, [] { app.asking.clear(); start_native_vr(); app.redraw(); }});
+    auto actions = steamvr_choices(*game);
     actions.push_back({"ask-launch", L"Launch anyway", false, true, [name = game->executable] { app.asking.clear(); launch_game(name); }});
     actions.push_back({"ask-cancel", L"Cancel", false, true, [] { app.asking.clear(); app.redraw(); }});
     const float w = std::min(width - 40, 680.F), room = w - 56, title_h = canvas.measure_height(cannot_load, t::hero_small, room), text_h = canvas.measure_height(text, t::body, room);
@@ -2038,19 +2182,9 @@ void draw() {
     else if (app.uevr_setup) bottom = draw_uevr_setup(x, top, column);
     else if (app.auto_setup) bottom = draw_auto_setup(x, top, column);
     else if (!selected) bottom = draw_welcome(x, top, column);
-    else if (selected->awaiting_openxr()) {
-        const float w = std::min(column, 620.F);
-        bottom = app.draw_title(selected->name.c_str(), x, top, w);
-        app.panel({x, bottom, w, 124});
-        app.canvas.text(L"Cheeky identifies the program when this game enters OpenXR.", t::body,
-            {x + 20, bottom + 16, w - 40, 39}, t::text, Align::leading, true);
-        const std::wstring label = L"Browse for executable\u2026";
-        app.button("store-program", {x + 20, bottom + 68, app.button_width(label), 36}, label, false, browse_game, true);
-        bottom += 140;
-    }
-    else if (!app.loaded) {} // The first read takes a moment; a failure is shown below.
+    else if (app.open_page == Page::diagnostics && (app.loaded || selected->awaiting_openxr())) bottom = draw_diagnostics(*selected, x, top, column);
+    else if (!app.loaded) {} // The first read takes a moment.
     else if (app.open_page == Page::overview) bottom = draw_overview(*selected, x, top, column);
-    else if (app.open_page == Page::diagnostics) bottom = draw_diagnostics(*selected, x, top, column);
     else bottom = app.draw_settings(x, top, column, app.open_page == Page::dlss5 || app.open_page == Page::frame_gen ? draw_file_card : nullptr);
     app.finish_page(bottom);
     if (app.auto_run && app.auto_run->finished && !app.auto_run->progress.reason.empty() && selected && selected->executable == app.auto_run->executable && !app.auto_setup && !app.uevr_setup) {
@@ -2212,8 +2346,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     auto** arguments = CommandLineToArgvW(GetCommandLineW(), &count);
     const bool layer = arguments && count == 3 && !wcscmp(arguments[1], L"--layer"), layer_on = layer && !wcscmp(arguments[2], L"on");
     const bool openvr = arguments && (count == 4 || count == 5) && !wcscmp(arguments[1], L"--openvr");
-    const std::filesystem::path source = openvr && wcscmp(arguments[2], L"-") ? arguments[2] : L"", program = openvr ? arguments[3] : L"";
+    const bool store_openvr = arguments && count == 5 && !wcscmp(arguments[1], L"--openvr-store");
+    const std::filesystem::path source = (openvr || store_openvr) && wcscmp(arguments[2], L"-") ? arguments[2] : L"", program = openvr ? arguments[3] : L"";
+    const std::wstring target = store_openvr ? arguments[3] : L"";
     const bool switching = openvr && count == 5 && !wcscmp(arguments[4], L"switch");
+    const auto store_action = store_openvr ? std::ranges::find(store_openvr_actions, std::wstring_view(arguments[4])) : store_openvr_actions.end();
     const bool native = arguments && count == 4 && !wcscmp(arguments[1], L"--native-vr");
     const bool remove = native && !wcscmp(arguments[2], L"remove");
     const bool install = native && !wcscmp(arguments[2], L"install");
@@ -2234,7 +2371,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         const auto change = remove ? NativeVrChange::remove : refresh ? NativeVrChange::refresh : NativeVrChange::install;
         try { return static_cast<int>(change_native_vr(native_program, change)); } catch (...) { return ERROR_GEN_FAILURE; }
     }
-    if (openvr) { try { return static_cast<int>(change_openvr(program, source, switching)); } catch (...) { return ERROR_GEN_FAILURE; } }
+    if (openvr || store_openvr) {
+        try {
+            if (!store_openvr) return static_cast<int>(change_openvr(program, source, switching));
+            if (store_action == store_openvr_actions.end()) return ERROR_INVALID_PARAMETER;
+            const auto change = static_cast<StoreOpenVrChange>(store_action - store_openvr_actions.begin());
+            return static_cast<int>(change_openvr_store(target, source, change));
+        } catch (...) { return ERROR_GEN_FAILURE; }
+    }
     if (layer) { // The administrator's copy of this program changes only this.
         try { return static_cast<int>(set_windows_layer(layer_on)); } catch (...) { return ERROR_GEN_FAILURE; }
     }

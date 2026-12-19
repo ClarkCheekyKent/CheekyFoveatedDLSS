@@ -445,22 +445,106 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
             "Epic imports pretty-printed manifests and keeps the store launch action");
 
         RegistryScratch scratch(HKEY_CURRENT_USER);
+        const struct RestoreStoreData {
+            std::wstring previous;
+            ~RestoreStoreData() { SetEnvironmentVariableW(L"LOCALAPPDATA", previous.c_str()); }
+        } restore{environment(L"LOCALAPPDATA")};
+        require(SetEnvironmentVariableW(L"LOCALAPPDATA", (root / "store-settings").c_str()), "Use isolated store profiles");
         const auto& pending = titles.front().game;
         const auto selection = store_selection(pending.target);
         require(add_store_game(pending) && launch_command_for_game(selection).target == pending.target, "A store game can be added and launched before its executable is known");
         require(already_added(pending, list_games({})), "The picker hides an added title awaiting its executable");
+        Game store_choice;
+        store_choice.executable = selection;
+        store_choice.store_target = pending.target;
+        require(!prefers_openxr_launch(store_choice) && remember_openxr_launch(store_choice) && prefers_openxr_launch(store_choice),
+            "An unresolved store title can save its OpenXR launch preference");
+        Game manual_choice;
+        manual_choice.executable = L"manual-openxr-preference.exe";
+        require(!prefers_openxr_launch(manual_choice) && remember_openxr_launch(manual_choice) && prefers_openxr_launch(manual_choice),
+            "A manually added game has an independent OpenXR launch preference");
+        Settings edited;
+        std::string message;
+        require(load_settings(selection, edited, message) && edited.width == Settings{}.width,
+            "An unknown executable has editable defaults");
+        const auto draft = store_settings_file(pending.target);
+        const std::string legacy = "Width=0.62\n";
+        require(!fs::exists(draft) && RegSetKeyValueW(HKEY_CURRENT_USER, store_settings_key, pending.target.c_str(), REG_BINARY,
+            legacy.data(), static_cast<DWORD>(legacy.size())) == ERROR_SUCCESS, "Set up a registry draft from an earlier build");
+        const auto migrated = settings_file_to_open(selection, message);
+        require(migrated == draft && fs::is_regular_file(draft), "Open settings folder migrates the old draft: " + message);
+        require(cheeky::foveated_dlss::read_settings_file(draft, edited, message) && std::abs(edited.width - .62F) < .0001F,
+            "The normal INI parser reads the migrated setting");
+        require(RegGetValueW(HKEY_CURRENT_USER, store_settings_key, pending.target.c_str(), RRF_RT_REG_BINARY, nullptr, nullptr, nullptr) == ERROR_FILE_NOT_FOUND,
+            "The registry draft is removed after the INI is saved");
+        require(change_settings(selection, "FgEnabled=true\n", message) &&
+            send_command(selection, "defaults_fg", {}, message) &&
+            change_settings(selection, "Width=0.72\n", message) &&
+            load_settings(selection, edited, message) && std::abs(edited.width - .72F) < .0001F && !edited.fg.enabled,
+            "Draft edits and page resets can be read back before identification");
+        { std::ofstream file(draft, std::ios::app); file << "\r\n; A manual edit\r\n  FgFeather = 0.07\r\n[OtherSection]\r\nHeight=0.91\r\n"; }
+        require(load_settings(selection, edited, message) && std::abs(edited.fg.feather - .07F) < .0001F &&
+            edited.height == Settings{}.height, "The pending INI uses the normal parser for manual edits");
+        const auto executable_name = lower(exe.filename().wstring());
+        Settings existing;
+        existing.height = .61F;
+        existing.fg.enabled = true;
+        require(save_settings(executable_name, existing, message), "An existing exe profile has unrelated settings");
         require(!bind_store_game(folder.parent_path() / "Store Rally Extra" / "StoreRally.exe", L"") &&
             !bind_store_game(folder / "gamelaunchhelper.exe", L""), "An adjacent game or Xbox helper cannot claim the pending title");
         require(bind_store_game(exe, L"") && opted_in(L"storerally.exe") && known_path(L"storerally.exe") == exe &&
             launch_command_for_game(L"storerally.exe").target == pending.target, "First OpenXR startup binds the executable and keeps the storefront launch");
+        const auto identified = list_games({});
+        const auto bound = std::ranges::find(identified, executable_name, &Game::executable);
+        require(bound != identified.end() && prefers_openxr_launch(*bound), "The OpenXR preference follows the identified store game");
+        require(load_settings(executable_name, edited, message) && std::abs(edited.width - .72F) < .0001F &&
+            std::abs(edited.height - .61F) < .0001F && std::abs(edited.fg.feather - .07F) < .0001F &&
+            !edited.fg.enabled && !fs::exists(draft), "Identification merges the pending INI into existing exe settings");
+        require(settings_file_to_open(selection, message) == settings_file(executable_name),
+            "Open settings folder follows the exe profile after identification");
+        require(change_settings(selection, "Width=0.66\n", message) &&
+            load_settings(executable_name, edited, message) && std::abs(edited.width - .66F) < .0001F,
+            "An edit queued with the old store key reaches the identified profile");
         require(initial_game_selection(list_games({}), selection) == L"storerally.exe" &&
             remove_game(L"storerally.exe") && !already_added(pending, list_games({})), "The list follows the bound profile and allows a removed title to be added again");
 
         const StoreGame package{L"shell:AppsFolder\\Cheeky.Test_8wekyb3d8bbwe!App", L"Protected Xbox title", {},
             L"Cheeky.Test_8wekyb3d8bbwe", {}};
-        require(add_store_game(package) && !bind_store_game(exe, L"Cheeky.Other_8wekyb3d8bbwe") &&
-            bind_store_game(exe, package.family) && launch_command_for_game(L"storerally.exe").target == package.target,
-            "A protected Xbox title matches its package independently of its install path");
+        const auto xbox_selection = store_selection(package.target);
+        require(add_store_game(package), "Add an unresolved Xbox package");
+        const auto xbox_draft = settings_file_to_open(xbox_selection, message);
+        require(xbox_draft == store_settings_file(package.target) && xbox_draft != draft && fs::is_regular_file(xbox_draft),
+            "An Xbox package ID has its own Windows-safe settings folder");
+        require(set_store_game_enabled(xbox_selection, false) &&
+            !store_game_enabled(package.target) && !bind_store_game(exe, L"Cheeky.Other_8wekyb3d8bbwe") &&
+            bind_store_game(exe, package.family) && launch_command_for_game(L"storerally.exe").target == package.target &&
+            !opted_in(executable_name),
+            "A protected Xbox title keeps its launch target and switch state when its package identifies the exe");
+
+        const auto fresh_folder = root / "Fresh store game";
+        const auto fresh_exe = fresh_folder / "FreshStoreGame.exe";
+        fs::create_directories(fresh_folder);
+        write(fresh_exe, "");
+        const StoreGame fresh{L"steam://rungameid/234567801", L"Fresh title", fresh_folder};
+        const auto fresh_selection = store_selection(fresh.target);
+        require(add_store_game(fresh), "Add an unresolved title without a draft");
+        const auto fresh_draft = settings_file_to_open(fresh_selection, message);
+        require(fresh_draft == store_settings_file(fresh.target) && fresh_draft != draft && fs::is_regular_file(fresh_draft) &&
+            read(fresh_draft).find("[CheekyFoveatedDLSS]") != std::string::npos, "Opening an unused profile creates its own INI");
+        write(fresh_draft, "[CheekyFoveatedDLSS]\r\n; Keep the draft unchanged when there is no existing file\r\nWidth=0.64\r\n");
+        const auto fresh_text = read(fresh_draft);
+        require(bind_store_game(fresh_exe, L"") && !fs::exists(fresh_draft) && read(settings_file(fresh_exe)) == fresh_text,
+            "Detection moves the normal INI to a fresh executable profile");
+
+        auto with_uevr = titles.front();
+        const auto profile = root / "UEVR" / exe.stem();
+        const std::vector<UevrGame> profiles{{exe, profile}, {folder.parent_path() / "Other" / exe.filename(), root / "Other"}};
+        match_store_uevr(with_uevr, profiles);
+        require(with_uevr.game.program == exe && with_uevr.uevr == profile,
+            "The picker can identify an unresolved title using an existing UEVR log from its own installation");
+        auto ambiguous = titles.front();
+        match_store_uevr(ambiguous, {{exe, profile}, {folder / "Another.exe", root / "Another"}});
+        require(ambiguous.game.program.empty() && ambiguous.uevr.empty(), "Two UEVR candidates cannot identify a store title");
     }
     require(!launch_command({}).problem.empty() && !launch_command(game / "Gone.exe").problem.empty(), "A missing game is explained");
     require(other_cheeky(game / "Rally.exe").empty(), "No other Cheeky beside the game");
@@ -931,15 +1015,19 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         write(programs / "old.exe", binary("openvr_api.dll", IMAGE_FILE_MACHINE_I386));
         require(!uses(programs / "flat.exe", found.copies).game && !uses(programs / "old.exe", found.copies).game && !uses(shooter, {}).game,
             "Not a flat game that only has the file, or a 32-bit one");
-        const auto both = uses(programs / "both.exe", found.copies);
+        auto both = uses(programs / "both.exe", found.copies);
         require(both.game && both.openxr && !both.only_steamvr() && !both.can_install_native_vr(), "A game that knows both can use OpenXR");
+        both.seen = true;
+        require(both.can_install_native_vr(), "An observed SteamVR run allows the proxy even with OpenXR support present");
+        both.works = true;
+        require(!both.can_install_native_vr(), "The proxy stays unavailable once native OpenXR is working");
         write(programs / "oculus.exe", binary("LibOVRRT64_1.dll"));
         require(uses(programs / "oculus.exe", {}).can_install_native_vr(), "A LibOVR game can use the native VR proxy without SteamVR files");
         require(uses(programs / "both.exe", {}).openxr, "OpenXR support is detected without SteamVR files");
         write(root / "Unity" / "Shooter.exe", binary("stub")); write(root / "Unity" / "Shooter_Data" / "Plugins" / openvr_file, valve);
         require(uses(root / "Unity" / "Shooter.exe", {root / "Unity" / "Shooter_Data" / "Plugins" / openvr_file}).only_steamvr(), "Unity keeps it in its data folder");
         write(second / "openxr_loader.dll", "");
-        require(find_dlss(game, go).vr.openxr, "A game that has both files");
+        require(find_dlss(game, go).vr.openxr, "The folder scan recognizes an OpenXR loader file");
         fs::remove(second / "openxr_loader.dll");
         fs::create_directories(game / "extension" / "internal"); write(game / "extension" / "internal" / "openxr_loader.dll", "");
         fs::create_directories(game / "system" / "x64"); write(game / "system" / "x64" / openvr_file, valve);
@@ -948,6 +1036,65 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         require(!find_dlss(game, go).vr.openxr && find_dlss(game, go).vr.copies.size() == 3 && early.copies == std::vector<fs::path>{game / "system" / "x64" / openvr_file},
             "A mod's OpenXR does not count, and the usual places are found even when the search ends early");
         fs::remove_all(game / "system");
+
+        const auto inspect_root = root / "Install folder without exe";
+        fs::create_directories(inspect_root / "bin" / "win64");
+        const auto plain_dll = inspect_root / openvr_file;
+        const auto composite_dll = inspect_root / "bin" / "win64" / openvr_file;
+        write(plain_dll, valve);
+        write(composite_dll, composite);
+        write(backup_of(composite_dll), valve);
+        write(other_build_of(composite_dll), own_build);
+        const auto folder_dlss = inspect_root / "nvngx_dlss.dll";
+        write(folder_dlss, binary("DLSS"));
+        const Builds folder_builds{{{0, 1, 0, 0}, sha256(composite)}};
+        const auto folder_scan = inspect_store_folder(inspect_root, go, folder_builds);
+        require(folder_scan.scan_complete && folder_scan.files[0] == folder_dlss &&
+            folder_scan.vr.installed && folder_scan.vr.version == FileVersion{0, 1, 0, 0} &&
+            folder_scan.vr.can_roll_back && folder_scan.original_openvr_backup && folder_scan.previous_opencomposite_backup &&
+            !folder_scan.vr.game && read(composite_dll) == composite,
+            "The install folder supplies DLSS and OpenComposite facts before an executable is known");
+        require(!inspect_store_folder(inspect_root / "missing", go, folder_builds).scan_complete &&
+            !inspect_store_folder(inspect_root, halted, folder_builds).scan_complete,
+            "A missing folder or interrupted scan cannot authorize a folder change");
+        SetupCheck store_setup{L"store:steam://rungameid/1", {}, {}, true, false, false};
+        store_setup.vr = folder_scan.vr;
+        const std::vector<Layer> good_layers{{bin / "xr_apilayer_cheeky_foveated_dlss.json", L"CHEEKY", true, true}};
+        const auto store_problems = find_problems(store_setup, good_layers);
+        require(store_problems.size() == 1 && store_problems[0].title == L"Cheeky's OpenComposite 0.1.0 is installed" &&
+            store_problems[0].fix == Fix::roll_back && store_problems[0].harmless,
+            "A folder-detected installation gets the same OpenComposite card and rollback action");
+        require(change_store_openvr_files(folder_scan, {}, folder_builds, StoreOpenVrChange::restore_previous) == ERROR_SUCCESS &&
+            read(composite_dll) == own_build && read(backup_of(composite_dll)) == valve && read(plain_dll) == valve,
+            "Folder rollback restores the chosen previous build and keeps other OpenVR files");
+        const auto switched_back = inspect_store_folder(inspect_root, go, folder_builds);
+        require(change_store_openvr_files(switched_back, {}, folder_builds, StoreOpenVrChange::restore_original) == ERROR_SUCCESS &&
+            read(composite_dll) == valve && read(plain_dll) == valve,
+            "Folder rollback can restore the original OpenVR DLL without an executable");
+
+        // Restoring the original DLL in an unresolved store title should offer installation again.
+        const auto original_only = inspect_store_folder(inspect_root, go, folder_builds);
+        store_setup.vr = original_only.vr;
+        const auto original_problems = find_problems(store_setup, good_layers);
+        require(original_only.vr.offers_opencomposite(true) && !original_only.vr.offers_opencomposite(false) &&
+            !original_only.vr.needs_opencomposite() && !folder_scan.vr.offers_opencomposite(true),
+            "The Overview can offer setup from the folder without treating it as proof of the launch runtime");
+        require(original_problems.size() == 1 && original_problems[0].fix == Fix::opencomposite &&
+            original_problems[0].also == Fix::install_native_vr && !original_only.vr.game,
+            "Original OpenVR files offer the regular setup options without guessing which runtime the game chooses");
+        require(!original_only.vr.openxr && original_only.vr.prompt_for_opencomposite(true, false) &&
+            !original_only.vr.prompt_for_opencomposite(true, true),
+            "A user's OpenXR choice dismisses the banner even without a bundled OpenXR loader");
+        store_setup.prefer_openxr = true;
+        const auto optional_store_problems = find_problems(store_setup, good_layers);
+        require(optional_store_problems.size() == 1 && optional_store_problems[0].fix == Fix::opencomposite &&
+            optional_store_problems[0].harmless, "The pending game's Diagnostics still offers OpenComposite after choosing OpenXR");
+        const auto install_source = root / "folder-opencomposite.dll";
+        write(install_source, composite);
+        require(change_store_openvr_files(original_only, install_source, folder_builds, StoreOpenVrChange::install) == ERROR_SUCCESS &&
+            read(composite_dll) == composite && read(backup_of(composite_dll)) == valve &&
+            read(plain_dll) == composite && read(backup_of(plain_dll)) == valve,
+            "OpenComposite installs and keeps original DLL backups without needing an exe");
 
         const auto source = root / "opencomposite.dll", update = root / "opencomposite2.dll";
         write(source, composite); write(update, newer);
@@ -965,6 +1112,13 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         problems = find_problems(setup, fine);
         require(problems[0].title == L"This game starts in SteamVR" && problems[0].fix == Fix::opencomposite && problems[0].also == Fix::none,
             "A dual-mode game that starts in SteamVR does not offer the native VR proxy");
+        require(setup.vr.prompt_for_opencomposite(false, false) && !setup.vr.prompt_for_opencomposite(false, true),
+            "The OpenXR preference suppresses the identified game's launch prompt");
+        setup.prefer_openxr = setup.vr.works = true;
+        problems = find_problems(setup, fine);
+        require(problems.size() == 1 && problems[0].fix == Fix::opencomposite && problems[0].harmless,
+            "A confirmed OpenXR launch still leaves OpenComposite available for the chosen OpenXR game");
+        setup.prefer_openxr = setup.vr.works = false;
         setup.vr.game = setup.vr.openxr = false;
         problems = find_problems(setup, fine);
         require(problems.empty(), "A leftover OpenVR file is not evidence of native SteamVR use");

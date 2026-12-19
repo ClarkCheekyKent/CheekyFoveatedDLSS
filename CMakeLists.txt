@@ -48,6 +48,7 @@ add_library(
     CheekyOpenXRLayer
     MODULE
         "${CMAKE_CURRENT_SOURCE_DIR}/openxr_layer/openxr_layer.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/uevr/settings_io.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/openxr_layer/openxr_layer.rc"
         "${CMAKE_CURRENT_SOURCE_DIR}/openxr_layer/dlssg_worker.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/openxr_layer/fg_focus.cpp"
@@ -266,7 +267,7 @@ if(CHEEKY_BUILD_UEVR OR CHEEKY_BUILD_STANDALONE)
     endif()
 endif()
 if(CHEEKY_BUILD_UEVR)
-    add_library(CheekyFoveatedDLSSUEVR MODULE uevr/plugin.cpp)
+    add_library(CheekyFoveatedDLSSUEVR MODULE uevr/plugin.cpp uevr/settings_io.cpp)
     add_executable(CheekyUEVRTests tests/uevr_tests.cpp tests/uevr_menu_tests.cpp tests/late_attach_tests.cpp uevr/settings_io.cpp src/settings.cpp src/foveation.cpp
         third_party/minhook/src/buffer.c third_party/minhook/src/hook.c
         third_party/minhook/src/trampoline.c third_party/minhook/src/hde/hde64.c)
