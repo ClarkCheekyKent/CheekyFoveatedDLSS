@@ -124,8 +124,7 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
 
     for (const auto& [key, value] : settings_values(Settings{}))
         // The old warp curve and crop are kept for legacy runtimes.
-        require(keys.contains(key) || key == "FgPacingClock" || key == "FgCarryMissedTicks" ||
-            key == "FgPacingHeadroom" || key.starts_with("EyeCalibrationLearned") || key == "EyeIdentityGpu" || key == "QuadSavedSourceCount" || (key.starts_with("QuadView") && key.ends_with("Role")) ||
+        require(keys.contains(key) || key.starts_with("EyeCalibrationLearned") || key == "EyeIdentityGpu" || key == "QuadSavedSourceCount" || (key.starts_with("QuadView") && key.ends_with("Role")) ||
             key == "NrWarpCurve" || key == "NrWarpCrop" || key == "SchemaVersion", "Every setting has a place: " + key);
     for (unsigned method = 0; method <= cheeky_fg_previous; ++method)
         require(parts::fg_method(parts::fg_type(method), parts::fg_interpolation(method)) == method, "Type and interpolation give back the method");

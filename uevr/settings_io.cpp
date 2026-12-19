@@ -57,17 +57,13 @@ bool set_named_setting(Settings& s, std::string_view key, std::string_view value
         std::uint32_t hz{};if(!parse(value,hz)||(hz!=0&&(hz<30||hz>360)))return false;
         s.fg.target_refresh_hz=hz;return true;
     }
-    if (key == "FgPacingClock") {
-        std::uint32_t mode{}; if (!parse(value, mode) || mode > 2U) return false;
-        s.fg.pacing_clock=mode; return true;
-    }
     // Retired: native D3D11 now follows FgReleasePoint. Accept older files.
     if (key == "FgNative11Release") return true;
     // Retired options now fixed by the runtime; older files and menus may still send them.
     for (const auto retired : {"FgHooklessMode3", "FgBackbufferFrameId", "FgDepthBits", "FgMotionBits", "FgSubmitRepeats", "FgGuideCaptureMode",
             "FgCompactStorage", "FgColorCaptureMode", "FgUploadMode", "FgDirectPeripheralShading", "FgDiagnosticMode",
             "D3D11D3D12SharedGuides", "D3D11D3D12SingleBuffer", "HookRescanOnModuleChange",
-            "FgDedicatedPresentQueue", "FgGpuWaitedPresent",
+            "FgDedicatedPresentQueue", "FgGpuWaitedPresent", "FgPacingClock", "FgCarryMissedTicks", "FgPacingHeadroom",
             "FgOpticalCenterCache", "FgOpticalPeripheralCache", "FgOpticalRgbInput", "FgOpticalFullEye",
             "FgOpticalCenterValidation", "FgOpticalPeripheralValidation",
             "FgOpticalCenterGrid", "FgOpticalPeripheralGrid", "NrOpticalGrid", "NrPackedOptical"})

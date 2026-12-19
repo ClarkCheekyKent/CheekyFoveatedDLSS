@@ -140,7 +140,7 @@ void settings_tests(const std::filesystem::path& root) {
         for(const auto key:{"FgHooklessMode3","FgBackbufferFrameId","FgDepthBits","FgMotionBits","FgSubmitRepeats","FgGuideCaptureMode","FgCompactStorage",
                 "FgColorCaptureMode","FgUploadMode","FgDirectPeripheralShading","FgDiagnosticMode",
                 "D3D11D3D12SharedGuides","D3D11D3D12SingleBuffer","HookRescanOnModuleChange",
-                "FgDedicatedPresentQueue","FgGpuWaitedPresent"})
+                "FgDedicatedPresentQueue","FgGpuWaitedPresent","FgPacingClock","FgCarryMissedTicks","FgPacingHeadroom"})
             require(set_named_setting(fg,key,"0")&&set_named_setting(fg,key,"invalid")&&
                 setting_groups_json().find(std::string("\"")+key+"\"")==std::string::npos,"Retired FG options are accepted from older menus but not persisted");
         require(fg.fg.queue_priority==2&&set_named_setting(fg,"FgQueuePriority","0")&&fg.fg.queue_priority==2&&
@@ -202,10 +202,14 @@ void settings_tests(const std::filesystem::path& root) {
             // pacing-options slot is a retired zero.
             Settings steamvr;
             require(!set_named_setting(steamvr,"FgSteamVrRuntimeQueue","false"),"The retired SteamVR queue setting is not accepted");
-            require(serialize_settings(steamvr).find("FgSteamVrRuntimeQueue")==std::string::npos,"The retired SteamVR queue setting is not saved");
-            {std::ofstream out(path);out<<"[CheekyFoveatedDLSS]\nFgSteamVrRuntimeQueue=0\nWidth=0.4\n";}
+            {std::ofstream out(path);out<<"[CheekyFoveatedDLSS]\nFgSteamVrRuntimeQueue=0\nFgPacingClock=2\nFgCarryMissedTicks=1\nFgPacingHeadroom=1\nWidth=0.4\n";}
             Settings loaded;
-            require(read_settings_file(path,loaded,error),"Profiles with the retired SteamVR queue key still load");
+            require(read_settings_file(path,loaded,error) && loaded.width == .4f && write_settings_file(path,loaded,error),
+                "Profiles with retired pacing settings still load and save");
+            std::ifstream saved(path);
+            const std::string contents{std::istreambuf_iterator<char>(saved), {}};
+            for (const auto key : {"FgSteamVrRuntimeQueue", "FgPacingClock", "FgCarryMissedTicks", "FgPacingHeadroom"})
+                require(contents.find(key) == contents.npos, "Saving an old profile drops retired pacing keys");
         }
         {
             // The old eye swap is read as Manual's right-first order and not written again.
