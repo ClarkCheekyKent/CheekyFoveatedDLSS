@@ -23,6 +23,7 @@ inline unsigned method_of(const Values& values, std::string_view key) { return s
 // What is known about the game, kept beside the settings under names with "@".
 namespace fact {
 inline constexpr char live[] = "@live", // The game answers.
+    fov_crop_preview_status[] = "@fov_crop_preview_status",
     native_vr[] = "@native_vr",
     sr[] = "@sr", rr[] = "@rr", // The presets that apply; both if the game has not shown which it uses.
     dx11[] = "@dx11", hdr[] = "@hdr", // Seen now or the last time. Absent: no, or not known.
@@ -173,7 +174,14 @@ inline bool not_quad(V v) { return !quad(v); }
 inline bool fov_crop(V v) { return v.contains("FovCropHorizontal") && !is_on(v, fact::native_vr) && !quad(v); }
 inline bool simple_fov_crop(V v) { return fov_crop(v) && !is_on(v, "FovCropAdvanced"); }
 inline bool advanced_fov_crop(V v) { return fov_crop(v) && is_on(v, "FovCropAdvanced"); }
-inline bool fov_crop_preview(V v) { return fov_crop(v) && is_on(v, fact::live) && !is_on(v, fact::quad_publication_active); }
+inline bool fov_crop_preview(V v) { return fov_crop(v) && is_on(v, fact::live) &&
+    (is_on(v, "FovCropPreview") || value_of(v, fact::fov_crop_preview_status) == static_cast<unsigned>(cheeky::fov_crop::PreviewStatus::available)); }
+inline bool fov_crop_preview_unavailable(V v) { return fov_crop(v) && is_on(v, fact::live) &&
+    value_of(v, fact::fov_crop_preview_status) == static_cast<unsigned>(cheeky::fov_crop::PreviewStatus::incompatible); }
+inline bool fov_crop_preview_layer_limit(V v) { return fov_crop(v) && is_on(v, fact::live) &&
+    value_of(v, fact::fov_crop_preview_status) == static_cast<unsigned>(cheeky::fov_crop::PreviewStatus::layer_limit); }
+inline bool fov_crop_preview_upload_failed(V v) { return fov_crop(v) && is_on(v, fact::live) &&
+    value_of(v, fact::fov_crop_preview_status) == static_cast<unsigned>(cheeky::fov_crop::PreviewStatus::upload_failed); }
 inline bool sr_preset(V v) { return is_on(v, fact::sr); }
 inline bool rr_preset(V v) { return is_on(v, fact::rr); }
 inline bool peripheral_dlss(V v) { return is_on(v, "PeripheralDlaa"); }
@@ -469,7 +477,10 @@ inline const std::vector<Row>& headset() {
         slider("FovCropDown", L"Down", minimum, 1, .01F, Unit::percent, L"", shown::advanced_fov_crop),
         slider("FovCropOuter", L"Outer", minimum, 1, .01F, Unit::percent, L"Keeps this much of each outward half.", shown::advanced_fov_crop),
         slider("FovCropInner", L"Inner", minimum, 1, .01F, Unit::percent, L"Keeps this much of each nose-side half, which affects binocular overlap.", shown::advanced_fov_crop),
-        toggle("FovCropPreview", L"Flash crop edges", L"Flashes a thin outline in the headset as you adjust the crop.", shown::fov_crop_preview),
+        toggle("FovCropPreview", L"Preview crop", L"Blacks out the cropped area and flashes a red edge while you adjust the crop.", shown::fov_crop_preview),
+        when(shown::fov_crop_preview_unavailable, note(L"Preview requires compatible stereo OpenXR output.")),
+        when(shown::fov_crop_preview_layer_limit, note(L"The preview is waiting for two free OpenXR layers.")),
+        when(shown::fov_crop_preview_upload_failed, note(L"The preview image could not be uploaded. It will retry while enabled.")),
         heading(L"Quad views"),
         when(shown::quad_publication_game, fold("@quad_advanced", L"Advanced")),
         in("@quad_advanced", toggle("QuadPublication", L"Allow quad views",

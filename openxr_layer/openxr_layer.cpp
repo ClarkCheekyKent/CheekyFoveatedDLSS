@@ -616,11 +616,20 @@ struct SessionState {
         bool failed{}, counting{};
     } performance_card;
     struct CropOverlay {
-        Menu colors;
-        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> uploads;
+        struct Buffer {
+            Menu colors;
+            std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> uploads;
+        };
+        std::array<std::shared_ptr<Buffer>, 2> buffers;
+        std::array<XrView, 2> optics{};
         cheeky::fov_crop::Settings preview;
-        ULONGLONG next_query{};
-        bool ready{}, failed{};
+        cheeky::fov_crop::Mask published_mask;
+        cheeky::fov_crop::Mask prepared_mask;
+        cheeky::performance_card::Image prepared;
+        cheeky::fov_crop::PreviewStatus status{};
+        unsigned published{2};
+        ULONGLONG next_query{}, next_optics{}, retry_at{};
+        bool optics_valid{}, visible{};
     } crop_overlay;
     cheeky::fov_crop::Settings fov_crop;
     bool fov_crop_supported{};
@@ -1168,7 +1177,8 @@ void unpublish_menu(const XrSession session) {
 }
 
 XrResult presenter_end_frame_with_menu_locked(XrSession session, const XrFrameEndInfo* info);
-XrResult end_frame_with_publication(XrSession session, const XrFrameEndInfo* info, PFN_xrEndFrame next);
+XrResult end_frame_with_publication(XrSession session, const XrFrameEndInfo* info, PFN_xrEndFrame next,
+    std::uint32_t application_layers = UINT32_MAX);
 XRAPI_ATTR XrResult XRAPI_CALL presenter_end_frame_with_menu(
     const XrSession session, const XrFrameEndInfo* const info) {
     // The presenter's upload and SteamVR's copy for this frame are queued on
@@ -1207,7 +1217,7 @@ XrResult presenter_end_frame_with_menu_locked(const XrSession session, const XrF
     auto forwarded = *info;
     forwarded.layerCount = static_cast<std::uint32_t>(layers.size());
     forwarded.layers = layers.data();
-    return end_frame_with_publication(session, &forwarded, menu.next);
+    return end_frame_with_publication(session, &forwarded, menu.next, info->layerCount);
 }
 
 void destroy_menu(SessionState::Menu& menu, const Dispatch& dispatch) noexcept {
@@ -3083,7 +3093,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
                 destroy_menu(session_it->second.cursor_menu, dispatch);
                 destroy_menu(session_it->second.performance_card.next, dispatch);
                 destroy_menu(session_it->second.performance_card.shown, dispatch);
-                if (session_it->second.crop_overlay.colors.swapchain)
+                if (std::any_of(session_it->second.crop_overlay.buffers.begin(), session_it->second.crop_overlay.buffers.end(),
+                    [](const auto& buffer) { return buffer && buffer->colors.swapchain != XR_NULL_HANDLE; }))
                     retired_crops.push_back(std::move(session_it->second.crop_overlay));
                 session_it->second.calibration.destroy(cheeky::openxr_calibration::bridge());
                 if(session_it->second.fg)retired_presenters.push_back(std::move(session_it->second.fg));
@@ -3106,7 +3117,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
     }
     for(auto& presenter:retired_presenters)presenter->invalidate_temporal();
     retired_presenters.clear();
-    for (auto& crop : retired_crops) destroy_menu(crop.colors, dispatch);
+    for (auto& crop : retired_crops) for (auto& buffer : crop.buffers) if (buffer) destroy_menu(buffer->colors, dispatch);
     if (action != XR_NULL_HANDLE && dispatch.destroy_action != nullptr) {
         static_cast<void>(dispatch.destroy_action(action));
     }
@@ -3376,7 +3387,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     }
     if(retired_fg)retired_fg->invalidate_temporal();
     retired_fg.reset();
-    destroy_menu(retired_crop.colors, dispatch);
+    for (auto& buffer : retired_crop.buffers) if (buffer) destroy_menu(buffer->colors, dispatch);
     if (retired_output) retired_output->close();
     age_retired_chains(session,true);
     gate_swapchain_calls.store(false,std::memory_order_release); // No presenter is left.
@@ -5391,7 +5402,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
         if(presenter)return presenter->end_frame(info,release_indices,fg_projection);
         // The app's own frame references its images: they go to the runtime first.
         forward_held_app_releases(AppReleaseForward::passthrough);
-        return end_frame_with_publication(session,info,next);};
+        return end_frame_with_publication(session, info, next, frame_end_info ? frame_end_info->layerCount : 0);};
     performance_overlay::Frame with_card;
     if (menu_session) headset_crop::update(*menu_session, menu_dispatch, frame_end_info);
     const auto* shown_info = menu_session ? with_card.apply(frame_end_info, *menu_session, menu_dispatch, bool(presenter)) : frame_end_info;

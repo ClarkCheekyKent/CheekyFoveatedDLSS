@@ -16,6 +16,7 @@ inline Values settings_values(const Settings& settings) {
     while (std::getline(lines, line))
         if (const auto split = line.find('='); split != line.npos) values[line.substr(0, split)] = parse_number(std::string_view(line).substr(split + 1));
     values["PreviewGazeFallback"] = settings.preview_gaze_fallback; // Kept only while the game runs.
+    values["FovCropPreview"] = settings.fov_crop.preview;
     return values;
 }
 
@@ -28,6 +29,7 @@ struct QuadOutputSize {
 };
 struct LoadedDlss { int kind{}; FileVersion version{}; std::filesystem::path path; }; // Kinds as in DlssFiles.
 struct Status {
+    cheeky::fov_crop::PreviewStatus fov_crop_preview{};
     bool running{}, reachable{}, ready{}, detached{}; // detached: turned off while the game runs.
     bool native_vr{};
     bool uevr{}, afw_possible{}; // UEVR runs it, and its AFW rendering is on or not known to be off.
@@ -81,6 +83,9 @@ inline Status read_status(std::string_view snapshot, bool details = false) {
     status.detached = json_member(snapshot, "attached") == "false";
     status.reachable = !json_member(snapshot, "protocol").empty() && !status.detached;
     status.ready = json_member(snapshot, "ready") == "true";
+    const auto crop_preview = parse_number(json_member(snapshot, "fov_crop_preview"));
+    if (crop_preview >= 0 && crop_preview <= static_cast<unsigned>(cheeky::fov_crop::PreviewStatus::upload_failed))
+        status.fov_crop_preview = static_cast<cheeky::fov_crop::PreviewStatus>(crop_preview);
     status.native_vr = json_text(json_member(snapshot, "host")) == "native_vr";
     status.message = json_text(json_member(snapshot, "message"));
     status.dlss5 = json_text(json_member(snapshot, "nr"));

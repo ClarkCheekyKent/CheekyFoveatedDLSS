@@ -49,6 +49,7 @@ struct Menu::View : cc::ui::View {
     InputState* input{};
     const char* renderer{""};
     std::uint64_t attachment{}, request{}, next_snapshot{};
+    ULONGLONG next_crop_edit{};
     std::vector<char> snapshot;
     std::map<std::string, double> edits; // Sent together, once a slider is let go.
     std::wstring name, key_error;
@@ -82,16 +83,18 @@ struct Menu::View : cc::ui::View {
     }
     // Geometry and model settings can allocate a lot of video memory, so not
     // while a slider is still moving.
-    void flush() {
+    void flush(bool crop_only = false) {
         if (edits.empty()) return;
         std::string changes;
-        for (const auto& [key, value] : edits) {
+        for (auto edit = edits.begin(); edit != edits.end();) {
+            const auto& [key, value] = *edit;
+            if (crop_only && !std::string_view(key).starts_with("FovCrop")) { ++edit; continue; }
             char text[32]{};
             sprintf_s(text, "%.5g", value);
             changes += key + '=' + text + '\n';
+            edit = edits.erase(edit);
         }
-        edits.clear();
-        run("set", changes);
+        if (!changes.empty()) run("set", changes);
     }
     void refresh() {
         const auto now = GetTickCount64();
@@ -355,6 +358,13 @@ void Menu::draw(const OverlayRuntime& runtime, InputState& input, const char* re
         v.refresh();
         v.handle_input(origin, scale);
         if (v.dragging.empty()) v.flush();
+        else if (cc::is_on(v.values, "FovCropPreview") && std::string_view(v.dragging).starts_with("FovCrop")) {
+            const auto now = GetTickCount64();
+            if (now >= v.next_crop_edit) {
+                v.next_crop_edit = now + 80;
+                v.flush(true);
+            }
+        }
         v.draw_all();
         if (v.close) open = false;
     }

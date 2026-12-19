@@ -2,29 +2,29 @@
 
 #include <openxr/openxr.h>
 #include "../shared/fov_crop_settings.hpp"
+#include <array>
+#include <vector>
 
 namespace cheeky::fov_crop {
 
 inline bool valid(const XrFovf& fov) {
-    constexpr float half_pi = 1.57079632679F;
-    return fov.angleLeft > -half_pi && fov.angleRight < half_pi && fov.angleLeft < fov.angleRight &&
-        fov.angleDown > -half_pi && fov.angleUp < half_pi && fov.angleDown < fov.angleUp;
+    const auto angle_ok = [](float angle) { return std::abs(angle) < 1.57079632679F; };
+    return angle_ok(fov.angleLeft) && angle_ok(fov.angleRight) && angle_ok(fov.angleDown) && angle_ok(fov.angleUp) &&
+        fov.angleLeft != fov.angleRight && fov.angleDown != fov.angleUp;
 }
 
 // Pixel positions are linear in the tangent plane of a perspective view.
-// Bounds may extend past [0, 1] to reconstruct the original view from a crop.
-inline XrFovf sub_fov(const XrFovf& fov, const Bounds& region) {
-    const float left = std::tan(fov.angleLeft), right = std::tan(fov.angleRight);
-    const float top = std::tan(fov.angleUp), bottom = std::tan(fov.angleDown);
-    const auto angle = [](float from, float to, float position) { return std::atan(from + (to - from) * position); };
-    return {angle(left, right, region.left), angle(left, right, region.right),
-        angle(top, bottom, region.top), angle(top, bottom, region.bottom)};
-}
-
-inline XrFovf full_fov(const XrFovf& fov, const Bounds& region) {
-    if (region == Bounds{}) return fov;
-    return sub_fov(fov, {-region.left / region.width(), -region.top / region.height(),
-        (1 - region.left) / region.width(), (1 - region.top) / region.height()});
+// A reversed OpenXR axis flips the image. Keep the crop on the same physical edge.
+inline XrFovf sub_fov(const XrFovf& fov, Bounds region) {
+    if (fov.angleLeft > fov.angleRight) { const auto left = region.left; region.left = 1 - region.right; region.right = 1 - left; }
+    if (fov.angleUp < fov.angleDown) { const auto top = region.top; region.top = 1 - region.bottom; region.bottom = 1 - top; }
+    const auto angle = [](float from, float to, float position) {
+        if (position == 0) return from;
+        if (position == 1) return to;
+        return std::atan(std::lerp(std::tan(from), std::tan(to), position));
+    };
+    return {angle(fov.angleLeft, fov.angleRight, region.left), angle(fov.angleLeft, fov.angleRight, region.right),
+        angle(fov.angleUp, fov.angleDown, region.top), angle(fov.angleUp, fov.angleDown, region.bottom)};
 }
 
 inline std::uint32_t dimension(std::uint32_t pixels, float retained) {
@@ -44,7 +44,58 @@ inline void recommend(const Settings& settings, XrViewConfigurationView* views) 
     for (unsigned eye = 0; eye < 2; ++eye) {
         views[eye].recommendedImageRectWidth = dimension(views[eye].recommendedImageRectWidth, region.width());
         views[eye].recommendedImageRectHeight = dimension(views[eye].recommendedImageRectHeight, region.height());
+        for (auto* extension = static_cast<XrBaseOutStructure*>(views[eye].next); extension; extension = extension->next) {
+            if (extension->type != XR_TYPE_VIEW_CONFIGURATION_VIEW_FOV_EPIC) continue;
+            auto& optics = *reinterpret_cast<XrViewConfigurationViewFovEPIC*>(extension);
+            if (valid(optics.recommendedFov)) optics.recommendedFov = sub_fov(optics.recommendedFov, bounds(settings, eye));
+        }
     }
+}
+
+struct Mask {
+    std::array<Bounds, 2> active, desired;
+    bool preview{};
+    bool operator==(const Mask&) const = default;
+    bool needed() const { return active[0] != Bounds{} || desired[0] != Bounds{}; }
+};
+
+inline constexpr int mask_size = 512, tile_size = mask_size + 2, atlas_size = tile_size * 2;
+
+inline XrRect2Di mask_tile(unsigned eye, bool flash) {
+    return {{int(eye) * tile_size + 1, int(flash) * tile_size + 1}, {mask_size, mask_size}};
+}
+
+inline std::vector<std::uint32_t> paint_mask(const Mask& mask, bool bgra) {
+    constexpr int stroke = 2;
+    constexpr std::uint32_t black = 0xff000000;
+    const std::uint32_t red = bgra ? 0xffff0000 : 0xff0000ff;
+    const auto pixel = [](float u) { return int(std::lround(u * mask_size)); };
+    std::vector<std::uint32_t> pixels(atlas_size * atlas_size);
+    for (unsigned eye = 0; eye < 2; ++eye) {
+        const auto& actual = mask.active[eye];
+        const auto& desired = mask.desired[eye];
+        const int left = pixel(desired.left), right = pixel(desired.right), top = pixel(desired.top), bottom = pixel(desired.bottom);
+        const int keep_left = std::max(left, pixel(actual.left)), keep_right = std::min(right, pixel(actual.right));
+        const int keep_top = std::max(top, pixel(actual.top)), keep_bottom = std::min(bottom, pixel(actual.bottom));
+        for (const bool flash : {false, true}) {
+            const auto tile = mask_tile(eye, flash);
+            // Duplicate the outer texels into the gutter for compositor filtering.
+            for (int row = -1; row <= mask_size; ++row) {
+                auto* out = pixels.data() + (tile.offset.y + row) * atlas_size + tile.offset.x;
+                const int y = std::clamp(row, 0, mask_size - 1);
+                for (int column = -1; column <= mask_size; ++column) {
+                    const int x = std::clamp(column, 0, mask_size - 1);
+                    const bool cut = x < keep_left || x >= keep_right || y < keep_top || y >= keep_bottom;
+                    const bool vertical = y >= top && y < bottom &&
+                        ((left > 0 && x >= left - stroke && x < left) || (right < mask_size && x >= right && x < right + stroke));
+                    const bool horizontal = x >= left && x < right &&
+                        ((top > 0 && y >= top - stroke && y < top) || (bottom < mask_size && y >= bottom && y < bottom + stroke));
+                    out[column] = flash && mask.preview && (vertical || horizontal) ? red : cut ? black : 0;
+                }
+            }
+        }
+    }
+    return pixels;
 }
 
 }

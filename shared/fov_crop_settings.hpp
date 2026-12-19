@@ -8,6 +8,9 @@ namespace cheeky::fov_crop {
 
 inline constexpr float minimum_retained = .20F;
 
+enum class PreviewStatus : std::uint32_t { waiting, available, incompatible, layer_limit, upload_failed };
+using GetPreviewStatusV1 = PreviewStatus(__cdecl*)();
+
 struct Settings {
     bool advanced{}, preview{};
     float horizontal{1}, vertical{1}, up{1}, down{1}, outer{1}, inner{1};

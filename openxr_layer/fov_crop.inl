@@ -2,10 +2,6 @@
 namespace headset_crop {
 using namespace cheeky::fov_crop;
 
-constexpr UINT outline_size = 512, outline_stroke = 2;
-constexpr XrRect2Di black_tile{{2, outline_size + 2}, {4, 4}};
-constexpr XrRect2Di outline_tile{{0, 0}, {outline_size, outline_size}};
-
 Settings read_profile() noexcept {
     try {
         const auto executable = cheeky::layer_host::module_path(nullptr);
@@ -46,124 +42,183 @@ bool mutable_stereo(const Dispatch& dispatch, XrInstance instance, XrSystemId sy
         instance, system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, &properties)) && properties.fovMutable;
 }
 
-// Called on the application thread. The presenter can submit repeatedly using
-// the same released image. It never acquires or changes the colors swapchain.
+bool compatible(const SessionState& state) {
+    return state.fov_crop_supported && !state.quad_output && state.view_space &&
+        state.view_configuration == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+}
+
+extern "C" __declspec(dllexport) PreviewStatus __cdecl CheekyFovCrop_GetPreviewStatusV1() noexcept {
+    std::lock_guard lock(state_mutex);
+    const SessionState* current{};
+    for (const auto& [handle, state] : sessions)
+        if (state.running && (!current || state.generation > current->generation)) current = &state;
+    if (!current) return PreviewStatus::waiting;
+    return compatible(*current) ? current->crop_overlay.status : PreviewStatus::incompatible;
+}
+
+bool locate_optics(const SessionState& state, const Dispatch& dispatch, XrTime time, std::array<XrView, 2>& optics) {
+    XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
+    locate.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    locate.displayTime = time;
+    locate.space = state.view_space;
+    XrViewState tracking{XR_TYPE_VIEW_STATE};
+    for (auto& eye : optics) eye.type = XR_TYPE_VIEW;
+    std::uint32_t count{};
+    constexpr auto valid_pose = XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+    return dispatch.locate_views && XR_SUCCEEDED(dispatch.locate_views(state.session, &locate, &tracking,
+        unsigned(optics.size()), &count, optics.data())) && count == optics.size() &&
+        (tracking.viewStateFlags & valid_pose) == valid_pose && valid(optics[0].fov) && valid(optics[1].fov);
+}
+
+// Prepare display-only pixels on the app thread. The presenter uses the last
+// released atlas while the game updates the second swapchain.
 void update(SessionState& state, const Dispatch& dispatch, const XrFrameEndInfo* source) {
-    if (!state.fov_crop_supported || !state.running || state.quad_output ||
-        state.view_configuration != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO || !source ||
-        source->environmentBlendMode != XR_ENVIRONMENT_BLEND_MODE_OPAQUE || !source->layerCount) return;
+    if (!compatible(state) || !state.running || !source || !source->layerCount) return;
     auto& overlay = state.crop_overlay;
+    if (source->environmentBlendMode != XR_ENVIRONMENT_BLEND_MODE_OPAQUE) {
+        std::lock_guard lock(state_mutex);
+        overlay.status = PreviewStatus::incompatible;
+        return;
+    }
     const auto now = GetTickCount64();
-    if (now >= overlay.next_query) {
+    if (!overlay.next_query || now >= overlay.next_query) {
         overlay.next_query = now + 120;
         PreviewV1 options;
         const auto runtime = GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll");
         const auto query = runtime ? reinterpret_cast<GetPreviewV1>(GetProcAddress(runtime, "CheekyFovCrop_GetPreviewV1")) : nullptr;
-        const auto preview = query && query(&options) ? options.settings : Settings{};
-        std::lock_guard lock(state_mutex);
-        overlay.preview = preview;
+        overlay.preview = query && query(&options) ? options.settings : Settings{};
     }
-    if (overlay.ready || overlay.failed || (!overlay.preview.preview && !enabled(state.fov_crop))) return;
-    constexpr UINT width = outline_size, height = outline_size + 8;
-    if (!performance_overlay::create_chain(state, dispatch, overlay.colors, overlay.uploads, width, height)) {
-        overlay.failed = true;
-        log_startup("FOV-CROP color swapchain creation failed\n");
-        return;
+
+    Mask mask;
+    mask.preview = overlay.preview.preview;
+    for (unsigned eye = 0; eye < mask.active.size(); ++eye) {
+        mask.active[eye] = bounds(state.fov_crop, eye);
+        mask.desired[eye] = mask.preview ? bounds(overlay.preview, eye) : mask.active[eye];
     }
-    cheeky::performance_card::Image image{width, height, std::vector<std::uint32_t>(width * height)};
-    for (unsigned row = 0; row < outline_size; ++row) {
-        const auto start = image.pixels.begin() + row * width;
-        if (row < outline_stroke || row >= outline_size - outline_stroke) std::fill_n(start, width, 0xffffffff);
-        else {
-            std::fill_n(start, outline_stroke, 0xffffffff);
-            std::fill_n(start + width - outline_stroke, outline_stroke, 0xffffffff);
+    if (mask.needed() && now >= overlay.next_optics) {
+        overlay.next_optics = now + 120;
+        std::array<XrView, 2> optics{};
+        if (locate_optics(state, dispatch, source->displayTime, optics)) {
+            std::lock_guard lock(state_mutex);
+            overlay.optics = optics;
+            overlay.optics_valid = true;
         }
     }
-    std::fill(image.pixels.begin() + outline_size * width, image.pixels.end(), 0xff000000);
-    const auto result = performance_overlay::upload(state, dispatch, overlay.colors, overlay.uploads, image);
-    if (result == performance_overlay::Upload::later) return;
-    if (result == performance_overlay::Upload::failed) {
-        overlay.failed = true;
-        log_startup("FOV-CROP color swapchain upload failed\n");
+    {
+        std::lock_guard lock(state_mutex);
+        overlay.visible = mask.needed() && overlay.optics_valid && overlay.published < overlay.buffers.size() &&
+            overlay.published_mask.preview == mask.preview;
+        if (source->layerCount > state.max_layers || state.max_layers - source->layerCount < 2) {
+            overlay.status = PreviewStatus::layer_limit;
+            return;
+        }
+        if (now < overlay.retry_at) return;
+        overlay.status = mask.needed() && !overlay.optics_valid ? PreviewStatus::waiting : PreviewStatus::available;
+    }
+    if (!mask.needed() || !overlay.optics_valid || (overlay.visible && mask == overlay.published_mask)) return;
+
+    const unsigned index = overlay.published == 0 ? 1 : 0;
+    auto& pending = overlay.buffers[index];
+    // The presenter may still be submitting the previous atlas. The unpublished
+    // buffer can only lose readers until this function publishes it again.
+    if (pending && pending.use_count() > 1) return;
+    if (!pending) pending = std::make_shared<SessionState::CropOverlay::Buffer>();
+    auto& buffer = *pending;
+    const auto failed = [&] {
+        destroy_menu(buffer.colors, dispatch);
+        buffer.uploads.clear();
+        overlay.prepared = {};
+        overlay.retry_at = now + 1000;
+        std::lock_guard lock(state_mutex);
+        overlay.status = PreviewStatus::upload_failed;
+    };
+    if (!performance_overlay::create_chain(state, dispatch, buffer.colors, buffer.uploads, atlas_size, atlas_size)) {
+        failed();
         return;
     }
+    const bool bgra = buffer.colors.format == DXGI_FORMAT_B8G8R8A8_UNORM || buffer.colors.format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    if (overlay.prepared.pixels.empty() || overlay.prepared_mask != mask) {
+        overlay.prepared = {atlas_size, atlas_size, paint_mask(mask, bgra)};
+        overlay.prepared_mask = mask;
+    }
+    std::unique_lock<std::recursive_mutex> gate;
+    if (state.graphics_api == 11 || gate_swapchain_calls.load(std::memory_order_acquire)) {
+        gate = std::unique_lock(cheeky::quad_capture::d3d11_dispatch_mutex, std::try_to_lock);
+        if (!gate.owns_lock()) return;
+    }
+    const auto result = performance_overlay::upload(state, dispatch, buffer.colors, buffer.uploads, overlay.prepared);
+    if (gate.owns_lock()) gate.unlock();
+    if (result == performance_overlay::Upload::later) return;
+    if (result == performance_overlay::Upload::failed) {
+        failed();
+        return;
+    }
+    overlay.prepared = {};
     std::lock_guard lock(state_mutex);
-    overlay.ready = true;
+    overlay.published = index;
+    overlay.published_mask = mask;
+    overlay.visible = true;
 }
 
 struct Frame {
-    std::array<XrCompositionLayerQuad, 4> overlays;
+    std::array<XrCompositionLayerQuad, 2> overlays;
     std::vector<const XrCompositionLayerBaseHeader*> layers;
+    std::shared_ptr<SessionState::CropOverlay::Buffer> mask_image;
     XrFrameEndInfo frame{};
 
-    const XrFrameEndInfo* apply(XrSession session, const XrFrameEndInfo* source) {
+    const XrFrameEndInfo* apply(XrSession session, const XrFrameEndInfo* source, std::uint32_t application_layers) {
         if (!source || !source->layers || !source->layerCount ||
             source->environmentBlendMode != XR_ENVIRONMENT_BLEND_MODE_OPAQUE) return source;
-        Settings active, preview;
+
+        application_layers = std::min(application_layers, source->layerCount);
         XrSwapchain colors{};
-        unsigned limit{};
-        cheeky::openxr::ProjectionSelection scene;
+        XrSpace view_space{};
+        std::array<XrView, 2> optics;
+        bool preview{};
         {
             std::lock_guard lock(state_mutex);
             const auto it = sessions.find(session);
-            if (it == sessions.end() || !it->second.crop_overlay.ready || !it->second.running ||
-                it->second.quad_output || it->second.view_configuration != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO) return source;
-            const auto& state = it->second;
-            active = state.fov_crop;
-            preview = state.crop_overlay.preview;
-            colors = state.crop_overlay.colors.swapchain;
-            limit = state.max_layers;
-            if (source->layerCount >= limit) return source;
-            scene = cheeky::openxr::select_projection(source, [session](XrSwapchain chain) {
-                const auto found = swapchains.find(chain);
-                return found != swapchains.end() && found->second.session == session &&
-                    found->second.create_info.width == 4 && found->second.create_info.height == 4;
-            });
+            if (it == sessions.end() || !it->second.running || !compatible(it->second)) return source;
+            auto& state = it->second;
+            auto& overlay = state.crop_overlay;
+            if (source->layerCount > state.max_layers || state.max_layers - source->layerCount < 2) {
+                overlay.status = PreviewStatus::layer_limit;
+                return source;
+            }
+            if (!overlay.visible) return source;
+            mask_image = overlay.buffers[overlay.published];
+            colors = mask_image->colors.swapchain;
+            optics = overlay.optics;
+            view_space = state.view_space;
+            preview = overlay.published_mask.preview;
         }
-        if (!scene.projection || !scene.projection->space) return source;
-        const unsigned black = enabled(active) && limit - source->layerCount >= 2 ? 2U : 0U;
-        // One slow pulse per second, shared by game and synthetic frames.
-        const bool flash = preview.preview && source->displayTime % 1'000'000'000 < 330'000'000 &&
-            limit - source->layerCount >= black + 2;
-        if (!black && !flash) return source;
-
-        std::array<XrFovf, 2> full{};
-        for (unsigned eye = 0; eye < full.size(); ++eye) {
-            const auto& view = scene.projection->views[eye];
-            if (!valid(view.fov)) return source;
-            const auto actual = bounds(active, eye);
-            full[eye] = full_fov(view.fov, actual);
-            if (!valid(full[eye])) return source;
-        }
-        layers.reserve(source->layerCount + black + (flash ? 2 : 0));
-        const auto add_overlay = [&](unsigned eye, bool outline) {
-            const auto& view = scene.projection->views[eye];
-            const auto fov = outline ? sub_fov(full[eye], bounds(preview, eye)) : full[eye];
+        const auto* end = source->layers + application_layers;
+        if (std::none_of(source->layers, end, [](const auto* layer) { return layer && layer->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION; }))
+            return source;
+        // Keep the mask in the headset's original eye projections. Its pose
+        // follows the head, independently of game and Frame Gen scene poses.
+        const bool flash = preview && source->displayTime % 1'000'000'000 < 330'000'000;
+        layers.reserve(source->layerCount + overlays.size());
+        layers.assign(source->layers, end);
+        for (unsigned eye = 0; eye < overlays.size(); ++eye) {
+            const auto& fov = optics[eye].fov;
             const float left = std::tan(fov.angleLeft), right = std::tan(fov.angleRight);
             const float up = std::tan(fov.angleUp), down = std::tan(fov.angleDown);
-            auto& quad = overlays[eye + (outline ? 2 : 0)];
+            auto& quad = overlays[eye];
             quad = {XR_TYPE_COMPOSITION_LAYER_QUAD};
-            quad.space = scene.projection->space;
+            quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+            quad.space = view_space;
             quad.eyeVisibility = eye == 0 ? XR_EYE_VISIBILITY_LEFT : XR_EYE_VISIBILITY_RIGHT;
-            quad.subImage = {colors, outline ? outline_tile : black_tile, 0};
-            quad.pose = view.pose;
-            // A plane one meter from this eye. Its edges follow the same rays
-            // as the view rectangle, including on canted headsets. Keep the app
-            // scene as the compositor's only real projection layer.
+            quad.subImage = {colors, mask_tile(eye, flash), 0};
+            quad.pose = optics[eye].pose;
             const auto center = rotate_menu_vector(quad.pose.orientation, {(left + right) * .5F, (up + down) * .5F, -1.F});
             quad.pose.position.x += center.x;
             quad.pose.position.y += center.y;
             quad.pose.position.z += center.z;
-            quad.size = {right - left, up - down};
-            if (outline) quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+            quad.size = {std::abs(right - left), std::abs(up - down)};
             layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad));
-        };
-        if (black) for (unsigned eye = 0; eye < 2; ++eye) add_overlay(eye, false);
-        for (unsigned index = 0; index < source->layerCount; ++index) {
-            layers.push_back(source->layers[index]);
-            if (flash && index == scene.layer_index)
-                for (unsigned eye = 0; eye < 2; ++eye) add_overlay(eye, true);
         }
+        layers.insert(layers.end(), end, source->layers + source->layerCount);
         frame = *source;
         frame.layerCount = static_cast<std::uint32_t>(layers.size());
         frame.layers = layers.data();

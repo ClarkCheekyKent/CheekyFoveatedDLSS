@@ -90,6 +90,21 @@ void run_companion_publication_test() {
         for (const auto& entry : rows) if (entry.key && key == entry.key) return entry;
         throw std::runtime_error("No row " + std::string(key));
     };
+    const auto& crop_toggle = row(rows::headset(), "FovCropPreview");
+    Settings crop;
+    for (const bool on : {true, false}) {
+        crop.fov_crop.preview = on;
+        const auto snapshot = "{\"protocol\":1,\"attached\":true,\"fov_crop_preview\":1,\"settings\":" +
+            cheeky::foveated_dlss::settings_json(crop) + '}';
+        auto live = read_status(snapshot);
+        live.settings[fact::live] = live.reachable;
+        live.settings[fact::fov_crop_preview_status] = static_cast<unsigned>(live.fov_crop_preview);
+        require(is_shown(crop_toggle, live.settings, true) && (row_value(crop_toggle, live.settings) != 0) == on,
+            "Refreshing either menu preserves the preview's live on and off state");
+        live.settings[fact::fov_crop_preview_status] = static_cast<unsigned>(cheeky::fov_crop::PreviewStatus::incompatible);
+        require(is_shown(crop_toggle, live.settings, true) == on,
+            "Unavailable preview can be switched off if it was already enabled");
+    }
     const auto& advanced = row(rows::headset(), "@quad_advanced");
     const auto& toggle = row(rows::headset(), "QuadPublication");
     const auto& headset_scale = row(rows::headset(), "FgPeripheralPercent.headset");

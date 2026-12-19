@@ -271,6 +271,11 @@ std::string snapshot_locked(State& s) {
     CheekyFgCaptureHealth fg_capture;
     if(auto self=GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll"))
         if(auto query=reinterpret_cast<CheekyFgCaptureHealthFn>(GetProcAddress(self,"CheekyFG_GetCaptureHealth")))query(&fg_capture);
+    auto crop_preview = cheeky::fov_crop::PreviewStatus::waiting;
+    if (const auto layer = GetModuleHandleW(L"CheekyOpenXRLayer.dll")) {
+        const auto query = reinterpret_cast<cheeky::fov_crop::GetPreviewStatusV1>(GetProcAddress(layer, "CheekyFovCrop_GetPreviewStatusV1"));
+        if (query) crop_preview = query();
+    }
     out << "{\"protocol\":1,\"version\":\"" CHEEKY_VERSION "-" << host_id(s.host)
         << "\",\"host\":\"" << host_id(s.host)
         << "\",\"host_supports_afw_projection\":" << (s.host == CheekyRuntimeHost::uevr)
@@ -279,6 +284,7 @@ std::string snapshot_locked(State& s) {
         << ",\"applied_request\":" << s.applied_request
         << ",\"attached\":" << adapter_attached.load() << ",\"ready\":" << (s.started && s.graphics_ready)
         << ",\"processing\":" << current_settings().enabled
+        << ",\"fov_crop_preview\":" << static_cast<unsigned>(crop_preview)
         << ",\"renderer\":" << s.renderer << ",\"message\":\"" << json_escape(s.message)
         << "\",\"settings\":" << settings_json(configured_settings())
         << ",\"setting_groups\":" << setting_groups_json();

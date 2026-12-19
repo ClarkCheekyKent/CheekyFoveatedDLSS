@@ -191,7 +191,8 @@ void report_publication(XrSession session, const XrCompositionLayerProjection& s
         generated, game_color, output_color, memory.CurrentUsage, memory.Budget, unsigned(result), unsigned(bool(mode & 4)));
 }
 
-XrResult end_frame_with_publication(XrSession session, const XrFrameEndInfo* info, PFN_xrEndFrame next) {
+XrResult end_frame_with_publication(XrSession session, const XrFrameEndInfo* info, PFN_xrEndFrame next,
+    std::uint32_t application_layers) {
     using namespace cheeky::quad_publication;
     if (!info || (info->layerCount && !info->layers)) return next(session, info);
     std::shared_ptr<Output> output;
@@ -204,7 +205,7 @@ XrResult end_frame_with_publication(XrSession session, const XrFrameEndInfo* inf
         }
     }
     headset_crop::Frame crop;
-    if (!output && !log_vram) return next(session, crop.apply(session, info));
+    if (!output && !log_vram) return next(session, crop.apply(session, info, application_layers));
     const auto output11 = std::dynamic_pointer_cast<Output11>(output);
     const auto output12 = std::dynamic_pointer_cast<Output12>(output);
     auto frame = *info;
@@ -281,7 +282,7 @@ XrResult end_frame_with_publication(XrSession session, const XrFrameEndInfo* inf
         std::optional<cheeky::fg::D3D11Bridge::ContextGuard> guard;
         if (output11->hold_runtime_context) guard.emplace(output11->multithread.Get());
         result = next(session, &frame);
-    } else result = next(session, output ? &frame : crop.apply(session, info));
+    } else result = next(session, output ? &frame : crop.apply(session, info, application_layers));
     if (XR_SUCCEEDED(result) && submitted && submitted->viewCount) report_publication(session, *submitted);
     return result;
 }

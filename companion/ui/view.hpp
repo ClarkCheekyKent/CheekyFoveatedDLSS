@@ -125,6 +125,7 @@ struct View {
         }
         const auto rr = facts.ray_reconstruction;
         shown[fact::live] = status.reachable;
+        shown[fact::fov_crop_preview_status] = static_cast<unsigned>(status.fov_crop_preview);
         shown[fact::sr] = rr != Seen::yes;
         shown[fact::rr] = rr == Seen::yes || (rr == Seen::unknown && facts.ray_reconstruction_file);
         shown[fact::dx11] = facts.dx11 == Seen::yes;
