@@ -1263,12 +1263,14 @@ void read_injectors(AutoInjectSetup& setup) {
     setup.labels.clear();
     for (const auto& path : setup.injectors) setup.labels.push_back(std::filesystem::path(path).parent_path().filename().wstring());
 }
-void open_auto_setup(const Game& game) {
+// turn_on: it was being turned on, so Save keeps it on.
+void open_auto_setup(const Game& game, bool turn_on = false) {
     auto setup = std::make_unique<AutoInjectSetup>();
     setup->executable = game.executable;
     setup->name = game.name;
     setup->plan = ai::load(game.executable);
     setup->set_up = ai::is_set_up(setup->plan);
+    if (turn_on) setup->plan.enabled = true;
     if (setup->plan.steps.empty()) setup->plan.steps = ai::press_any();
     read_injectors(*setup);
     if (setup->plan.injector.empty() && !setup->injectors.empty()) setup->plan.injector = setup->injectors.front();
@@ -1681,7 +1683,7 @@ void auto_inject_menu(const Game game, const Rect& anchor) { // A copy: the list
     DestroyMenu(menu);
     if (chosen == 2) { open_auto_setup(game); return; }
     if (chosen != 1) return;
-    if (!plan.enabled && !ai::problem(plan).empty()) { open_auto_setup(game); return; } // Its injector is gone, say: it shows what to fix.
+    if (!plan.enabled && !ai::problem(plan).empty()) { open_auto_setup(game, true); return; } // Its injector is gone, say: it shows what to fix.
     plan.enabled = !plan.enabled;
     if (!ai::save(game.executable, plan)) fail("Could not change Auto Inject");
     app.redraw();
