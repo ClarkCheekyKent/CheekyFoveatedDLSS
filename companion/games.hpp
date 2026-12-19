@@ -13,6 +13,8 @@
 #pragma comment(lib, "xmllite.lib")
 
 namespace cheeky::companion {
+inline constexpr wchar_t app_key[] = L"Software\\CheekyFoveatedDLSS\\Companion";
+
 struct Game {
     std::wstring executable; // Lowercase file name, which identifies it.
     std::wstring name;
@@ -29,6 +31,36 @@ struct Game {
         legacy_native_vr = install && !install->shared_runtime;
     }
 };
+
+inline constexpr wchar_t last_game_value[] = L"LastSelectedGame";
+inline std::wstring last_selected_game() {
+    auto name = lower(registry_text(HKEY_CURRENT_USER, app_key, last_game_value));
+    return valid_executable_name(name) ? name : std::wstring{};
+}
+
+inline bool remember_selected_game(const std::wstring& executable) {
+    if (executable.empty()) {
+        const auto result = RegDeleteKeyValueW(HKEY_CURRENT_USER, app_key, last_game_value);
+        return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND;
+    }
+    const auto name = lower(executable);
+    return valid_executable_name(name) && RegSetKeyValueW(HKEY_CURRENT_USER, app_key, last_game_value, REG_SZ,
+        name.c_str(), static_cast<DWORD>((name.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+}
+
+inline std::wstring initial_game_selection(const std::vector<Game>& games, const std::wstring& remembered) {
+    const auto selected = std::ranges::find(games, remembered, &Game::executable);
+    if (selected != games.end()) return selected->executable;
+    return games.empty() ? std::wstring{} : games.front().executable;
+}
+
+// Keep the last game available even if it was off before it ever saved settings.
+inline std::vector<std::wstring> startup_kept_games() {
+    const auto last = last_selected_game();
+    std::error_code error;
+    if (!last.empty() && std::filesystem::is_regular_file(known_path(last), error)) return {last};
+    return {};
+}
 
 inline std::wstring version_text(const std::filesystem::path& file, const wchar_t* field) {
     DWORD ignored{};

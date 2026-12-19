@@ -545,6 +545,31 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         require(old_cheeky(folder).empty(), "A log alone is not worth a message");
     }
     {
+        const RegistryScratch machine(HKEY_LOCAL_MACHINE), user(HKEY_CURRENT_USER);
+        const auto before = environment(L"LOCALAPPDATA");
+        const struct RestoreLocalData {
+            const std::wstring& path;
+            ~RestoreLocalData() { SetEnvironmentVariableW(L"LOCALAPPDATA", path.c_str()); }
+        } restore{before};
+        require(SetEnvironmentVariableW(L"LOCALAPPDATA", (root / "selected_game").c_str()), "Use isolated game profiles");
+        const auto first = root / "CheekySelectionA.exe", second = root / "CheekySelectionB.exe";
+        const std::wstring a = L"cheekyselectiona.exe", b = L"cheekyselectionb.exe";
+        write(first, ""); write(second, "");
+        remember_path(first); remember_path(second);
+        require(set_opted_in(a, true) && set_opted_in(b, true), "List both games");
+        const auto reopen = [] { return initial_game_selection(list_games(startup_kept_games()), last_selected_game()); };
+        require(last_selected_game().empty() && reopen() == a,
+            "With no saved preference, open the first game");
+        require(remember_selected_game(second.filename().wstring()) && last_selected_game() == b && reopen() == b,
+            "Reopening prefers the selected game to the first game");
+        require(set_opted_in(b, false) && reopen() == b,
+            "The last selected game can reopen with Cheeky off and no saved settings");
+        require(remove_game(b) && reopen() == a,
+            "A removed game stays off the list and selection falls back to the first game");
+        require(remember_selected_game({}) && last_selected_game().empty() && initial_game_selection({}, b).empty(),
+            "Clear the saved selection and handle an empty game list");
+    }
+    {
         const auto folder = root / "launchers";
         const auto shipping = folder / "Game" / "Binaries" / "Win64" / "Game-Win64-Shipping.exe";
         fs::create_directories(shipping.parent_path());

@@ -60,7 +60,7 @@ public:
 private:
     struct Command { std::wstring executable; std::string name, payload; };
     void run() {
-        std::vector<std::wstring> kept;
+        auto kept = startup_kept_games();
         std::set<std::filesystem::path> seen;                                // Checked for being a launcher.
         std::vector<std::pair<std::wstring, std::wstring>> replaced;         // By this run of the app.
         std::map<std::wstring, std::string> refused; // Shown until the next edit of that game works.

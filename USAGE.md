@@ -91,7 +91,9 @@ The card moves with your head. **Size**, **Height** and **Side** set how large i
 
 ## Companion app
 
-The Companion app holds per-game settings for OpenXR, Native VR Proxy and UEVR games. They can be changed while the game runs or before it starts.
+The Companion app holds per-game settings for OpenXR, Native VR Proxy and UEVR
+games. Change them while the game runs or before it starts. Companion reopens on
+the last game you selected when it is still available.
 
 - A page shows only what has an effect in the game. Upscaling presets follow what
   the game last used: DLSS Super Resolution or Ray Reconstruction. Quad-view

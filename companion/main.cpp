@@ -87,6 +87,7 @@ struct App : View {
     bool checking{}, reporting{};
     std::wstring report_error;
     float rail_scroll{}, rail_scroll_max{};
+    bool reveal_selected_game{};
     std::optional<Release> newest; // Only when it is newer than this one.
     FileVersion skipped{};
     bool looking{}, looked{}, test_versions{};
@@ -124,7 +125,6 @@ void App::go(Page page, const wchar_t* heading) {
     check_setup();
     app.redraw();
 }
-constexpr wchar_t app_key[] = L"Software\\CheekyFoveatedDLSS\\Companion";
 void App::set_details(bool on) {
     const DWORD value = on;
     RegSetKeyValueW(HKEY_CURRENT_USER, app_key, L"DetailedStats", REG_DWORD, &value, sizeof(value));
@@ -199,6 +199,8 @@ void set_show_all(const std::wstring& executable, bool on) {
 void select_game(const std::wstring& executable) {
     if (app.selected == executable) return;
     app.selected = executable;
+    remember_selected_game(executable);
+    app.reveal_selected_game = true;
     app.just_downloaded = {};
     app.loaded = app.failed = false;
     app.values.clear(); app.rates.clear(); app.status = {}; app.popup = {}; app.scroll = 0;
@@ -1289,6 +1291,13 @@ void draw_rail(float height) {
     const Rect list{0, t::rail_head, t::rail_width, layer.y - t::rail_head - 58 - (uevr ? t::control_height + 12 : 0)};
     constexpr float row = 84;
     app.rail_scroll_max = std::max(0.F, row * app.games.size() - list.h);
+    if (std::exchange(app.reveal_selected_game, false) && list.h >= row) {
+        const auto selected = std::ranges::find(app.games, app.selected, &Game::executable);
+        if (selected != app.games.end()) {
+            const float top = row * static_cast<float>(selected - app.games.begin());
+            app.rail_scroll = std::clamp(app.rail_scroll, top + row - list.h, top);
+        }
+    }
     app.rail_scroll = std::clamp(app.rail_scroll, 0.F, app.rail_scroll_max);
     canvas.push_clip({0, list.y, t::rail_width + 12, list.h});
     for (std::size_t i = 0; i < app.games.size(); ++i) {
@@ -1468,8 +1477,12 @@ void receive_update() {
     }
     app.redraw();
     inspect_games();
-    for (const auto& [launcher, program] : update.replaced) if (app.selected == launcher) { select_game(program); return; }
-    if (app.selected.empty() && !app.games.empty()) { select_game(app.games.front().executable); return; }
+    if (!app.games.empty()) {
+        const auto wanted = app.selected.empty() ? last_selected_game() : app.selected;
+        for (const auto& [launcher, program] : update.replaced)
+            if (wanted == launcher && std::ranges::find(app.games, program, &Game::executable) != app.games.end()) { select_game(program); return; }
+        if (app.selected.empty()) { select_game(initial_game_selection(app.games, wanted)); return; }
+    }
     if (update.executable != app.selected) return;
     app.files = std::move(update.files);
     app.status = std::move(update.status);
