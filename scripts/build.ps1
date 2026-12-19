@@ -205,6 +205,8 @@ foreach ($api in @('dx11','dx12')) {
         if ($LASTEXITCODE -ne 0) { throw "Overlay tests failed: $api $color" }
     }
 }
+& (Join-Path $projectRoot "bin\$Configuration\CheekyAutoInjectTests.exe")
+if ($LASTEXITCODE -ne 0) { throw "Auto Inject tests failed." }
 & (Join-Path $projectRoot "bin\$Configuration\CheekyRuntimeHostTests.exe") --transport-ota
 if ($LASTEXITCODE -ne 0) { throw "NVIDIA OTA DX11 transport regression failed." }
 & (Join-Path $projectRoot "bin\$Configuration\CheekyRuntimeHostTests.exe") --transport-ota-only

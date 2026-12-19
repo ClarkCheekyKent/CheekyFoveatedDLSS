@@ -11,6 +11,7 @@
 #include "support.hpp"
 #include "native_vr.hpp"
 #include "updates.hpp"
+#include "auto_inject_run.hpp"
 #include "../uevr/support_bundle.hpp"
 #include <commdlg.h>
 #include <dwmapi.h>
@@ -34,7 +35,7 @@ constexpr wchar_t window_class[] = L"CheekyCompanion";
 constexpr UINT worker_message = WM_APP + 1, download_message = WM_APP + 2, show_message = WM_APP + 3, launch_message = WM_APP + 4,
     finding_message = WM_APP + 5, check_message = WM_APP + 6, report_message = WM_APP + 7, layer_message = WM_APP + 8,
     progress_message = WM_APP + 9, license_message = WM_APP + 10, look_message = WM_APP + 11, update_message = WM_APP + 12,
-    opencomposite_message = WM_APP + 13, uevr_message = WM_APP + 14, native_vr_message = WM_APP + 15;
+    opencomposite_message = WM_APP + 13, uevr_message = WM_APP + 14, native_vr_message = WM_APP + 15, auto_message = WM_APP + 16;
 
 // What a game's files say about it.
 struct Details {
@@ -59,6 +60,27 @@ struct UevrSetup {
     std::vector<Choice> games; // Those not on the list.
     bool remove_old{true};
 };
+// The Auto Inject page of one game, with its choices until Enable, Save or Cancel.
+struct AutoInjectSetup {
+    std::wstring executable, name;
+    auto_inject::Plan plan;
+    std::vector<std::wstring> injectors, labels; // Known injectors, and what the list shows for each.
+    std::vector<std::wstring> others, other_names; // Games to copy from.
+    int editing{-1}; // The step whose text is being typed.
+    std::size_t caret{};
+    std::wstring problem; // Why Enable or Save did not close the page.
+    bool set_up{}; // Saved before: the page saves, and keeps whether it is on.
+};
+// Auto Inject at work after Launch, or how it ended.
+struct AutoRun {
+    std::wstring executable;
+    std::shared_ptr<std::atomic<bool>> cancel;
+    unsigned id{};
+    cheeky::companion::auto_inject::Progress progress;
+    bool finished{};
+    bool busy() const { return !finished; }
+};
+struct AutoMessage { unsigned id; cheeky::companion::auto_inject::Progress progress; };
 struct Report { bool issue{}; CheekyRuntimeHost host{}; SupportZip zip; std::string error; };
 struct NativeVrResult { std::filesystem::path program; NativeVrChange change{}; DWORD error{}; std::wstring forget; };
 
@@ -99,6 +121,9 @@ struct App : View {
     UevrState in_uevr{};
     bool looking_at_uevr{}, uevr_asked{};
     std::unique_ptr<UevrSetup> uevr_setup; // Its page is open.
+    std::unique_ptr<AutoInjectSetup> auto_setup; // Its page is open.
+    std::optional<AutoRun> auto_run;
+    unsigned auto_runs{};
 
     App() : View(window_canvas) {}
     void redraw() override { InvalidateRect(window, nullptr, FALSE); }
@@ -120,6 +145,7 @@ void App::go(Page page, const wchar_t* heading) {
     if (!page_available(page)) return;
     if (page != app.open_page) app.just_downloaded = {};
     app.uevr_setup.reset();
+    app.auto_setup.reset();
     app.open_page = page; app.scroll = 0; app.popup = {}; app.jump = heading;
     app.worker->watch(app.wants_numbers());
     check_setup();
@@ -332,15 +358,19 @@ void add_game() {
 // It would start in SteamVR.
 bool not_ready(const Game& game) { return !game.native_vr && !game.pid && game.enabled && game.uevr.empty() && app.details[game.executable].dlss.vr.needs_opencomposite(); }
 bool starting(const std::wstring& executable) { return app.launching == executable && GetTickCount64() - app.launched < 45000; }
-void launch_game(const std::wstring& executable) {
-    if (starting(executable)) return;
+// Asks where the game is when that is not known. False: not found.
+bool locate_game(const std::wstring& executable) {
     std::error_code error;
     if (const auto known = known_path(executable); known.empty() || !std::filesystem::exists(known, error)) {
         const auto path = choose_file((L"Where is " + executable + L"?").c_str(), L"Programs (*.exe)\0*.exe\0", executable);
-        if (path.empty()) return;
-        if (lower(path.filename().wstring()) != executable) { fail("That is a different program. Use Add game for it."); return; }
+        if (path.empty()) return false;
+        if (lower(path.filename().wstring()) != executable) { fail("That is a different program. Use Add game for it."); return false; }
         remember_path(path);
     }
+    return true;
+}
+void launch_game(const std::wstring& executable) {
+    if (starting(executable) || !locate_game(executable)) return;
     app.launching = executable; app.launched = GetTickCount64();
     app.redraw();
     std::thread([executable, window = app.window] {
@@ -1224,6 +1254,441 @@ float draw_uevr_setup(float x, float y, float width) {
     return places.back().bottom() + 10;
 }
 
+// ---- Auto Inject ----
+namespace ai = cheeky::companion::auto_inject;
+void read_injectors(AutoInjectSetup& setup) {
+    setup.injectors = ai::injectors();
+    if (!setup.plan.injector.empty() && std::none_of(setup.injectors.begin(), setup.injectors.end(), [&](const std::wstring& path) { return lower(path) == lower(setup.plan.injector); }))
+        setup.injectors.push_back(setup.plan.injector);
+    setup.labels.clear();
+    for (const auto& path : setup.injectors) setup.labels.push_back(std::filesystem::path(path).parent_path().filename().wstring());
+}
+// turn_on: it was being turned on, so Save keeps it on.
+void open_auto_setup(const Game& game, bool turn_on = false) {
+    auto setup = std::make_unique<AutoInjectSetup>();
+    setup->executable = game.executable;
+    setup->name = game.name;
+    setup->plan = ai::load(game.executable);
+    setup->set_up = ai::is_set_up(setup->plan);
+    if (turn_on) setup->plan.enabled = true;
+    if (setup->plan.steps.empty()) setup->plan.steps = ai::press_any();
+    read_injectors(*setup);
+    if (setup->plan.injector.empty() && !setup->injectors.empty()) setup->plan.injector = setup->injectors.front();
+    setup->others = ai::games_with_steps(game.executable);
+    for (const auto& other : setup->others) setup->other_names.push_back(display_name(other));
+    app.uevr_setup.reset();
+    app.popup = {}; app.scroll = 0; app.focus.clear();
+    app.auto_setup = std::move(setup);
+    app.redraw();
+}
+void add_injector() {
+    const auto path = choose_file(L"Choose UEVR's injector", L"UEVR injector (UEVRInjector.exe)\0UEVRInjector.exe\0Programs (*.exe)\0*.exe\0");
+    if (path.empty() || !app.auto_setup) return;
+    if (!ai::is_injector(path)) {
+        MessageBoxW(app.window, L"Not a UEVR injector. UEVRBackend.dll should be in the same folder.", L"Cheeky Companion", MB_ICONINFORMATION);
+        return;
+    }
+    if (!ai::add_injector(path.wstring())) { fail("Could not remember the injector"); return; }
+    app.auto_setup->plan.injector = path.wstring();
+    read_injectors(*app.auto_setup);
+    app.redraw();
+}
+void close_auto_setup(bool keep) {
+    if (!app.auto_setup) return;
+    if (keep) {
+        auto& setup = *app.auto_setup;
+        setup.editing = -1;
+        if (!setup.set_up) setup.plan.enabled = true; // Enable.
+        setup.problem = ai::problem(setup.plan);
+        if (!setup.problem.empty()) { app.redraw(); return; }
+        if (!ai::save(setup.executable, setup.plan)) { fail("Could not save Auto Inject"); return; }
+    }
+    app.auto_setup.reset();
+    app.popup = {}; app.scroll = 0;
+    app.redraw();
+}
+// Changes the page's steps, if it is still open and the step is still there.
+void edit_step(std::size_t i, const std::function<void(ai::Step&)>& change) {
+    if (!app.auto_setup || i >= app.auto_setup->plan.steps.size()) return;
+    change(app.auto_setup->plan.steps[i]);
+    app.auto_setup->problem.clear();
+    app.redraw();
+}
+// Choices side by side, as the settings pages show few short ones.
+void segmented(const std::string& id, float right, float middle, std::initializer_list<const wchar_t*> labels, int chosen, std::function<void(int)> pick) {
+    auto& canvas = app.canvas;
+    float each{};
+    for (const auto* label : labels) each = std::max(each, canvas.measure(label, t::value) + 24);
+    const int count = static_cast<int>(labels.size());
+    const Rect track{right - each * count, middle - t::control_height / 2, each * count, t::control_height};
+    canvas.fill(track, t::raised, t::control_radius);
+    app.add_hit({track, id, {}, {}, [pick, chosen, count](int d) { if (chosen + d >= 0 && chosen + d < count) pick(chosen + d); }, true});
+    int i = 0;
+    for (const auto* label : labels) {
+        const Rect part{track.x + each * i, track.y, each, track.h};
+        if (i == chosen) canvas.fill(part.inset(3, 3), app.tint, t::control_radius - 2);
+        else if (app.over(part)) canvas.fill(part.inset(3, 3), t::raised_hover, t::control_radius - 2);
+        canvas.text(label, t::value, part, i == chosen ? t::on_accent : t::text, Align::center);
+        app.hits.push_back({part, {}, [pick, i, id] { app.focus = id; pick(i); }, {}, {}, true});
+        ++i;
+    }
+}
+void dropdown(const std::string& id, const Rect& box, const std::wstring& shown, std::vector<Option> options, int current, std::function<void(int)> pick) {
+    auto& canvas = app.canvas;
+    const bool any = !options.empty();
+    canvas.fill(box, any && app.over(box) ? t::raised_hover : t::raised, t::control_radius);
+    canvas.text(shown, t::value, {box.x + 12, box.y, box.w - 40, box.h}, any ? t::text : t::muted);
+    app.chevron(box.right() - 17, box.y + box.h / 2, t::muted, true);
+    if (any) app.add_hit({box, id, [box, options = std::move(options), current, pick] { app.popup = {&picker_row, options, box, -1, pick, current}; app.redraw(); }, {}, {}, true});
+}
+// "-  5 min  +"
+void stepper(const std::string& id, float right, float middle, const std::wstring& shown, std::function<void(int)> change) {
+    auto& canvas = app.canvas;
+    constexpr float w = 136, end = 34;
+    const Rect box{right - w, middle - t::control_height / 2, w, t::control_height};
+    canvas.fill(box, t::raised, t::control_radius);
+    for (const int sign : {-1, 1}) {
+        const Rect part{sign < 0 ? box.x : box.right() - end, box.y, end, box.h};
+        const bool hot = app.over(part);
+        if (hot) canvas.fill(part.inset(3, 3), t::raised_hover, t::control_radius - 2);
+        const float cx = part.x + part.w / 2;
+        canvas.line(cx - 5, middle, cx + 5, middle, hot ? t::text : t::muted, 1.8F);
+        if (sign > 0) canvas.line(cx, middle - 5, cx, middle + 5, hot ? t::text : t::muted, 1.8F);
+        app.hits.push_back({part, {}, [change, sign, id] { app.focus = id; change(sign); }, {}, {}, true});
+    }
+    canvas.text(shown, t::value, {box.x + end, box.y, box.w - 2 * end, box.h}, t::text, Align::center);
+    app.add_hit({box, id, {}, {}, change, true});
+}
+// One line of text, typed into while it has the caret.
+void text_field(const std::string& id, const Rect& r, std::size_t step, const std::wstring& text, const wchar_t* placeholder) {
+    auto& canvas = app.canvas;
+    auto& setup = *app.auto_setup;
+    const bool editing = setup.editing == static_cast<int>(step);
+    canvas.fill(r, t::rail, t::control_radius);
+    canvas.stroke(r, editing ? app.tint : app.over(r) ? t::border : t::line, editing ? 1.5F : 1.F, t::control_radius);
+    const Rect inner{r.x + 12, r.y, r.w - 24, r.h};
+    const float caret_x = editing ? canvas.measure(text.substr(0, std::min(setup.caret, text.size())), t::value) : 0;
+    const float shift = std::max(0.F, caret_x - inner.w + 2);
+    canvas.push_clip(inner);
+    if (text.empty()) canvas.text(placeholder, t::value, inner, t::disabled);
+    else canvas.text(text, t::value, {inner.x - shift, inner.y, 4000, inner.h}, t::text);
+    if (editing) canvas.fill({inner.x - shift + caret_x, r.y + 8, 1.5F, r.h - 16}, t::text);
+    canvas.pop_clip();
+    app.add_hit({r, id, [step, inner, shift] {
+        if (!app.auto_setup || step >= app.auto_setup->plan.steps.size()) return;
+        auto& setup = *app.auto_setup;
+        const auto& text = setup.plan.steps[step].text;
+        // The caret goes to the nearest gap between letters.
+        std::size_t caret = 0;
+        for (const float at = app.mouse_x - inner.x + shift; caret < text.size() && app.canvas.measure(text.substr(0, caret + 1), t::value) - 3 < at;) ++caret;
+        setup.editing = static_cast<int>(step);
+        setup.caret = caret;
+        app.redraw();
+    }, {}, {}, true});
+}
+// Keys while a text field has the caret. Returns whether it took the key.
+bool text_key(WPARAM key) {
+    if (!app.auto_setup || app.auto_setup->editing < 0) return false;
+    auto& setup = *app.auto_setup;
+    if (static_cast<std::size_t>(setup.editing) >= setup.plan.steps.size()) { setup.editing = -1; return false; }
+    auto& text = setup.plan.steps[setup.editing].text;
+    setup.caret = std::min(setup.caret, text.size());
+    switch (key) {
+    case VK_BACK: if (setup.caret) text.erase(--setup.caret, 1); break;
+    case VK_DELETE: if (setup.caret < text.size()) text.erase(setup.caret, 1); break;
+    case VK_LEFT: if (setup.caret) --setup.caret; break;
+    case VK_RIGHT: if (setup.caret < text.size()) ++setup.caret; break;
+    case VK_HOME: setup.caret = 0; break;
+    case VK_END: setup.caret = text.size(); break;
+    case VK_RETURN: case VK_ESCAPE: setup.editing = -1; break;
+    case VK_TAB: setup.editing = -1; app.redraw(); return false; // On to the next control.
+    default: return VK_SPACE <= key && key <= 'Z'; // Typed: it comes as WM_CHAR.
+    }
+    setup.problem.clear();
+    app.redraw();
+    return true;
+}
+void text_char(wchar_t c) {
+    if (!app.auto_setup || app.auto_setup->editing < 0 || c < 0x20 || c == 0x7F) return;
+    auto& setup = *app.auto_setup;
+    if (static_cast<std::size_t>(setup.editing) >= setup.plan.steps.size()) return;
+    auto& text = setup.plan.steps[setup.editing].text;
+    if (text.size() >= 200) return;
+    setup.caret = std::min(setup.caret, text.size());
+    text.insert(setup.caret++, 1, c);
+    setup.problem.clear();
+    app.redraw();
+}
+std::wstring seconds_text(int seconds) { return std::to_wstring(seconds) + L" s"; }
+int next_seconds(int seconds, int direction) {
+    const int step = seconds + direction < 10 || (seconds == 10 && direction < 0) ? 1 : 5;
+    return std::clamp(seconds + direction * step, 0, ai::longest_wait);
+}
+void copy_menu(const Rect& anchor) {
+    if (!app.auto_setup || app.auto_setup->others.empty()) return;
+    const auto menu = CreatePopupMenu();
+    for (std::size_t i = 0; i < app.auto_setup->others.size(); ++i) AppendMenuW(menu, MF_STRING, i + 1, app.auto_setup->other_names[i].c_str());
+    POINT at{static_cast<LONG>(anchor.x * app.window_canvas.scale()), static_cast<LONG>(anchor.bottom() * app.window_canvas.scale())};
+    ClientToScreen(app.window, &at);
+    const auto chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, app.window, nullptr);
+    DestroyMenu(menu);
+    if (chosen <= 0 || !app.auto_setup || static_cast<std::size_t>(chosen) > app.auto_setup->others.size()) return;
+    auto& setup = *app.auto_setup;
+    ai::copy_from(setup.plan, ai::load(setup.others[chosen - 1]));
+    if (setup.plan.steps.empty()) setup.plan.steps = ai::press_any();
+    read_injectors(setup);
+    setup.editing = -1; setup.problem.clear();
+    app.redraw();
+}
+float draw_auto_setup(float x, float y, float width) {
+    auto& canvas = app.canvas;
+    auto& setup = *app.auto_setup;
+    auto& plan = setup.plan;
+    width = std::min(width, 820.F);
+    app.tint = t::accent;
+    constexpr float pad = 20;
+    const float right = x + width - pad;
+    const auto note = [&](const std::wstring& text) {
+        const float h = canvas.measure_height(text, t::detail, width - 40);
+        canvas.text(text, t::detail, {x + 4, y, width - 40, h + 4}, t::muted, Align::leading, true);
+        y += h + 12;
+    };
+    // A row's height, from its help beside a control `control_w` wide.
+    const auto row_height = [&](const std::wstring& help, float control_w) {
+        return help.empty() ? 54.F : canvas.measure_height(help, t::detail, width - 2 * pad - control_w - 24) + 46;
+    };
+    const auto row_text = [&](float top, float height, const wchar_t* label, const std::wstring& help, float control_w) {
+        const float room = width - 2 * pad - control_w - 24;
+        canvas.text(label, t::strong, {x + pad, help.empty() ? top + height / 2 - 12 : top + 10, room, 24}, t::text);
+        if (!help.empty()) canvas.text(help, t::detail, {x + pad, top + 34, room, height - 34}, t::muted, Align::leading, true);
+    };
+    const auto divider = [&](float top) { canvas.line(x + pad, top, right, top, t::line, 1); };
+
+    y = app.draw_title((L"Auto Inject \u00B7 " + setup.name).c_str(), x, y, width);
+    note(L"When you press Launch, Cheeky starts the game, runs these steps, then starts UEVR minimised and attaches it. Starting the game anywhere else leaves UEVR to you.");
+
+    // ---- The whole plan ----
+    {
+        const std::wstring add_label = L"Add injector...";
+        const float add_w = app.button_width(add_label), list_w = 280, injector_w = list_w + 10 + add_w;
+        const std::wstring folder = plan.injector.empty() ? L"Choose UEVRInjector.exe. Its folder must have UEVRBackend.dll." : std::filesystem::path(plan.injector).parent_path().wstring();
+        const float injector_h = row_height(folder, injector_w);
+        const std::wstring give_up_help = L"If the steps are not done by then, Cheeky stops. The game keeps running.";
+        const float give_up_h = row_height(give_up_help, 136);
+        app.panel({x, y, width, injector_h + give_up_h});
+        row_text(y, injector_h, L"UEVR injector", folder, injector_w);
+        const float middle = y + injector_h / 2;
+        std::vector<Option> options;
+        int current = -1;
+        for (std::size_t i = 0; i < setup.labels.size(); ++i) {
+            options.push_back({static_cast<int>(i), setup.labels[i].c_str()});
+            if (lower(setup.injectors[i]) == lower(plan.injector)) current = static_cast<int>(i);
+        }
+        dropdown("ai-injector", {right - injector_w, middle - t::control_height / 2, list_w, t::control_height},
+            current >= 0 ? setup.labels[current] : std::wstring(L"None yet"), std::move(options), current,
+            [](int i) { if (app.auto_setup && i >= 0 && static_cast<std::size_t>(i) < app.auto_setup->injectors.size()) { app.auto_setup->plan.injector = app.auto_setup->injectors[i]; app.redraw(); } });
+        app.button("ai-add-injector", {right - add_w, middle - t::control_height / 2, add_w, t::control_height}, add_label, false, add_injector, true);
+        y += injector_h;
+        divider(y);
+        row_text(y, give_up_h, L"Give up after", give_up_help, 136);
+        stepper("ai-give-up", right, y + give_up_h / 2, std::to_wstring(plan.give_up / 60) + L" min", [](int d) {
+            if (!app.auto_setup) return;
+            auto& p = app.auto_setup->plan;
+            p.give_up = std::clamp((p.give_up / 60 + d) * 60, ai::shortest_give_up, ai::longest_give_up);
+            app.redraw();
+        });
+        y += give_up_h + 18;
+    }
+
+    // ---- Steps ----
+    y = app.draw_title(L"Steps", x, y, width);
+    note(L"They start once the game's window is open. The last step injects UEVR.");
+    const auto& steps = plan.steps;
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        const auto& step = steps[i];
+        const bool text = step.wait == ai::Wait::text, key = step.action == ai::Action::key;
+        constexpr float header_h = 58, field_w = 330;
+        const std::wstring text_help = L"Every phrase must be on screen at once. Case and punctuation don't matter. Separate phrases with commas.";
+        const std::wstring delay_help = i == 0 ? L"Counted from the game's window opening." : L"Counted from the step before.";
+        const std::wstring front_help = L"Some games ignore keys while they are in the background.";
+        const float wait_h = 54, text_h = row_height(text_help, field_w), then_wait_h = row_height(L"After the text shows.", 136), delay_h = row_height(delay_help, 136);
+        const float action_h = 54, key_h = 54, front_h = row_height(front_help, t::switch_width);
+        const float height = header_h + wait_h + (text ? text_h + then_wait_h : delay_h) + action_h + (key ? key_h + front_h : 0);
+        app.panel({x, y, width, height});
+        // Header: its number on a printed block, what it does, and a cross.
+        const Rect block{x + pad, y + 14, 30, 30};
+        canvas.fill(block, t::dlss5_block, 4);
+        canvas.stroke(block, t::cream, 1.5F, 4);
+        canvas.text(std::to_wstring(i + 1), t::hero_small, block, t::cream, Align::center);
+        canvas.text(ai::summary(step), t::heading, {block.right() + 14, y + 17, width - 2 * pad - 90, 24}, t::text);
+        if (steps.size() > 1) {
+            const Rect cross{right - 26, y + 16, 26, 26};
+            const bool aimed = app.over(cross);
+            if (aimed) canvas.fill(cross, t::raised_hover, 4);
+            const float cx = cross.x + 13, cy = cross.y + 13;
+            for (const float side : {-1.F, 1.F}) canvas.line(cx - 4, cy - 4 * side, cx + 4, cy + 4 * side, aimed ? t::cream : t::muted, 1.6F);
+            app.add_hit({cross, "ai-remove-" + std::to_string(i), [i] {
+                if (!app.auto_setup || i >= app.auto_setup->plan.steps.size()) return;
+                auto& all = app.auto_setup->plan.steps;
+                all.erase(all.begin() + static_cast<std::ptrdiff_t>(i));
+                app.auto_setup->editing = -1; app.auto_setup->problem.clear(); app.focus.clear();
+                app.redraw();
+            }, {}, {}, true}, 4);
+        }
+        float top = y + header_h;
+        const auto id = [&](const char* part) { return std::string("ai-") + part + '-' + std::to_string(i); };
+        divider(top);
+        row_text(top, wait_h, L"Wait for", {}, 260);
+        segmented(id("wait"), right, top + wait_h / 2, {L"Fixed delay", L"Text on screen"}, text ? 1 : 0,
+            [i](int to) { edit_step(i, [to](ai::Step& s) { s.wait = to ? ai::Wait::text : ai::Wait::delay; if (s.wait == ai::Wait::text && s.seconds > 10) s.seconds = 3; }); });
+        top += wait_h;
+        divider(top);
+        if (text) {
+            row_text(top, text_h, L"Text", text_help, field_w);
+            text_field(id("text"), {right - field_w, top + text_h / 2 - t::control_height / 2, field_w, t::control_height}, i, step.text, L"press any");
+            top += text_h;
+            divider(top);
+            row_text(top, then_wait_h, L"Then wait", L"After the text shows.", 136);
+            stepper(id("after"), right, top + then_wait_h / 2, seconds_text(step.seconds), [i](int d) { edit_step(i, [d](ai::Step& s) { s.seconds = next_seconds(s.seconds, d); }); });
+            top += then_wait_h;
+        } else {
+            row_text(top, delay_h, L"Delay", delay_help, 136);
+            stepper(id("delay"), right, top + delay_h / 2, seconds_text(step.seconds), [i](int d) { edit_step(i, [d](ai::Step& s) { s.seconds = next_seconds(s.seconds, d); }); });
+            top += delay_h;
+        }
+        divider(top);
+        row_text(top, action_h, L"Then", {}, 260);
+        segmented(id("action"), right, top + action_h / 2, {L"Press key", L"Inject UEVR"}, key ? 0 : 1,
+            [i](int to) { edit_step(i, [to](ai::Step& s) { s.action = to ? ai::Action::inject : ai::Action::key; }); });
+        top += action_h;
+        if (key) {
+            divider(top);
+            row_text(top, key_h, L"Key", {}, 280);
+            std::vector<Option> options;
+            for (const auto& known : ai::keys) options.push_back({static_cast<int>(known.key), known.name});
+            dropdown(id("key"), {right - 280, top + key_h / 2 - t::control_height / 2, 280, t::control_height}, ai::key_name(step.key), std::move(options), static_cast<int>(step.key),
+                [i](int to) { edit_step(i, [to](ai::Step& s) { s.key = static_cast<unsigned>(to); }); });
+            top += key_h;
+            divider(top);
+            row_text(top, front_h, L"Bring game to front", front_help, t::switch_width);
+            app.switch_control(id("front"), right, top + front_h / 2, step.front, {x, top, width, front_h}, [i] { edit_step(i, [](ai::Step& s) { s.front = !s.front; }); });
+        }
+        y += height + 14;
+    }
+
+    // ---- Adding steps ----
+    {
+        const std::vector<Entry> starts{{"ai-press-any", L"Press Any", false, true, [] { if (app.auto_setup) { app.auto_setup->plan.steps = ai::press_any(); app.auto_setup->editing = -1; app.auto_setup->problem.clear(); app.redraw(); } }},
+            {"ai-after-60", L"Inject after 60 s", false, true, [] { if (app.auto_setup) { app.auto_setup->plan.steps = ai::inject_after_60(); app.auto_setup->editing = -1; app.auto_setup->problem.clear(); app.redraw(); } }},
+            {"ai-copy", L"Copy from...", false, !setup.others.empty(), {}}};
+        float starts_w = -10;
+        for (const auto& entry : starts) starts_w += app.button_width(entry.label) + 10;
+        const std::wstring start_label = L"Start from";
+        const float label_w = canvas.measure(start_label, t::detail) + 12;
+        app.button("ai-add-step", {x, y, app.button_width(L"+  Add step"), t::control_height}, L"+  Add step", false, [] {
+            if (!app.auto_setup) return;
+            auto& all = app.auto_setup->plan.steps;
+            // Before the step that injects, which stays last.
+            if (!all.empty() && all.back().action == ai::Action::inject) all.insert(all.end() - 1, ai::Step{ai::Wait::text, {}, 0, ai::Action::key});
+            else all.push_back(ai::Step{});
+            app.auto_setup->problem.clear();
+            app.redraw();
+        }, true);
+        float bx = x + width - starts_w;
+        if (bx - label_w < x + app.button_width(L"+  Add step") + 16) { y += t::control_height + 10; bx = x + width - starts_w; }
+        canvas.text(start_label, t::detail, {bx - label_w, y, label_w, t::control_height}, t::muted);
+        for (const auto& entry : starts) {
+            const float w = app.button_width(entry.label);
+            const Rect place{bx, y, w, t::control_height};
+            if (std::string_view(entry.id) == "ai-copy") app.button(entry.id, place, entry.label, false, [place] { copy_menu(place); }, true, entry.enabled);
+            else app.button(entry.id, place, entry.label, false, entry.click, true);
+            bx += w + 10;
+        }
+        y += t::control_height + 24;
+    }
+
+    if (const auto problem = !setup.problem.empty() ? setup.problem : ai::problem(plan.steps); !problem.empty()) {
+        const float h = canvas.measure_height(problem, t::detail, width - 40);
+        canvas.text(problem, t::detail, {x + 4, y, width - 40, h + 4}, setup.problem.empty() ? t::muted : t::warning, Align::leading, true);
+        y += h + 14;
+    }
+    const Entry entries[]{{"ai-save", setup.set_up ? L"Save" : L"Enable", true, true, [] { close_auto_setup(true); }},
+        {"ai-cancel", L"Cancel", false, true, [] { close_auto_setup(false); }}};
+    const auto places = place_buttons(entries, x, y, x + width);
+    draw_buttons(entries, places);
+    return places.back().bottom() + 10;
+}
+bool auto_running(const std::wstring& executable) { return app.auto_run && app.auto_run->executable == executable && app.auto_run->busy(); }
+// Launch in a UEVR game with Auto Inject on. False: it is off, so Launch does as always.
+bool start_auto_inject(const Game& game) {
+    if (game.uevr.empty()) return false;
+    auto plan = ai::load(game.executable);
+    if (!plan.enabled) return false;
+    if (app.auto_run && app.auto_run->busy()) {
+        if (app.auto_run->executable != game.executable) MessageBoxW(app.window, L"Auto Inject is still at work for another game. Wait for it, or stop it there first.", L"Cheeky Companion", MB_ICONINFORMATION);
+        return true;
+    }
+    app.auto_run.reset();
+    if (const auto wrong = ai::problem(plan); !wrong.empty()) { open_auto_setup(game); app.auto_setup->problem = wrong; return true; }
+    if (!locate_game(game.executable)) return true;
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    const unsigned id = ++app.auto_runs;
+    app.auto_run = AutoRun{game.executable, cancel, id, {ai::Stage::launching, 0, {}}, false};
+    app.redraw();
+    std::thread([executable = game.executable, plan = std::move(plan), cancel, id, window = app.window] {
+        ai::run(executable, plan, *cancel, [&](ai::Progress progress) {
+            auto message = std::make_unique<AutoMessage>(AutoMessage{id, std::move(progress)});
+            if (PostMessageW(window, auto_message, 0, reinterpret_cast<LPARAM>(message.get()))) message.release();
+        });
+    }).detach();
+    return true;
+}
+void receive_auto(std::unique_ptr<AutoMessage> message) {
+    if (!app.auto_run || app.auto_run->id != message->id) return; // From one that was replaced.
+    auto& run = *app.auto_run;
+    run.progress = std::move(message->progress);
+    using enum ai::Stage;
+    const auto stage = run.progress.stage;
+    run.finished = stage == done || stage == already || stage == failed || stage == gave_up || stage == cancelled;
+    if (stage == done || stage == cancelled) app.auto_run.reset(); // The badge says Live once Cheeky answers in the game.
+    app.redraw();
+}
+// One or two words for the badge beside Launch.
+std::wstring auto_word(const AutoRun& run) {
+    using enum ai::Stage;
+    switch (run.progress.stage) {
+    case launching: return L"Launching";
+    case reading: return L"Reading screen";
+    case key_sent: return L"Key sent";
+    case waiting: return L"Waiting " + std::to_wstring(run.progress.seconds) + L"s";
+    case injecting: return L"Injecting";
+    case already: return L"UEVR loaded";
+    case gave_up: return L"Gave up";
+    case failed: return L"Inject failed";
+    default: return {};
+    }
+}
+// The small part on the right of Launch, in UEVR games.
+void auto_inject_menu(const Game game, const Rect& anchor) { // A copy: the list can change while the menu is open.
+    if (app.auto_run && !app.auto_run->busy()) app.auto_run.reset();
+    auto plan = ai::load(game.executable);
+    const auto menu = CreatePopupMenu();
+    // On and off only once it is set up; the tick says which it is.
+    const bool set_up = ai::is_set_up(plan);
+    if (set_up) AppendMenuW(menu, MF_STRING | (plan.enabled ? MF_CHECKED : MF_UNCHECKED), 1, L"Auto Inject");
+    AppendMenuW(menu, MF_STRING, 2, set_up ? L"Change setup..." : L"Set up Auto Inject...");
+    POINT at{static_cast<LONG>(anchor.right() * app.window_canvas.scale()), static_cast<LONG>((anchor.bottom() + 4) * app.window_canvas.scale())};
+    ClientToScreen(app.window, &at);
+    const auto chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_RIGHTALIGN, at.x, at.y, 0, app.window, nullptr);
+    DestroyMenu(menu);
+    if (chosen == 2) { open_auto_setup(game); return; }
+    if (chosen != 1) return;
+    if (!plan.enabled && !ai::problem(plan).empty()) { open_auto_setup(game, true); return; } // Its injector is gone, say: it shows what to fix.
+    plan.enabled = !plan.enabled;
+    if (!ai::save(game.executable, plan)) fail("Could not change Auto Inject");
+    app.redraw();
+}
+
 // ---- Window ----
 const wchar_t* layer_switch_note() {
     if (app.layer_busy) return L"Asking Windows...";
@@ -1336,7 +1801,7 @@ void draw_rail(float height) {
         Rect visible = r;
         visible.y = std::max(r.y, list.y);
         visible.h = std::min(r.bottom(), list.bottom()) - visible.y;
-        app.add_hit({visible, "game-" + std::to_string(i), [name = game.executable] { if (app.uevr_setup) { app.uevr_setup.reset(); app.scroll = 0; app.redraw(); } select_game(name); }}, 0);
+        app.add_hit({visible, "game-" + std::to_string(i), [name = game.executable] { if (app.uevr_setup || app.auto_setup) { app.uevr_setup.reset(); app.auto_setup.reset(); app.popup = {}; app.scroll = 0; app.redraw(); } select_game(name); }}, 0);
         if (removable && cross.y >= list.y && cross.bottom() <= list.bottom()) app.add_hit({cross, "", [name = game.executable] { ask_to_remove(name); }}, 0);
     }
     canvas.pop_clip();
@@ -1373,34 +1838,65 @@ void draw_topbar(float width) {
     canvas.fill({bar.x, bar.bottom() - 4, bar.w, 1}, {t::cream, .18F});
     canvas.fill({bar.x, bar.bottom() - 1, bar.w, 1}, {t::cream, .4F});
     const auto* game = current_game();
-    if (!game || app.uevr_setup) return;
-    const bool busy = starting(game->executable);
+    if (!game || app.uevr_setup || app.auto_setup) return;
+    const bool working = auto_running(game->executable), busy = starting(game->executable) || working;
+    const bool uevr = !game->uevr.empty();
+    const float segment = uevr ? 30.F : 0.F; // Opens the Auto Inject menu.
     const std::wstring launch_label = game->pid ? L"" : busy ? L"Starting..." : L"Launch " + short_code(game->name);
-    const float x = app.draw_tabs(bar.x + 28, bar.w - 48 - (launch_label.empty() ? 0 : canvas.measure(launch_label, t::launch) + 72));
+    const float x = app.draw_tabs(bar.x + 28, bar.w - 48 - (launch_label.empty() ? 0 : canvas.measure(launch_label, t::launch) + 72 + segment));
     float right = bar.right() - 20;
     if (!game->pid) {
         const auto& label = launch_label;
-        const float w = canvas.measure(label, t::launch) + (busy ? 36.F : 58.F);
-        const Rect r{right - w, 12, w, 42};
-        canvas.fill(r, busy ? t::raised : app.over(r) ? t::accent_hover : t::accent, t::radius);
+        const float w = canvas.measure(label, t::launch) + (busy ? 36.F : 58.F) + segment;
+        const Rect r{right - w, 12, w, 42}, main{r.x, r.y, r.w - segment, r.h}, side{main.right(), r.y, segment, r.h};
+        canvas.fill(r, busy ? t::raised : t::accent, t::radius);
+        // Only the part under the pointer lights up.
+        for (const auto& part : {main, side}) if (part.w > 0 && app.over(part)) {
+            canvas.push_clip(part);
+            canvas.fill(r, busy ? t::raised_hover : t::accent_hover, t::radius);
+            canvas.pop_clip();
+        }
         if (!busy) { canvas.wear(r, .2F, t::navy); canvas.stroke(r.inset(3, 3), {t::navy, .55F}, 1, t::radius - 2); }
         const auto ink = busy ? t::muted : t::on_accent;
         if (!busy) canvas.polygon({D2D1::Point2F(r.x + 19, r.y + 14.5F), D2D1::Point2F(r.x + 30, r.y + 21), D2D1::Point2F(r.x + 19, r.y + 27.5F)}, ink);
-        canvas.text(label, t::launch, {r.x + (busy ? 18.F : 39.F), r.y, w, r.h}, ink);
-        app.add_hit({r, "launch", [name = game->executable] {
+        canvas.text(label, t::launch, {r.x + (busy ? 18.F : 39.F), r.y, main.w, r.h}, ink);
+        app.add_hit({main, "launch", [name = game->executable] {
             const auto* chosen = current_game();
-            if (chosen && chosen->executable == name && not_ready(*chosen) && !starting(name)) { app.asking = name; app.focus.clear(); app.redraw(); }
-            else launch_game(name);
+            if (auto_running(name)) return;
+            if (chosen && chosen->executable == name && not_ready(*chosen) && !starting(name)) { app.asking = name; app.focus.clear(); app.redraw(); return; }
+            if (chosen && chosen->executable == name && !starting(name)) {
+                const Game copy = *chosen; // The list can change while a dialog is open.
+                if (start_auto_inject(copy)) return;
+            }
+            launch_game(name);
         }}, t::radius);
+        if (uevr && working) { // Stops Auto Inject; the game stays.
+            canvas.fill({side.x, r.y + 9, 1, r.h - 18}, {t::line, .55F});
+            const float cx = side.x + side.w / 2 - 1, cy = r.y + r.h / 2;
+            for (const float d : {-1.F, 1.F}) canvas.line(cx - 4, cy - 4 * d, cx + 4, cy + 4 * d, app.over(side) ? t::text : t::muted, 1.6F);
+            app.add_hit({side, "launch-cancel", [] { if (app.auto_run) app.auto_run->cancel->store(true); app.redraw(); }}, t::radius);
+        } else if (uevr) {
+            canvas.fill({side.x, r.y + 9, 1, r.h - 18}, {busy ? t::line : t::navy, .55F});
+            const float cx = side.x + side.w / 2 - 1, cy = r.y + r.h / 2;
+            canvas.polygon({D2D1::Point2F(cx - 4.5F, cy - 2.5F), D2D1::Point2F(cx + 4.5F, cy - 2.5F), D2D1::Point2F(cx, cy + 2.5F)}, ink);
+            app.add_hit({side, "launch-menu", [side, name = game->executable] {
+                const auto* chosen = current_game();
+                if (chosen && chosen->executable == name) auto_inject_menu(*chosen, side);
+            }}, t::radius);
+        }
         right = r.x - 14;
     }
     const bool live = app.status.reachable, silent = game->pid && app.loaded && !live && !app.status.detached;
     const bool steamvr = !live && not_ready(*game);
-    const std::wstring label = live ? L"Live" : silent ? L"Not answering" : steamvr ? L"Not ready" : game->enabled && !app.status.detached && !held_off(*game) ? L"Ready" : L"Off";
-    const auto color = live ? t::live : silent ? t::warning : game->enabled && !app.status.detached && !held_off(*game) ? t::accent : t::muted;
+    // Auto Inject says how far it got, until Cheeky answers in the game.
+    const auto* run = app.auto_run && app.auto_run->executable == game->executable && !live ? &*app.auto_run : nullptr;
+    const auto stage = run ? run->progress.stage : cheeky::companion::auto_inject::Stage::done;
+    const bool run_failed = run && (stage == cheeky::companion::auto_inject::Stage::failed || stage == cheeky::companion::auto_inject::Stage::gave_up);
+    const std::wstring label = run ? auto_word(*run) : live ? L"Live" : silent ? L"Not answering" : steamvr ? L"Not ready" : game->enabled && !app.status.detached && !held_off(*game) ? L"Ready" : L"Off";
+    const auto color = run_failed ? t::warning : run ? t::accent : live ? t::live : silent ? t::warning : game->enabled && !app.status.detached && !held_off(*game) ? t::accent : t::muted;
     const float w = canvas.measure(label, t::badge) + 16;
     if (right - w < x) return;
-    if (steamvr) {
+    if (steamvr && !run) {
         const Rect badge{right - w - 10, 20, w + 10, 26};
         canvas.fill(badge, t::alert_surface, 13);
         canvas.stroke(badge, t::alert, 1.5F, 13);
@@ -1450,13 +1946,21 @@ void draw() {
     float bottom = top;
     const auto* selected = current_game();
     if (app.uevr_setup) bottom = draw_uevr_setup(x, top, column);
+    else if (app.auto_setup) bottom = draw_auto_setup(x, top, column);
     else if (!selected) bottom = draw_welcome(x, top, column);
     else if (!app.loaded) {} // The first read takes a moment; a failure is shown below.
     else if (app.open_page == Page::overview) bottom = draw_overview(*selected, x, top, column);
     else if (app.open_page == Page::diagnostics) bottom = draw_diagnostics(*selected, x, top, column);
     else bottom = app.draw_settings(x, top, column, app.open_page == Page::dlss5 || app.open_page == Page::frame_gen ? draw_file_card : nullptr);
     app.finish_page(bottom);
-    if (!app.uevr_setup) app.draw_failure(x, view.bottom() - 16, app.settings_width(column));
+    if (app.auto_run && app.auto_run->finished && !app.auto_run->progress.reason.empty() && selected && selected->executable == app.auto_run->executable && !app.auto_setup && !app.uevr_setup) {
+        // Why Auto Inject stopped, in the place of the usual failure line.
+        auto message = narrow(app.auto_run->progress.reason);
+        std::swap(message, app.message);
+        const bool failed = std::exchange(app.failed, true);
+        app.draw_failure(x, view.bottom() - 16, app.settings_width(column));
+        app.message = std::move(message); app.failed = failed;
+    } else if (!app.uevr_setup && !app.auto_setup) app.draw_failure(x, view.bottom() - 16, app.settings_width(column));
     app.draw_scrollbar();
     app.canvas.pop_clip();
     draw_topbar(width);
@@ -1536,7 +2040,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
         return 0;
     }
     case WM_MOUSELEAVE: app.pointer_inside = false; app.redraw(); return 0;
-    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: position(); app.press(app.mouse_x, app.mouse_y); if (!app.dragging.empty()) SetCapture(window); return 0;
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: position(); if (app.auto_setup) app.auto_setup->editing = -1; app.press(app.mouse_x, app.mouse_y); if (!app.dragging.empty()) SetCapture(window); return 0;
     case WM_LBUTTONUP: if (!app.dragging.empty()) ReleaseCapture(); return 0;
     case WM_CAPTURECHANGED: app.dragging.clear(); app.redraw(); return 0;
     case WM_MOUSEWHEEL: {
@@ -1559,11 +2063,13 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
             else if (wparam == VK_TAB || wparam == VK_RETURN || wparam == VK_SPACE) app.key_down(wparam, GetKeyState(VK_SHIFT) < 0);
             return 0;
         }
+        if (text_key(wparam)) return 0;
         if (wparam == VK_DELETE) if (const auto name = listed_game(app.focused_hit()); !name.empty()) { ask_to_remove(name); return 0; }
         if (app.key_down(wparam, GetKeyState(VK_SHIFT) < 0)) return 0; break;
     case WM_ACTIVATE: // Another tool may have changed the game's files meanwhile.
         if (LOWORD(wparam) != WA_INACTIVE && app.inspector) { search_dlss(false); look_at_uevr(false); }
         break;
+    case WM_CHAR: text_char(static_cast<wchar_t>(wparam)); return 0;
     case WM_KILLFOCUS: app.popup = {}; app.redraw(); return 0;
     case worker_message: if (app.worker) receive_update(); return 0;
     case layer_message: layer_result(static_cast<DWORD>(wparam)); return 0;
@@ -1575,6 +2081,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
     case opencomposite_message: composed(std::unique_ptr<std::string>(reinterpret_cast<std::string*>(lparam))); return 0;
     case native_vr_message: native_vr_changed(std::unique_ptr<NativeVrResult>(reinterpret_cast<NativeVrResult*>(lparam))); return 0;
     case uevr_message: receive_uevr(std::unique_ptr<UevrLook>(reinterpret_cast<UevrLook*>(lparam))); return 0;
+    case auto_message: receive_auto(std::unique_ptr<AutoMessage>(reinterpret_cast<AutoMessage*>(lparam))); return 0;
     case launch_message: launch_result(std::unique_ptr<std::wstring>(reinterpret_cast<std::wstring*>(lparam))); return 0;
     case finding_message: receive_finding(std::unique_ptr<Finding>(reinterpret_cast<Finding*>(lparam))); return 0;
     case check_message: receive_check(std::unique_ptr<Checked>(reinterpret_cast<Checked*>(lparam))); return 0;

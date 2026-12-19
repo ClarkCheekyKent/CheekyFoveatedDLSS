@@ -46,7 +46,10 @@ struct Popup {
     std::vector<Option> options;
     Rect anchor;
     int hover{-1};
+    std::function<void(int)> pick; // For a list that is not a setting; row is then picker_row.
+    int current{};
 };
+inline const Row picker_row{};
 struct Focus { float w{1}, h{1}, x{.5F}, y{.5F}, round{}, soft{}; bool follows{}; }; // Shares of one eye's image.
 inline constexpr wchar_t no_rates[] = L"Play with Cheeky on and the frame rate shows up here.";
 struct Tile { const wchar_t* title; std::wstring text; const wchar_t* heading; bool warning{}; std::function<void()> click{}; };
@@ -1020,14 +1023,15 @@ struct View {
             const auto& option = this->popup.options[i];
             const Rect item{r.x + 6, r.y + 6 + 32 * i, r.w - 12, 32};
             if (static_cast<int>(i) == this->popup.hover) canvas.fill(item, t::raised_hover, 4);
-            const bool chosen = option.value == row_value(*this->popup.row, this->shown);
+            const bool chosen = this->popup.pick ? option.value == this->popup.current : option.value == row_value(*this->popup.row, this->shown);
             canvas.text(option.label, t::value, {item.x + 10, item.y, item.w - 20, item.h}, chosen ? this->tint : t::text);
         }
     }
     void choose_popup(int item) {
         const auto list = std::move(this->popup);
         this->popup = {};
-        if (list.row && item >= 0) set_row(*list.row, list.options[item].value);
+        if (list.pick) { if (item >= 0) list.pick(list.options[item].value); }
+        else if (list.row && item >= 0) set_row(*list.row, list.options[item].value);
         redraw();
     }
 

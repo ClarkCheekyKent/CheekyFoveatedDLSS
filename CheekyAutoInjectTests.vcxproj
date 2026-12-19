@@ -1,0 +1,11 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup Label="Globals"><ProjectGuid>{514AE60D-49DA-46DE-8541-4A8F45833222}</ProjectGuid><RootNamespace>CheekyAutoInjectTests</RootNamespace></PropertyGroup>
+  <PropertyGroup><ConfigurationType>Application</ConfigurationType><TargetName>CheekyAutoInjectTests</TargetName><CheekyLibraries>user32.lib;gdi32.lib;ole32.lib;oleaut32.lib</CheekyLibraries></PropertyGroup>
+  <Import Project="standalone\build.props" />
+  <ItemGroup>
+    <ClCompile Include="tests\auto_inject_tests.cpp" />
+    <ClCompile Include="companion\screen_text.cpp" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
