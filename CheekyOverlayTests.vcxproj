@@ -6,7 +6,6 @@
   <ItemDefinitionGroup><ClCompile><PreprocessorDefinitions>CHEEKY_OVERLAY_TEST_DESKTOP;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile></ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="standalone\overlay.cpp" />
-    <ClCompile Include="standalone\overlay_ui.cpp" />
     <ClCompile Include="standalone\menu.cpp" />
     <ClCompile Include="standalone\menu_canvas.cpp" />
     <ResourceCompile Include="standalone\menu.rc" />

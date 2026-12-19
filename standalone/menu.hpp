@@ -20,10 +20,4 @@ private:
     std::unique_ptr<View> view_;
 };
 
-// Builds with debug controls also keep the menu that came before it.
-#if defined(CHEEKY_DEBUG_CONTROLS) || defined(CHEEKY_OVERLAY_TEST_DESKTOP)
-#define CHEEKY_OLD_MENU
-bool old_menu_chosen(const InputState&);
-void choose_old_menu(const InputState&, bool);
-#endif
 }

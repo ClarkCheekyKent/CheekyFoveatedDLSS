@@ -195,8 +195,10 @@ foreach ($mode in @('proxy','version','version-local-dxgi','missing','chain','br
 $overlayTest = Join-Path $projectRoot "bin\$Configuration\CheekyOverlayTests.exe"
 & $overlayTest --shared11
 if ($LASTEXITCODE -ne 0) { throw "Shared DX11 menu texture regression failed." }
-& $overlayTest --ui
-if ($LASTEXITCODE -ne 0) { throw "Overlay diagnostic UI tests failed." }
+& $overlayTest --menu
+if ($LASTEXITCODE -ne 0) { throw "Overlay menu tests failed." }
+& $overlayTest --input
+if ($LASTEXITCODE -ne 0) { throw "Overlay pointer arbitration tests failed." }
 foreach ($api in @('dx11','dx12')) {
     foreach ($color in @('sdr','scrgb','hdr10')) {
         & $overlayTest "--$api" "--$color"

@@ -17,19 +17,6 @@ namespace cc = cheeky::companion;
 using namespace cheeky::companion::ui;
 using cc::Values;
 
-#ifdef CHEEKY_OLD_MENU
-bool old_menu_chosen(const InputState& input) {
-#ifdef CHEEKY_OVERLAY_TEST_DESKTOP
-    constexpr int usual = 1; // Its tests came first.
-#else
-    constexpr int usual = 0;
-#endif
-    return GetPrivateProfileIntW(L"Overlay", L"OldMenu", usual, input.config_path.c_str()) != 0;
-}
-void choose_old_menu(const InputState& input, bool old) {
-    WritePrivateProfileStringW(L"Overlay", L"OldMenu", old ? L"1" : L"0", input.config_path.c_str());
-}
-#endif
 
 namespace {
 std::wstring key_name(unsigned key) {
@@ -160,12 +147,7 @@ struct Menu::View : cc::ui::View {
         const float change_w = button_width(change), key_room = room - change_w - 16, switch_room = room - t::switch_width - 20;
         const float key_h = std::max(64.F, canvas.measure_height(key, t::detail, key_room) + 46) + (usual || rebinding ? 0 : t::control_height + 2),
             hands_h = std::max(canvas.measure_height(L"VR controllers and hands", t::strong, switch_room) + canvas.measure_height(hands, t::detail, switch_room) + 26, 54.F), scale_h = 84, donate_h = 58;
-#ifdef CHEEKY_OLD_MENU
-        const float old_h = 50;
-#else
-        const float old_h = 0;
-#endif
-        const Rect card{x, y, width, key_h + hands_h + scale_h + donate_h + old_h};
+        const Rect card{x, y, width, key_h + hands_h + scale_h + donate_h};
         panel(card);
         canvas.text(L"Menu key: " + key_name(input->menu_key), t::strong, {x + pad, y + 10, key_room, 24}, t::text);
         canvas.text(key, t::detail, {x + pad, y + 34, key_room, key_h}, key_error.empty() ? t::muted : t::danger, Align::leading, true);
@@ -211,12 +193,6 @@ struct Menu::View : cc::ui::View {
             if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", L"https://linktr.ee/clarkcheekykent", nullptr, nullptr, SW_SHOWNORMAL)) > 32) return;
             message = "Could not open the donation page in your browser."; failed = true;
         }, true);
-#ifdef CHEEKY_OLD_MENU
-        at += donate_h;
-        canvas.line(x + pad, at, x + width - pad, at, t::line, 1);
-        canvas.text(L"Old menu", t::strong, {x + pad, at, room, old_h}, t::text);
-        switch_control("menu-old", x + width - pad, at + old_h / 2, false, {x, at, width, old_h}, [this] { choose_old_menu(*input, true); });
-#endif
         return card.bottom();
     }
     float draw_help(float x, float y, float width) {

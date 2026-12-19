@@ -9,7 +9,6 @@
     <ClCompile Include="standalone\vulkan_overlay.cpp" />
     <ClCompile Include="src\vulkan_api.cpp" />
     <ClCompile Include="third_party\imgui\backends\imgui_impl_vulkan.cpp" />
-    <ClCompile Include="standalone\overlay_ui.cpp" />
     <ClCompile Include="standalone\menu.cpp" />
     <ClCompile Include="standalone\menu_canvas.cpp" />
     <ResourceCompile Include="standalone\menu.rc" />

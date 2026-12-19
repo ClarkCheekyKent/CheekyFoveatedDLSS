@@ -306,9 +306,9 @@ frame for visual inspection.
 `CheekyStandaloneHostTests.exe fg` exercises
 the actual host, runtime, NGX hooks and GPU guide snapshots. It checks
 `xrEndFrame` pairing, partial/ambiguous guide rejection,
-recovery, FG disable/re-enable and defaults. `CheekyOverlayTests.exe --ui` also
-checks the FG tab's compatibility status, presented counters, unique FPS and GPU
-timings. `fg-dx11` exercises automatic DX12
+recovery, FG disable/re-enable and defaults. `CheekyOverlayTests.exe --menu` exercises the menu's pages, runtime
+settings commands, per-page performance polling and menu preferences.
+`CheekyOverlayTests.exe --input` checks controller and desktop pointer arbitration. `fg-dx11` exercises automatic DX12
 transport from DX11 evaluations, full-eye guides with cropped SR, SR-off capture
 and private queue preservation across desktop ticks. `CheekyOpenXRBindingTests.exe
 --fg-d3d11` checks D3D11 OpenXR session setup, non-shareable stereo arrays,

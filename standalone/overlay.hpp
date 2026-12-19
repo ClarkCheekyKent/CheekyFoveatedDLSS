@@ -31,4 +31,7 @@ void overlay_set_color_space(IDXGISwapChain*, std::uint32_t color_space) noexcep
 void overlay_shutdown() noexcept;
 // Static strings; useful when logging why the menu cannot render.
 const char* overlay_status() noexcept;
+#ifdef CHEEKY_OVERLAY_TEST_DESKTOP
+bool overlay_test_menu_control(const char* id, float& x, float& y);
+#endif
 }

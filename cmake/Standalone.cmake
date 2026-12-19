@@ -6,7 +6,7 @@ set(CHEEKY_IMGUI third_party/imgui)
 add_library(CheekyFoveatedDLSSHost MODULE
     standalone/host.cpp standalone/vulkan_overlay.cpp src/vulkan_api.cpp
     standalone/menu.cpp standalone/menu_canvas.cpp standalone/menu.rc companion/fonts.rc
-    ${CHEEKY_IMGUI}/backends/imgui_impl_vulkan.cpp standalone/overlay.cpp standalone/overlay_input.cpp standalone/overlay_ui.cpp uevr/settings_io.cpp src/settings.cpp src/foveation.cpp
+    ${CHEEKY_IMGUI}/backends/imgui_impl_vulkan.cpp standalone/overlay.cpp standalone/overlay_input.cpp uevr/settings_io.cpp src/settings.cpp src/foveation.cpp
     ${CHEEKY_IMGUI}/imgui.cpp ${CHEEKY_IMGUI}/imgui_draw.cpp
     ${CHEEKY_IMGUI}/imgui_tables.cpp ${CHEEKY_IMGUI}/imgui_widgets.cpp
     ${CHEEKY_IMGUI}/backends/imgui_impl_win32.cpp
@@ -26,7 +26,7 @@ add_library(CheekyVersionProxy MODULE bootstrap/loader.cpp bootstrap/version_pro
     bootstrap/version_exports.asm bootstrap/version.def)
 target_include_directories(CheekyStandaloneProxy PRIVATE bootstrap)
 target_include_directories(CheekyVersionProxy PRIVATE bootstrap)
-add_executable(CheekyOverlayTests tests/overlay_tests.cpp standalone/overlay.cpp standalone/overlay_input.cpp standalone/overlay_ui.cpp
+add_executable(CheekyOverlayTests tests/overlay_tests.cpp standalone/overlay.cpp standalone/overlay_input.cpp
     tests/menu_tests.cpp standalone/menu.cpp standalone/menu_canvas.cpp standalone/menu.rc companion/fonts.rc
     uevr/settings_io.cpp src/settings.cpp src/foveation.cpp
     ${CHEEKY_IMGUI}/imgui.cpp ${CHEEKY_IMGUI}/imgui_draw.cpp
@@ -45,7 +45,8 @@ target_include_directories(CheekyOverlayTests PRIVATE standalone companion share
 target_link_libraries(CheekyOverlayTests PRIVATE d3d11 d3d12 d3dcompiler dxgi dxguid user32 imm32 dwmapi)
 target_compile_definitions(CheekyOverlayTests PRIVATE CHEEKY_OVERLAY_TEST_DESKTOP IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
 add_dependencies(CheekyOverlayTests CheekyOpenXRLayer)
-add_test(NAME CheekyOverlay-UI COMMAND CheekyOverlayTests --ui)
+add_test(NAME CheekyOverlay-Menu COMMAND CheekyOverlayTests --menu)
+add_test(NAME CheekyOverlay-Input COMMAND CheekyOverlayTests --input)
 add_test(NAME CheekyOverlay-Shared11 COMMAND CheekyOverlayTests --shared11)
 foreach(target CheekyFoveatedDLSSHost CheekyStandaloneProxy CheekyVersionProxy CheekyOverlayTests)
     target_compile_features(${target} PRIVATE cxx_std_20)

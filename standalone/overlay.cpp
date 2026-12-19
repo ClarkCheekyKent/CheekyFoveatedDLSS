@@ -1,8 +1,7 @@
 #include "overlay.hpp"
-#include "overlay_ui.hpp"
+#include "menu.hpp"
 #include "overlay_input.hpp"
 #include "overlay_diagnostics.hpp"
-#include "settings_io.hpp"
 #include "version.h"
 #include "openvr_menu.hpp"
 #include "menu_backend.hpp"
@@ -51,7 +50,6 @@ extern bool cheeky_overlay_test_foreground(HWND);
 namespace cheeky::standalone {
 namespace {
 using Microsoft::WRL::ComPtr;
-using namespace cheeky::foveated_dlss;
 constexpr UINT descriptor_count = 64;
 constexpr float headset_distance = 1.5f;
 constexpr float headset_circumference = 6.28318530718f * 3.0f; // Gentle 3 m curve radius.
@@ -88,7 +86,8 @@ struct Frame {
     ComPtr<ID3D12CommandAllocator> allocator;
     std::uint64_t fence_value{};
 };
-struct Renderer : OverlayUiState {
+struct Renderer {
+    Menu menu;
     IDXGISwapChain* swapchain{}; // Identity only; never prevents game destruction.
     HWND window{};
     InputState* input{};
@@ -652,6 +651,14 @@ void render12(Renderer& r) {
 }
 }
 
+#ifdef CHEEKY_OVERLAY_TEST_DESKTOP
+bool overlay_test_menu_control(const char* id, float& x, float& y) {
+    auto& global = state();
+    std::lock_guard lock(global.mutex);
+    return global.renderer && global.renderer->menu.find(id, x, y);
+}
+#endif
+
 void overlay_present(IDXGISwapChain* swapchain, ID3D12CommandQueue* queue, const OverlayRuntime& runtime) noexcept {
     try {
         if (!swapchain || !runtime.attachment || !runtime.snapshot || !runtime.command) return;
@@ -724,7 +731,6 @@ void overlay_present(IDXGISwapChain* swapchain, ID3D12CommandQueue* queue, const
         }
         cheeky_overlay_color_mode = shader_color_mode(color_space, r.format);
         ContextScope scope(r.context);
-        if (r.attachment != runtime.attachment) { r.attachment = runtime.attachment; r.next_snapshot = 0; }
         const int desktop_events_begin = ImGui::GetCurrentContext()->InputEventsQueue.Size;
         process_overlay_input(*r.input, r.vr_buttons | unsigned(r.xr_pointer_down));
         if (!r.input->open) { release_headset_input(r); r.xr_pointer_down = false; r.xr_pointer_active = false; global.clear_xr_inputs(); hide_headset(r); ImGui::GetIO().ClearInputKeys(); ImGui::GetIO().ClearInputMouse(); return; }
@@ -766,11 +772,9 @@ void overlay_present(IDXGISwapChain* swapchain, ID3D12CommandQueue* queue, const
         }
         if (r.xr_pointer_active && r.xr_pointer_down)
             ImGui::GetIO().AddMousePosEvent(r.xr_pointer_x, r.xr_pointer_y);
-        ImGui::GetIO().FontGlobalScale = float((std::clamp)(int(GetPrivateProfileIntW(
-            L"Overlay", L"TextScalePercent", 100, r.input->config_path.c_str())), 50, 250)) / 100.F;
         ImGui::NewFrame();
         bool open=r.input->open.load();
-        draw_overlay_ui(r,runtime,*r.input,r.dx12?"D3D12":"D3D11",status.load(),open);
+        r.menu.draw(runtime, *r.input, r.dx12 ? "D3D12" : "D3D11", open);
         // Only the close button writes the atomic; concurrent menu-key input is preserved.
         if(!open){r.input->open=false;restore_cursor(*r.input,true);}
         const auto cursor_tick = global.live_cursor_tick.load();

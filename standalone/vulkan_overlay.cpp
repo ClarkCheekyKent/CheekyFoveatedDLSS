@@ -1,6 +1,6 @@
 #include "vulkan_overlay.hpp"
 #include "../shared/startup_diagnostics.hpp"
-#include "overlay_ui.hpp"
+#include "menu.hpp"
 #include "overlay_input.hpp"
 #include "../src/vulkan_api.hpp"
 #include "../src/vulkan_shaders.hpp"
@@ -19,7 +19,8 @@ namespace {
 using namespace cheeky::foveated_dlss;
 struct Frame {VkCommandPool pool{};VkCommandBuffer command{};VkFence fence{};};
 struct Target {VkImageView view{};VkFramebuffer framebuffer{};VkSemaphore finished{};};
-struct Renderer : OverlayUiState {
+struct Renderer {
+    Menu menu;
     VulkanDeviceApi api;
     VkSwapchainKHR swapchain{};VkQueue queue{};unsigned family{},serial{};
     VkRenderPass pass{};VkExtent2D extent{};VkFormat format{};VkColorSpaceKHR color_space{};
@@ -149,7 +150,8 @@ VkResult overlay_vulkan_present(const CheekyVulkanPresent& p,const OverlayRuntim
         auto& target=r.targets[image];
         release_cursor(*r.input);ImGui::GetIO().MouseDrawCursor=true;
         ImGui_ImplVulkan_NewFrame();ImGui_ImplWin32_NewFrame();set_overlay_framebuffer_scale(r.extent.width,r.extent.height);ImGui::NewFrame();
-        bool open=r.input->open.load();draw_overlay_ui(r,runtime,*r.input,"Vulkan","Native Vulkan menu",open);
+        bool open=r.input->open.load();
+        r.menu.draw(runtime, *r.input, "Vulkan", open);
         if(!open){r.input->open=false;restore_cursor(*r.input,true);}
         ImGui::Render();
         check(proc<PFN_vkResetCommandPool>(r,"vkResetCommandPool")(p.device,f.pool,0));

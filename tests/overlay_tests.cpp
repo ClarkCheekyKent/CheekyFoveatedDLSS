@@ -1,5 +1,5 @@
 #include "overlay.hpp"
-#include "overlay_ui.hpp"
+#include "overlay_input.hpp"
 #include "settings_io.hpp"
 #include "../shared/openxr_menu_shared11.hpp"
 #include <imgui.h>
@@ -21,7 +21,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-#include <unordered_map>
 
 using Microsoft::WRL::ComPtr;
 using namespace cheeky::standalone;
@@ -38,13 +37,6 @@ bool test_mouse_down[5]{};
 bool cheeky_overlay_test_mouse_down(unsigned button) { return test_mouse_down[button]; }
 bool cheeky_overlay_test_key_down(int key) { return key == VK_F8 ? test_f8_down : key == test_extra_key && test_extra_down; }
 bool cheeky_overlay_test_foreground(HWND window) { return window && window == test_foreground; }
-std::unordered_map<std::string, ImVec2> control_positions;
-namespace cheeky::standalone {
-void overlay_test_control(const char* label) {
-    const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-    control_positions[label] = ImVec2((a.x+b.x)*.5F, (a.y+b.y)*.5F);
-}
-}
 namespace {
 void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 void check(HRESULT value, const char* message) { require(SUCCEEDED(value), message); }
@@ -101,365 +93,15 @@ void test_shared_menu11() {
     std::puts("PASS: D3D11 menu sharing between two devices, pixels and ownership");
 }
 
-// Exercise the real tab renderer with snapshots, including nested API/eye
-// objects. This catches incorrect JSON-member selection and misleading status
-// warnings without depending on a headset or a particular GPU timing sample.
-void test_ui_diagnostics() {
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+void test_pointer_input() {
     auto* context = ImGui::CreateContext();
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr;
-    io.DisplaySize = ImVec2(800, 900);
-    unsigned char* pixels{}; int width{}, height{};
+    io.DisplaySize = {800, 900};
+    unsigned char* pixels{};
+    int width{}, height{};
     io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
-    OverlayUiState state;
     InputState input;
-    state.draft.center_mode = FoveationCenterMode::openxr_gaze;
-    const OverlayRuntime runtime{};
-    const OverlayRuntime* ui_runtime=&runtime;
-    const char* render_api="D3D12";
-    auto render = [&](const char* tab, bool expand_details = true) {
-        if (context->TabBars.GetAliveCount()) {
-            auto* bar = context->TabBars.GetByIndex(0);
-            for (auto& item : bar->Tabs)
-                if (std::strcmp(ImGui::TabBarGetTabName(bar, &item), tab) == 0) ImGui::TabBarQueueFocus(bar, &item);
-        }
-        bool open = true;
-        ImGui::NewFrame();
-        ImGui::Begin("Diagnostic capture");
-        ImGui::LogToBuffer(expand_details ? 8 : 0);
-        draw_overlay_ui(state, *ui_runtime, input, render_api, "Ready", open);
-        const std::string text = context->LogBuffer.c_str();
-        ImGui::LogFinish();
-        ImGui::End();
-        ImGui::Render();
-        return text;
-    };
-    state.snapshot = R"({"gaze":{"layer":false,"views":2,"alignment":0}})";
-    render("Stereo / Gaze"); render("Stereo / Gaze");
-    auto text = render("Stereo / Gaze");
-    auto* bar = context->TabBars.GetByIndex(0);
-    require(std::strcmp(ImGui::TabBarGetTabName(bar, &bar->Tabs[0]), "General") == 0, "General should be the first tab");
-    require(bar->Tabs.Size == 6, "Standalone tabs include Frame Gen");
-    require(text.find("no active OpenXR layer") != text.npos, "Missing gaze adapter warning");
-    text = render("Stereo / Gaze", false);
-    require(text.find("Quad view assignment") == text.npos && text.find("Quad assignment mode") == text.npos &&
-        text.find("Quad-view games") != text.npos, "Stereo sessions keep quad preferences collapsed below gaze controls");
-    state.snapshot = R"({"gaze":{"layer":true,"abi":true,"views":4,"alignment":0},"quad_views":{"active":true,"status":"Verified","sources":[]}})";
-    render("Stereo / Gaze"); text = render("Stereo / Gaze");
-    require(text.find("Quad view assignment") != text.npos && text.find("Quad assignment mode") != text.npos &&
-        text.find("Quad-view games") == text.npos && text.find("Reset gaze defaults") == text.npos,
-        "Active quad views replace the stereo gaze page");
-    state.snapshot = R"({"gaze":{"layer":false,"views":2,"alignment":0}})";
-    text = render("Stereo / Gaze");
-    require(text.find("manual fallback placement") != text.npos, "Missing stereo fallback warning");
-    state.draft.fg.enabled = true;
-    state.snapshot = R"({"fg":{"layer_present":false}})";
-    render("Frame Gen (Experimental)"); text = render("Frame Gen (Experimental)");
-    require(text.find("Enable Frame Generation") != text.npos &&
-        text.find("Automatic FG multiplier") != text.npos &&
-        text.find("DLSS-G preset") != text.npos &&
-        text.find("Preset C") != text.npos &&
-        text.find("OpenXR layer not loaded") != text.npos, "FG enable and missing presenter diagnostics");
-    state.snapshot = R"({"fg":{"layer_present":true,"controls_supported":true,"compatible_session":false}})";
-    require(render("Frame Gen (Experimental)").find("Waiting for a running D3D11 or D3D12 OpenXR stereo session") != text.npos,
-        "FG does not report an incompatible session as generating");
-    state.snapshot = R"({"fg":{"layer_present":true,"controls_supported":true,"compatible_session":true,
-        "state":"Generating frames","generated_frames":17,"cadence":{"valid":true,"unique_fps":90,"submission_fps":120},
-        "performance":{"supported":true,"gpu_valid":true,"total_ms":2.5,"total_last_ms":2.25},
-        "overhead":{"supported":true,"guide_samples":4,"guide_ms":0.25,"guide_last_ms":0.25,"capture_samples":4,"capture_ms":0.125,
-            "capture_last_ms":0.125,"publication_samples":0,"upload_samples":4,"upload_ms":0.5,"upload_last_ms":0.375}}})";
-    text = render("Frame Gen (Experimental)");
-    require(text.find("Generating frames") != text.npos && text.find("Total frames (native / generated / fallback): 0 / 17 / 0") != text.npos &&
-        text.find("Unique FPS output: 90.0 FPS") != text.npos && text.find("Generation subtotal") != text.npos &&
-        text.find("Repeated / total OpenXR submissions") == text.npos &&
-        text.find("Capture subtotal") != text.npos && text.find("Presentation subtotal") != text.npos &&
-        text.find("2.500 / 2.250") != text.npos && text.find("OpenXR uploads (per presentation)") != text.npos &&
-        text.find("Waiting for GPU samples") != text.npos && text.find("Measured GPU stage sum") != text.npos &&
-        text.find("3.375 / 3.000") == text.npos,
-        "FG reports actual presented frames, unique cadence and every GPU stage with a total");
-    require(text.find("CPU waits and pacing") != text.npos && text.find("Content age at OpenXR submission") != text.npos &&
-        text.find("Reference values for comparing modes; not a measurement of added FG delay.") != text.npos &&
-        text.find("No content-age samples yet.") != text.npos &&
-        text.find("Frame matching") == text.npos && text.find("GPU workload and transport") == text.npos &&
-        text.find("Copy FG diagnostic JSON") != text.npos && text.find("{\"layer_present\"") == text.npos,
-        "FG diagnostics must use readable groups without dumping raw JSON");
-    render_api="D3D11";
-    text=render("Frame Gen (Experimental)");
-    require(text.find("FG output destination")==text.npos,"DX11 FG omits the unavailable direct-XR experiment");
-    state.draft.fg.center_method=1;state.draft.fg.peripheral_method=1;
-    text=render("Frame Gen (Experimental)",false);
-    require(text.find("Shader generation (center + periphery)")!=text.npos&&text.find("Color / guide preparation")==text.npos&&
-        text.find("Show blue FG region border")!=text.npos,"Native D3D11 labels fused shader timings and leaves the border outside Advanced settings");
-    state.draft.fg.center_method=7;state.draft.fg.peripheral_method=11;
-    text=render("Frame Gen (Experimental)",false);
-    require(text.find("RGB optical flow input")==text.npos&&text.find("Full-eye optical flow estimation")==text.npos&&
-        text.find("Cache optical vector/confidence data")==text.npos&&
-        text.find("Center optical flow validation")==text.npos&&text.find("Periphery optical flow validation")==text.npos&&
-        text.find("Center optical flow preset")!=text.npos&&text.find("Periphery optical flow preset")!=text.npos,
-        "Optical tuning remains visible with fixed RGB/cache/validation policy and no full-eye option");
-    state.draft.fg.center_method=0;state.draft.fg.peripheral_method=1;
-    text=render("Frame Gen (Experimental)",false);
-    require(text.find("RGB optical flow input")==text.npos&&text.find("Center optical flow validation")==text.npos,
-        "Optical input/validation controls are hidden for other vector sources");
-    render_api="D3D12";
-    state.draft.fg.enabled = false;
-    state.draft.center_mode = FoveationCenterMode::fixed;
-    state.snapshot = R"({"gaze":{"layer":false,"views":1,"alignment":0}})";
-    require(render("Stereo / Gaze").find("manual fallback placement") == std::string::npos, "Flat games do not require stereo alignment");
-    state.draft.center_mode = FoveationCenterMode::openxr_gaze;
-    state.snapshot = R"({"gaze":{"layer":false,"views":2,"alignment":1}})";
-    text = render("Stereo / Gaze");
-    require(text.find("manual fallback placement") == text.npos, "Streamline alignment does not need eye tracking");
-    state.snapshot = R"({"gaze":{"layer":true,"abi":false,"views":2,"alignment":0}})";
-    require(render("Stereo / Gaze").find("update the OpenXR layer") != std::string::npos, "ABI mismatch warning");
-    state.snapshot = R"({"gaze":{"layer":true,"abi":true,"views":2,"alignment":2,"status_flags":12}})";
-    require(render("Stereo / Gaze").find("No valid eye-tracking signal") != std::string::npos, "Invalid gaze signal warning");
-    state.snapshot = R"({"gaze":{"layer":true,"abi":true,"views":2,"alignment":2,"status_flags":108,"using_gaze":false,"ambiguous":true}})";
-    require(render("Stereo / Gaze").find("Eye mapping is ambiguous") != std::string::npos, "Ambiguous eye mapping warning");
-    state.snapshot = R"({"ready":true,"d3d12_lower_hook_active":true,"d3d12_hook_restart_required":true,
-        "gaze":{"layer":true,"abi":true,"views":2,"alignment":3,"status_flags":108,"using_gaze":true},
-        "frame":{"present_ms":10,"sr_enabled_ms":10,"sr_disabled_ms":12},
-        "apis":[{"evaluations":0},{"evaluations":10,"state":"Active","native_ms":2,"foveated_ms":1.25,"nr_full_ms":3,
-            "motion_width":2000,"motion_height":1600,"motion_space":"Output-resolution",
-            "crop":{"input_width":500,"input_height":400},"input_width":1000,"input_height":800}],
-        "nr_details":{"result":1,"output_width":2000,"output_height":1600,"processing_width":2000,"processing_height":1600,
-            "region_width":1000,"region_height":800,"region_x":100,"region_y":200},
-        "eye_calibration":{"enabled":true,"backend":"OpenVR","graphics_api":12,"status":"Ready, {mapped}","active_method":"Full crop search",
-            "corrections":7,"applied":9,"gpu_samples":2,"gpu_us":12.5,"left_view":"18446744073709551614","right_view":"42"}})";
-    text = render("Stereo / Gaze");
-    require(text.find("fixed fallback") == text.npos && text.find("manual fallback placement") == text.npos, "Healthy tracking reported as fallback");
-    require(text.find("Eye Tracking Ready: Yes") != text.npos, "Visible eye tracking readiness missing");
-    require(text.find("Automatic eye calibration (this session)") == text.npos &&
-        text.find("Mapping method") != text.npos &&
-        text.find("Recalibrate now") != text.npos && text.find("Recalibration") != text.npos,
-        "Calibration controls belong in Stereo / Gaze");
-    require(text.find("Eye tracking details") == text.npos && text.find("Corrections applied") == text.npos, "Tracking details belong in Diagnostics");
-    render("General"); text = render("General");
-    require(text.find("FPS: 100.0 game present")!=text.npos,"Header keeps game-present FPS available while FG is off");
-    require(text.find("Change menu key") != text.npos && text.find("DX11 -> DX12 transport") != text.npos &&
-        text.find("Use lower DLSS hook (DX12)") != text.npos && text.find("Runtime ready") != text.npos &&
-        text.find("DLSS hook change saved") != text.npos, "General controls and statuses missing");
-    const auto general_snapshot = state.snapshot;
-    for (const auto* status : {"Waiting for DLSS", "Not detected (game DLL)",
-            "Cached runtime loaded; use not observed", "Active (NVIDIA cached runtime)"}) {
-        state.snapshot = std::string("{\"nvidia_override_status\":\"") + status + "\"}";
-        render("General"); text = render("General");
-        require(text.find("NVIDIA DLSS override") != text.npos && text.find(status) != text.npos,
-            "General must show observed NVIDIA override status");
-    }
-    state.snapshot = general_snapshot;
-
-    render("DLSS-SR"); text = render("DLSS-SR");
-    require(text.find("Use lower DLSS hook (DX12)") == text.npos, "Hook selector should live in General");
-    require(text.find("Cosmetic only; no performance impact.") != text.npos, "SR roundness note missing");
-    require(text.find("Full DLSS: 2.000 ms") != text.npos, "GPU timing from the second API object");
-    require(text.find("Foveated FPS gain: +16.7 FPS (+20.0%)") != text.npos, "FPS gain must use the non-foveated FPS baseline");
-    require(text.find("Frame-time change: -2.00 ms (-16.7%)") != text.npos, "Frame-time change must use the non-foveated frame time baseline");
-    require(text.find("Foveated savings: 0.750 ms (37.5%)") != text.npos, "GPU savings must remain separate from FPS gain");
-    require(text.find("DLSS input: 1000 x 800") != text.npos, "Nested crop dimensions leaked into input dimensions");
-    require(text.find("Center input: 500 x 400 (25.0% of original) at 0,0") != text.npos, "Crop pixel percentage and origin missing");
-    require(text.find("Peripheral DLSS: Enabled (auto MV conversion)") != text.npos, "Motion-vector compatibility status missing");
-    require(text.find("Original peripheral DLSS") == text.npos,"Stereo must retain three DLSS timing rows");
-    state.snapshot=R"({"quad_views":{"active":true},"apis":[{"evaluations":0},{"evaluations":10,"native_ms":2,"native_peripheral_ms":0.8,"foveated_ms":1.25,"peripheral_ms":0.5}]})";
-    render("DLSS-SR");text=render("DLSS-SR");
-    require(text.find("Original DLSS: 2.000 ms")!=text.npos&&text.find("Original peripheral DLSS: 0.800 ms")!=text.npos&&
-        text.find("Foveated DLSS: 1.250 ms")!=text.npos&&text.find("Peripheral DLSS: 0.500 ms")!=text.npos,"Quad timing rows must use separate original/peripheral measurements");
-    state.snapshot=general_snapshot;
-    require(text.find("Full DLSS-NR call") == text.npos, "NR timings should not appear in SR");
-    render("DLSS-NR"); text = render("DLSS-NR");
-    require(text.find("Cosmetic only; no performance impact.") != text.npos, "NR roundness note missing");
-    require(text.find("Full DLSS-NR call: 3.000 ms") != text.npos, "NR timings belong in NR");
-    require(text.find("DLSS-NR region: 1000 x 800 (25.0% of original) at 100,200") != text.npos, "NR region comparison missing");
-    require(text.find("Last NGX result: 0x00000001") != text.npos, "NR result missing");
-    render("Diagnostics", false); text = render("Diagnostics", false);
-    require(text.find("Eye tracking details") != text.npos && text.find("Eye calibration diagnostics") != text.npos, "Diagnostic groups missing");
-    require(text.find("Corrections applied") == text.npos && text.find("Sample age") == text.npos, "Detailed diagnostics should start collapsed");
-    require(text.find("10.00 ms (100.0 FPS)") != text.npos && text.find("D3D12: Active") != text.npos &&
-        text.find("Ready, {mapped}") != text.npos && text.find("Frame generation") != text.npos,
-        "Diagnostics summary reports frame time, SR, eye mapping and FG without opening groups");
-    require(text.find("Performance overlay") < text.find("Summary") && text.find("Alt+P") != text.npos &&
-        text.find("Summary") < text.find("Report an issue...") && text.find("Report an issue...") < text.find("Eye tracking details") &&
-        text.find("Copy diagnostic snapshot") != text.npos, "Diagnostics leads with the overlay controls, then summary, support actions and detail groups");
-    render("Diagnostics"); text = render("Diagnostics");
-    require(text.find("Corrections applied: 7") != text.npos, "Calibration counters missing");
-    require(text.find("Automatic eye calibration (this session)") == text.npos &&
-        text.find("Recalibrate now") == text.npos, "Diagnostics must not contain calibration controls");
-    require(text.find("Ready, {mapped}") != text.npos, "Quoted diagnostic braces parsed as structure");
-    require(text.find("18446744073709551614") != text.npos, "Calibration view identity lost integer precision");
-    const auto activity_snapshot = state.snapshot;
-    state.snapshot = R"({"gaze":{"views":4,"registered_views":4,"receiving_views":2,"evaluated_views":2,"never_evaluated_views":2},
-        "view_details_total":2,"view_details":[
-            {"id":"18446744073709551614","generation":1,"activity":"Never evaluated","evaluation_calls":0,"last_evaluation_age_ms":null,"api":"Unknown","eye":"Unassigned","mapping":"Unassigned","region":"Unknown"},
-            {"id":"42","generation":2,"activity":"Receiving calls","evaluation_calls":14922,"last_evaluation_age_ms":8,"api":"DX11","eye":"Left","mapping":"Calibrated","region":"Unknown","input_width":1756,"input_height":1648,"output_width":3024,"output_height":2836}]})";
-    render("Diagnostics"); text = render("Diagnostics");
-    require(text.find("Registered handles: 4") != text.npos && text.find("Receiving calls (last 2 seconds): 2") != text.npos &&
-        text.find("Never evaluated: 2") != text.npos && text.find("Active stereo views") == text.npos,
-        "Registered handles must be distinguished from evaluated views");
-    require(text.find("18446744073709551614") != text.npos && text.find("Evaluation calls: 14922") != text.npos &&
-        text.find("Input: 1756 x 1648 | Output: 3024 x 2836") != text.npos && text.find("Focus/periphery: Unknown") != text.npos,
-        "Per-view activity must retain IDs, actual work, dimensions and unknown regions");
-    state.snapshot = activity_snapshot;
-    // Cover slower/equal modes and incomplete baselines without inventing a
-    // percentage or confusing percentage FPS gain with frame-time savings.
-    for (const auto& sample : {std::pair{
-            R"({"frame":{"sr_disabled_ms":10,"sr_enabled_ms":12}})",
-            "Foveated FPS gain: -16.7 FPS (-16.7%)"},
-            {R"({"frame":{"sr_disabled_ms":10,"sr_enabled_ms":10}})", "Foveated FPS gain: +0.0 FPS (+0.0%)"},
-            {R"({"frame":{"sr_disabled_ms":0,"sr_enabled_ms":10}})", "Foveated FPS gain: Not sampled yet"},
-            {R"({"frame":{"sr_disabled_ms":10,"sr_enabled_ms":0}})", "Foveated FPS gain: Not sampled yet"},
-            {R"({"frame":{}})", "Foveated FPS gain: Not sampled yet"}}) {
-        state.snapshot = sample.first;
-        render("DLSS-SR"); text = render("DLSS-SR");
-        require(text.find(sample.second) != text.npos, "Incorrect SR on/off comparison for slower, equal or unsampled frames");
-    }
-    state.snapshot = R"({"apis":[{}, {"reconstruction_feature":13}]})";
-    state.draft.rr_center_preset = 6; state.draft.rr_peripheral_preset = 4;
-    state.draft.peripheral_dlaa_enabled = true;
-    render("DLSS-SR"); text = render("DLSS-SR");
-    require(text.find("Center RR preset") != text.npos && text.find("Peripheral RR preset") != text.npos,
-        "Standalone preset menus did not switch to RR");
-    require(text.find("Fix motion-vector blur") == text.npos, "RR exposed SR-only compatibility copies");
-    state.snapshot = R"({"apis":[{}, {"reconstruction_feature":1}]})";
-    render("DLSS-SR"); text = render("DLSS-SR");
-    require(text.find("Center RR preset") == text.npos && text.find("Center preset") != text.npos,
-        "Standalone preset menus did not return to SR");
-    require(text.find("Fix motion-vector blur") != text.npos &&
-        text.find("(Use if preset causes blurriness)") != text.npos, "Motion blur checkbox or usage note missing");
-    state.draft.enabled = false;
-    state.draft.nr_enabled = false;
-    state.snapshot = R"({"gaze":{"layer":false,"views":2,"alignment":0}})";
-    require(render("Stereo / Gaze").find("no active OpenXR layer") == std::string::npos, "Inactive features should not report tracking failure");
-    state.draft.nr_enabled = true;
-    require(render("Stereo / Gaze").find("no active OpenXR layer") != std::string::npos, "NR-only foveation still requires tracking warnings");
-    state.draft.center_mode=FoveationCenterMode::fixed;state.draft.auto_stereo_alignment=true;
-    state.draft.nr_processing_order=NrProcessingOrder::universal;
-    state.snapshot=R"({"gaze":{"layer":true,"views":2,"alignment":0},"nr_details":{"universal":{"layer_reporting":true,"projection_alignment":true}}})";
-    require(render("Stereo / Gaze").find("no usable projection or eye mapping")==std::string::npos,
-        "Direct Universal alignment must not warn that missing DLSS eye mapping caused manual fallback");
-    state.snapshot=R"({"gaze":{"layer":true,"views":2,"alignment":0},"nr_details":{"universal":{"layer_reporting":false,"projection_alignment":true}}})";
-    require(render("Stereo / Gaze").find("no usable projection or eye mapping")!=std::string::npos,
-        "Stale Universal alignment diagnostics cannot suppress the manual fallback warning");
-    // Menus follow the runtime's shared game DLSS state; hidden settings keep their values.
-    {
-        const auto saved_draft=state.draft;const auto saved_snapshot=state.snapshot;
-        state.draft.enabled=true;state.draft.fg.enabled=true;state.draft.fg.foveated=true;state.draft.fg.match_sr_region=true;
-        state.draft.fg.center_method=0;state.draft.fg.peripheral_method=1;state.draft.nr_enabled=true;state.draft.nr_foveated=true;
-        state.draft.nr_processing_order=NrProcessingOrder::before_upscaling;state.draft.auto_stereo_alignment=true;
-        state.snapshot=R"({"game_dlss":{"state":"intercepted"},"gaze":{"layer":true,"views":2,"alignment":0}})";
-        render("General");text=render("General");
-        require(text.find("Game DLSS: hooked, waiting for a DLSS call")!=text.npos,"Header shows the intercepted game DLSS state");
-        require(context->TabBars.GetByIndex(0)->Tabs.Size==6,"Intercepted game DLSS keeps the DLSS-SR tab");
-        state.snapshot=R"({"game_dlss":{"state":"not_used"},"gaze":{"layer":true,"views":2,"alignment":0}})";
-        render("General");render("General");text=render("General");
-        require(text.find("Game DLSS: not detected - DLSS-SR, DLSS-G and game-input options are hidden")!=text.npos,"Header names the hidden options");
-        require(context->TabBars.GetByIndex(0)->Tabs.Size==5,"DLSS-SR tab is hidden without game DLSS");
-        // Until the runtime's one-time switch arrives, the menu says what runs instead.
-        render("Frame Gen (Experimental)",false);text=render("Frame Gen (Experimental)",false);
-        require(text.find("Using Optiflow: DLSS-G needs game DLSS")!=text.npos&&
-            text.find("Using Optiflow: DLSS Vectors needs game DLSS")!=text.npos&&
-            text.find("Frame Generation inactive")==text.npos&&text.find("Choose Optiflow")==text.npos&&
-            text.find("DLSS-G preset")==text.npos&&text.find("Match DLSS-SR foveation region")!=text.npos&&
-            text.find("Shared region width")!=text.npos&&text.find("Shared transition width")!=text.npos,
-            "FG says a saved game-only method runs as Optiflow and keeps the shared region editable");
-        require(text.find("FG center method")!=text.npos&&text.find("Center optical flow preset")!=text.npos&&
-            text.find("Center optical flow vector grid")==text.npos&&text.find("FG periphery method")!=text.npos&&
-            text.find("Periphery optical flow preset")!=text.npos&&text.find("Periphery optical flow vector grid")==text.npos&&
-            state.draft.fg.center_method==cheeky_fg_dlss&&state.draft.fg.peripheral_method==cheeky_fg_dlss_vectors_simple,
-            "FG draws the Optiflow controls it runs before the switch lands and leaves the saved methods alone");
-        // Sharing needs FG on, Universal DLSS 5 (here the NR fallback) and NR motion estimation.
-        require(text.find("Center optical flow is shared with DLSS-NR")!=text.npos,"Shared center flow is noted while it applies");
-        render("DLSS-NR");text=render("DLSS-NR");
-        require(text.find("Using FG optical flow")!=text.npos&&text.find("NR optical flow preset")==text.npos,
-            "NR uses FG's flow while FG runs a fallback Optiflow center");
-        state.draft.fg.enabled=false;
-        render("Frame Gen (Experimental)",false);text=render("Frame Gen (Experimental)",false);
-        require(text.find("Center optical flow is shared with DLSS-NR")==text.npos&&text.find("Center optical flow preset")!=text.npos,
-            "With FG off the center flow is not shared, and FG keeps its flow settings");
-        render("DLSS-NR");text=render("DLSS-NR");
-        require(text.find("Frame Generation is off; DLSS-NR uses its own optical flow.")!=text.npos&&
-            text.find("NR optical flow preset")!=text.npos&&text.find("NR optical flow vector grid")==text.npos,
-            "With FG off NR shows its flow preset and hides the grid");
-        state.draft.fg.enabled=true;state.draft.nr_universal.motion=2;
-        render("Frame Gen (Experimental)",false);text=render("Frame Gen (Experimental)",false);
-        require(text.find("Center optical flow is shared with DLSS-NR")==text.npos,"Zero NR vectors share no flow");
-        state.draft.nr_universal.motion=0;state.draft.nr_enabled=false;
-        render("Frame Gen (Experimental)",false);text=render("Frame Gen (Experimental)",false);
-        require(text.find("Center optical flow is shared with DLSS-NR")==text.npos,"NR off shares no flow");
-        state.draft.nr_enabled=true;
-        render("DLSS-NR");text=render("DLSS-NR");
-        require(text.find("Applied at: Headset output (Universal DLSS 5) - Game, before upscaling needs game DLSS")!=text.npos&&
-            text.find("DLSS-NR inactive")==text.npos&&text.find("Apply at headset output")==text.npos&&
-            text.find("Depth convention")==text.npos&&
-            text.find("Motion scale X multiplier")==text.npos&&text.find("Use DLSS-SR size and shape")==text.npos,
-            "NR hides game inputs and says it runs at the headset output");
-        state.draft.fg.center_method=cheeky_fg_optical_flow;state.draft.fg.peripheral_method=cheeky_fg_optical_simple;
-        render("Frame Gen (Experimental)",false);text=render("Frame Gen (Experimental)",false);
-        require(text.find("Using Optiflow")==text.npos,"Switched FG methods need no note");
-        state.draft.nr_processing_order=NrProcessingOrder::universal;state.draft.nr_universal.motion=1;
-        render("DLSS-NR");text=render("DLSS-NR");
-        require(text.find("Applied at: Headset output (Universal DLSS 5)")!=text.npos&&
-            text.find("Inputs: optical flow motion vectors, flat depth.")!=text.npos&&text.find("Game DLSS depth")==text.npos,
-            "Universal DLSS 5 describes its fallback inputs without game DLSS");
-        render("Stereo / Gaze");text=render("Stereo / Gaze");
-        require(text.find("Mapping method")==text.npos&&text.find("Automatic stereo alignment")!=text.npos&&
-            text.find("Foveation center")!=text.npos,"Stereo / Gaze keeps gaze controls and hides DLSS eye mapping");
-        render("Diagnostics");text=render("Diagnostics");
-        require(text.find("Eye calibration diagnostics")==text.npos,"Calibration diagnostics are hidden without game DLSS");
-        state.snapshot=R"({"game_dlss":{"state":"unknown","fg_fallback":true,"nr_fallback":true,"notes":[{"text":"Using Optiflow this session: game DLSS was loaded before Cheeky attached"},{"text":"Applying DLSS-NR at Headset output this session: game DLSS was loaded before Cheeky attached"}]}})";
-        render("General");text=render("General");
-        require(text.find("Game DLSS: not detected (attached late) - DLSS-SR, DLSS-G and game-input options are hidden")!=text.npos,
-            "Late attachment is reported separately");
-        require(text.find("Using Optiflow this session: game DLSS was loaded before Cheeky attached")!=text.npos&&
-            text.find("Applying DLSS-NR at Headset output this session: game DLSS was loaded before Cheeky attached")!=text.npos,
-            "A late attach reports its session-only fallback");
-        // A game resolution the layer cannot pair hides only the game-data FG types.
-        state.draft.fg.center_method=cheeky_fg_dlss;state.draft.nr_processing_order=NrProcessingOrder::after_upscaling;
-        state.snapshot=R"({"game_dlss":{"state":"active","d3d12":true,"fg_fallback":true,"nr_fallback":false,"notes":[{"text":"Switched Frame Gen to Optiflow: game render resolution 1920x1080 differs from OpenXR eye resolution 2448x2448"}]},"apis":[{},{"creates":1}]})";
-        render("General");render("General");text=render("General");
-        require(text.find("game render resolution 1920x1080 differs from OpenXR eye resolution 2448x2448")!=text.npos&&
-            context->TabBars.GetByIndex(0)->Tabs.Size==6,"A resolution mismatch keeps DLSS-SR and shows its note");
-        render("Frame Gen (Experimental)",false);text=render("Frame Gen (Experimental)",false);
-        require(text.find("Using Optiflow: DLSS-G needs game DLSS")!=text.npos&&text.find("DLSS-G preset")==text.npos&&
-            text.find("Shared region width")==text.npos,"A resolution mismatch hides DLSS-G only");
-        render("DLSS-NR");text=render("DLSS-NR");
-        require(text.find("Applied at: Headset output")==text.npos,"A resolution mismatch does not move NR");
-        state.snapshot=R"({"game_dlss":{"state":"active","d3d11":false,"d3d12":true}})";
-        render("General");render("General");text=render("General");
-        require(text.find("Game DLSS: active (D3D12)")!=text.npos&&context->TabBars.GetByIndex(0)->Tabs.Size==6,
-            "Active game DLSS restores the DLSS-SR tab");
-        // The runtime's switch reaches the menu as an ordinary settings revision:
-        // the draft reloads it, and the menu never sends a method back.
-        static Settings live;static unsigned sets;static std::string game;
-        const OverlayRuntime fixture{1,
-            [](std::uint64_t,const char* command){if(std::string_view(command).find("\nset\n")!=std::string_view::npos)++sets;return true;},
-            [](char* output,std::uint32_t capacity){
-                const auto text="{\"game_dlss\":"+game+",\"settings\":"+settings_json(live)+"}";
-                return strcpy_s(output,capacity,text.c_str())==0;},"Test"};
-        live=state.draft;live.fg.enabled=true;live.fg.foveated=true;live.fg.match_sr_region=true;
-        live.fg.center_method=cheeky_fg_dlss;live.fg.peripheral_method=cheeky_fg_dlss_vectors_simple;
-        live.nr_enabled=true;live.nr_processing_order=NrProcessingOrder::before_upscaling;
-        game=R"({"state":"not_used","fg_fallback":true,"nr_fallback":true})";
-        ui_runtime=&fixture;sets=0;
-        state.next_snapshot=0;render("Frame Gen (Experimental)",false);
-        state.next_snapshot=0;text=render("Frame Gen (Experimental)",false);
-        require(state.draft.fg.center_method==cheeky_fg_dlss&&text.find("Center optical flow preset")!=text.npos&&
-            text.find("Periphery optical flow preset")!=text.npos&&text.find("Using Optiflow: DLSS-G needs game DLSS")!=text.npos&&sets==0,
-            "Before the switch lands the menu draws Optiflow from the reloaded draft and sends nothing");
-        live.fg.center_method=cheeky_fg_optical_flow;live.fg.peripheral_method=cheeky_fg_optical_simple;
-        live.nr_processing_order=NrProcessingOrder::universal;
-        game=R"({"state":"not_used","fg_fallback":true,"nr_fallback":true,"notes":[{"text":"Switched Frame Gen to Optiflow: DLSS-G and DLSS Vectors need game DLSS"}]})";
-        state.next_snapshot=0;render("Frame Gen (Experimental)",false);
-        state.next_snapshot=0;text=render("Frame Gen (Experimental)",false);
-        require(state.draft.fg.center_method==cheeky_fg_optical_flow&&state.draft.fg.peripheral_method==cheeky_fg_optical_simple&&
-            state.draft.nr_processing_order==NrProcessingOrder::universal&&text.find("Using Optiflow")==text.npos&&
-            text.find("Switched Frame Gen to Optiflow: DLSS-G and DLSS Vectors need game DLSS")!=text.npos&&
-            text.find("Center optical flow preset")!=text.npos&&sets==0,
-            "The draft reloads the runtime's switch, keeps only its note and echoes nothing");
-        ui_runtime=&runtime;
-        state.draft=saved_draft;state.snapshot=saved_snapshot;
-        render("General");render("General");
-    }
     // Physical polling must not release a VR trigger between controller events.
     input.window = reinterpret_cast<HWND>(1);
     input.enabled = true; input.open = true;
@@ -488,7 +130,7 @@ void test_ui_diagnostics() {
     require(!io.MouseDown[0], "Controller release was not applied");
     test_foreground = nullptr;
     ImGui::DestroyContext(context);
-    std::puts("PASS: overlay snapshot parsing, GPU diagnostics, calibration and gaze/alignment warnings");
+    std::puts("PASS: controller and desktop pointer arbitration");
 }
 unsigned snapshots{}, game_keys{}, game_button_down{}, game_button_up{};
 unsigned game_pointer_messages{};
@@ -506,7 +148,7 @@ void pointer_checkbox_hook(ImGuiContext*, ImGuiContextHook*) {
 Settings settings;
 bool snapshot(char* output, std::uint32_t capacity) {
     ++snapshots;
-    const auto text = "{\"message\":\"Overlay regression fixture\",\"settings\":" + settings_json(settings) + "}";
+    const auto text = "{\"protocol\":1,\"ready\":true,\"game_dlss\":{\"state\":\"active\"},\"message\":\"Overlay regression fixture\",\"settings\":" + settings_json(settings) + "}";
     return strcpy_s(output, capacity, text.c_str()) == 0;
 }
 unsigned setting_commands{};
@@ -752,7 +394,7 @@ int main(int argc, char** argv) {
     if(argc==2 && std::strcmp(argv[1],"--vulkan-layer")==0)return run_vulkan_overlay_tests(true);
     if(argc==2 && std::strcmp(argv[1],"--vulkan")==0)return run_vulkan_overlay_tests();
     try {
-        if (argc == 2 && std::strcmp(argv[1], "--ui") == 0) { test_ui_diagnostics(); return 0; }
+        if (argc == 2 && std::strcmp(argv[1], "--input") == 0) { test_pointer_input(); return 0; }
         if (argc == 2 && std::strcmp(argv[1], "--shared11") == 0) { test_shared_menu11(); return 0; }
         bool dx11{}, hdr10{}, scrgb{}; std::string capture_path;
         for (int i = 1; i < argc; ++i) {
@@ -913,9 +555,14 @@ int main(int argc, char** argv) {
         // Real menu -> real input queue -> command protocol -> settings snapshot.
         // Record item bounds only; do not directly set UI state or synthesize a
         // successful command. Include the game's warp in each mouse click batch.
+        const auto control_position = [](const char* id) {
+            ImVec2 target;
+            if (!overlay_test_menu_control(id, target.x, target.y))
+                throw std::runtime_error(std::string("Menu control not rendered: ") + id);
+            return target;
+        };
         const auto click_control = [&](const char* label) {
-            require(control_positions.contains(label), "Real menu control not rendered");
-            const auto target = control_positions.at(label);
+            const auto target = control_position(label);
             const auto cursor = ImGui::GetIO().MousePos;
             queue_raw_motion(*raw_input, LONG(std::lround(target.x-cursor.x)), LONG(std::lround(target.y-cursor.y)));
             draw(); draw();
@@ -927,23 +574,20 @@ int main(int argc, char** argv) {
             test_mouse_down[0] = false; draw(); draw();
         };
         draw(); draw();
-        const auto hook_before = settings.d3d12_lower_hook;
-        const auto commands_before = setting_commands;
-        click_control("D3D12LowerHook");
-        require(settings.d3d12_lower_hook != hook_before && setting_commands > commands_before,
-            "Actual General checkbox must send and apply runtime setting");
-        click_control("DLSS-SR");
+        click_control("tab-1");
         const auto enabled_before = settings.enabled;
+        const auto commands_before = setting_commands;
         click_control("Enabled");
-        require(settings.enabled != enabled_before, "Actual DLSS-SR checkbox must change runtime setting");
+        require(settings.enabled != enabled_before && setting_commands > commands_before,
+            "The Upscaling switch must change the runtime setting");
         const auto enabled_after_mouse = settings.enabled;
-        const auto xr_target = control_positions.at("Enabled");
+        const auto xr_target = control_position("Enabled");
         raw_input->desktop_pointer_tick = 0;
         CheekyOpenXRMenuSetPointer(xr_target.x, xr_target.y, false, true); draw(); draw();
         CheekyOpenXRMenuSetPointer(xr_target.x, xr_target.y, true, true); draw(); draw();
         CheekyOpenXRMenuSetPointer(xr_target.x, xr_target.y, false, true); draw(); draw();
         require(settings.enabled != enabled_after_mouse, "Actual controller click must change runtime setting");
-        std::puts("PASS: real General/SR tabs and settings commands with warped mouse and XR pointer");
+        std::puts("PASS: F8 menu navigation and settings commands with warped mouse and XR pointer");
         auto* focus_input = attach_input(window.value);
         test_foreground = nullptr;
         SendMessageW(window.value, WM_KILLFOCUS, 0, 0);
