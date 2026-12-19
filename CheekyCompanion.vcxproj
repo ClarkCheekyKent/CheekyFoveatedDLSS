@@ -7,6 +7,7 @@
   <ItemGroup>
     <ClCompile Include="companion\main.cpp" />
     <ClCompile Include="companion\ui\canvas.cpp" />
+    <ClCompile Include="companion\screen_text.cpp" />
     <ClCompile Include="uevr\settings_io.cpp" />
     <ClCompile Include="src\settings.cpp" />
     <ClCompile Include="src\foveation.cpp" />

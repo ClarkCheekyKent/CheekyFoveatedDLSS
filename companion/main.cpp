@@ -11,7 +11,7 @@
 #include "support.hpp"
 #include "native_vr.hpp"
 #include "updates.hpp"
-#include "auto_inject.hpp"
+#include "auto_inject_run.hpp"
 #include "../uevr/support_bundle.hpp"
 #include <commdlg.h>
 #include <dwmapi.h>
@@ -35,7 +35,7 @@ constexpr wchar_t window_class[] = L"CheekyCompanion";
 constexpr UINT worker_message = WM_APP + 1, download_message = WM_APP + 2, show_message = WM_APP + 3, launch_message = WM_APP + 4,
     finding_message = WM_APP + 5, check_message = WM_APP + 6, report_message = WM_APP + 7, layer_message = WM_APP + 8,
     progress_message = WM_APP + 9, license_message = WM_APP + 10, look_message = WM_APP + 11, update_message = WM_APP + 12,
-    opencomposite_message = WM_APP + 13, uevr_message = WM_APP + 14, native_vr_message = WM_APP + 15;
+    opencomposite_message = WM_APP + 13, uevr_message = WM_APP + 14, native_vr_message = WM_APP + 15, auto_message = WM_APP + 16;
 
 // What a game's files say about it.
 struct Details {
@@ -70,6 +70,16 @@ struct AutoInjectSetup {
     std::size_t caret{};
     std::wstring problem; // Why Done did not close the page.
 };
+// Auto Inject at work after Launch, or how it ended.
+struct AutoRun {
+    std::wstring executable;
+    std::shared_ptr<std::atomic<bool>> cancel;
+    unsigned id{};
+    cheeky::companion::auto_inject::Progress progress;
+    bool finished{};
+    bool busy() const { return !finished; }
+};
+struct AutoMessage { unsigned id; cheeky::companion::auto_inject::Progress progress; };
 struct Report { bool issue{}; CheekyRuntimeHost host{}; SupportZip zip; std::string error; };
 struct NativeVrResult { std::filesystem::path program; NativeVrChange change{}; DWORD error{}; std::wstring forget; };
 
@@ -111,6 +121,8 @@ struct App : View {
     bool looking_at_uevr{}, uevr_asked{};
     std::unique_ptr<UevrSetup> uevr_setup; // Its page is open.
     std::unique_ptr<AutoInjectSetup> auto_setup; // Its page is open.
+    std::optional<AutoRun> auto_run;
+    unsigned auto_runs{};
 
     App() : View(window_canvas) {}
     void redraw() override { InvalidateRect(window, nullptr, FALSE); }
@@ -345,15 +357,19 @@ void add_game() {
 // It would start in SteamVR.
 bool not_ready(const Game& game) { return !game.native_vr && !game.pid && game.enabled && game.uevr.empty() && app.details[game.executable].dlss.vr.needs_opencomposite(); }
 bool starting(const std::wstring& executable) { return app.launching == executable && GetTickCount64() - app.launched < 45000; }
-void launch_game(const std::wstring& executable) {
-    if (starting(executable)) return;
+// Asks where the game is when that is not known. False: not found.
+bool locate_game(const std::wstring& executable) {
     std::error_code error;
     if (const auto known = known_path(executable); known.empty() || !std::filesystem::exists(known, error)) {
         const auto path = choose_file((L"Where is " + executable + L"?").c_str(), L"Programs (*.exe)\0*.exe\0", executable);
-        if (path.empty()) return;
-        if (lower(path.filename().wstring()) != executable) { fail("That is a different program. Use Add game for it."); return; }
+        if (path.empty()) return false;
+        if (lower(path.filename().wstring()) != executable) { fail("That is a different program. Use Add game for it."); return false; }
         remember_path(path);
     }
+    return true;
+}
+void launch_game(const std::wstring& executable) {
+    if (starting(executable) || !locate_game(executable)) return;
     app.launching = executable; app.launched = GetTickCount64();
     app.redraw();
     std::thread([executable, window = app.window] {
@@ -1602,8 +1618,59 @@ float draw_auto_setup(float x, float y, float width) {
     draw_buttons(entries, places);
     return places.back().bottom() + 10;
 }
+bool auto_running(const std::wstring& executable) { return app.auto_run && app.auto_run->executable == executable && app.auto_run->busy(); }
+// Launch in a UEVR game with Auto Inject on. False: it is off, so Launch does as always.
+bool start_auto_inject(const Game& game) {
+    if (game.uevr.empty()) return false;
+    auto plan = ai::load(game.executable);
+    if (!plan.enabled) return false;
+    if (app.auto_run && app.auto_run->busy()) {
+        if (app.auto_run->executable != game.executable) MessageBoxW(app.window, L"Auto Inject is still at work for another game. Wait for it, or stop it there first.", L"Cheeky Companion", MB_ICONINFORMATION);
+        return true;
+    }
+    app.auto_run.reset();
+    if (const auto wrong = ai::problem(plan); !wrong.empty()) { open_auto_setup(game, false); app.auto_setup->problem = wrong; return true; }
+    if (!locate_game(game.executable)) return true;
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    const unsigned id = ++app.auto_runs;
+    app.auto_run = AutoRun{game.executable, cancel, id, {ai::Stage::launching, 0, {}}, false};
+    app.redraw();
+    std::thread([executable = game.executable, plan = std::move(plan), cancel, id, window = app.window] {
+        ai::run(executable, plan, *cancel, [&](ai::Progress progress) {
+            auto message = std::make_unique<AutoMessage>(AutoMessage{id, std::move(progress)});
+            if (PostMessageW(window, auto_message, 0, reinterpret_cast<LPARAM>(message.get()))) message.release();
+        });
+    }).detach();
+    return true;
+}
+void receive_auto(std::unique_ptr<AutoMessage> message) {
+    if (!app.auto_run || app.auto_run->id != message->id) return; // From one that was replaced.
+    auto& run = *app.auto_run;
+    run.progress = std::move(message->progress);
+    using enum ai::Stage;
+    const auto stage = run.progress.stage;
+    run.finished = stage == done || stage == already || stage == failed || stage == gave_up || stage == cancelled;
+    if (stage == done || stage == cancelled) app.auto_run.reset(); // The badge says Live once Cheeky answers in the game.
+    app.redraw();
+}
+// One or two words for the badge beside Launch.
+std::wstring auto_word(const AutoRun& run) {
+    using enum ai::Stage;
+    switch (run.progress.stage) {
+    case launching: return L"Launching";
+    case reading: return L"Reading screen";
+    case key_sent: return L"Key sent";
+    case waiting: return L"Waiting " + std::to_wstring(run.progress.seconds) + L"s";
+    case injecting: return L"Injecting";
+    case already: return L"UEVR loaded";
+    case gave_up: return L"Gave up";
+    case failed: return L"Inject failed";
+    default: return {};
+    }
+}
 // The small part on the right of Launch, in UEVR games.
 void auto_inject_menu(const Game game, const Rect& anchor) { // A copy: the list can change while the menu is open.
+    if (app.auto_run && !app.auto_run->busy()) app.auto_run.reset();
     auto plan = ai::load(game.executable);
     const auto menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING, 1, plan.enabled ? L"Disable Auto Inject" : L"Enable Auto Inject");
@@ -1770,7 +1837,7 @@ void draw_topbar(float width) {
     canvas.fill({bar.x, bar.bottom() - 1, bar.w, 1}, {t::cream, .4F});
     const auto* game = current_game();
     if (!game || app.uevr_setup || app.auto_setup) return;
-    const bool busy = starting(game->executable);
+    const bool working = auto_running(game->executable), busy = starting(game->executable) || working;
     const bool uevr = !game->uevr.empty();
     const float segment = uevr ? 30.F : 0.F; // Opens the Auto Inject menu.
     const std::wstring launch_label = game->pid ? L"" : busy ? L"Starting..." : L"Launch " + short_code(game->name);
@@ -1793,10 +1860,20 @@ void draw_topbar(float width) {
         canvas.text(label, t::launch, {r.x + (busy ? 18.F : 39.F), r.y, main.w, r.h}, ink);
         app.add_hit({main, "launch", [name = game->executable] {
             const auto* chosen = current_game();
-            if (chosen && chosen->executable == name && not_ready(*chosen) && !starting(name)) { app.asking = name; app.focus.clear(); app.redraw(); }
-            else launch_game(name);
+            if (auto_running(name)) return;
+            if (chosen && chosen->executable == name && not_ready(*chosen) && !starting(name)) { app.asking = name; app.focus.clear(); app.redraw(); return; }
+            if (chosen && chosen->executable == name && !starting(name)) {
+                const Game copy = *chosen; // The list can change while a dialog is open.
+                if (start_auto_inject(copy)) return;
+            }
+            launch_game(name);
         }}, t::radius);
-        if (uevr) {
+        if (uevr && working) { // Stops Auto Inject; the game stays.
+            canvas.fill({side.x, r.y + 9, 1, r.h - 18}, {t::line, .55F});
+            const float cx = side.x + side.w / 2 - 1, cy = r.y + r.h / 2;
+            for (const float d : {-1.F, 1.F}) canvas.line(cx - 4, cy - 4 * d, cx + 4, cy + 4 * d, app.over(side) ? t::text : t::muted, 1.6F);
+            app.add_hit({side, "launch-cancel", [] { if (app.auto_run) app.auto_run->cancel->store(true); app.redraw(); }}, t::radius);
+        } else if (uevr) {
             canvas.fill({side.x, r.y + 9, 1, r.h - 18}, {busy ? t::line : t::navy, .55F});
             const float cx = side.x + side.w / 2 - 1, cy = r.y + r.h / 2;
             canvas.polygon({D2D1::Point2F(cx - 4.5F, cy - 2.5F), D2D1::Point2F(cx + 4.5F, cy - 2.5F), D2D1::Point2F(cx, cy + 2.5F)}, ink);
@@ -1809,11 +1886,15 @@ void draw_topbar(float width) {
     }
     const bool live = app.status.reachable, silent = game->pid && app.loaded && !live && !app.status.detached;
     const bool steamvr = !live && not_ready(*game);
-    const std::wstring label = live ? L"Live" : silent ? L"Not answering" : steamvr ? L"Not ready" : game->enabled && !app.status.detached && !held_off(*game) ? L"Ready" : L"Off";
-    const auto color = live ? t::live : silent ? t::warning : game->enabled && !app.status.detached && !held_off(*game) ? t::accent : t::muted;
+    // Auto Inject says how far it got, until Cheeky answers in the game.
+    const auto* run = app.auto_run && app.auto_run->executable == game->executable && !live ? &*app.auto_run : nullptr;
+    const auto stage = run ? run->progress.stage : cheeky::companion::auto_inject::Stage::done;
+    const bool run_failed = run && (stage == cheeky::companion::auto_inject::Stage::failed || stage == cheeky::companion::auto_inject::Stage::gave_up);
+    const std::wstring label = run ? auto_word(*run) : live ? L"Live" : silent ? L"Not answering" : steamvr ? L"Not ready" : game->enabled && !app.status.detached && !held_off(*game) ? L"Ready" : L"Off";
+    const auto color = run_failed ? t::warning : run ? t::accent : live ? t::live : silent ? t::warning : game->enabled && !app.status.detached && !held_off(*game) ? t::accent : t::muted;
     const float w = canvas.measure(label, t::badge) + 16;
     if (right - w < x) return;
-    if (steamvr) {
+    if (steamvr && !run) {
         const Rect badge{right - w - 10, 20, w + 10, 26};
         canvas.fill(badge, t::alert_surface, 13);
         canvas.stroke(badge, t::alert, 1.5F, 13);
@@ -1870,7 +1951,14 @@ void draw() {
     else if (app.open_page == Page::diagnostics) bottom = draw_diagnostics(*selected, x, top, column);
     else bottom = app.draw_settings(x, top, column, app.open_page == Page::dlss5 || app.open_page == Page::frame_gen ? draw_file_card : nullptr);
     app.finish_page(bottom);
-    if (!app.uevr_setup) app.draw_failure(x, view.bottom() - 16, app.settings_width(column));
+    if (app.auto_run && app.auto_run->finished && !app.auto_run->progress.reason.empty() && selected && selected->executable == app.auto_run->executable && !app.auto_setup && !app.uevr_setup) {
+        // Why Auto Inject stopped, in the place of the usual failure line.
+        auto message = narrow(app.auto_run->progress.reason);
+        std::swap(message, app.message);
+        const bool failed = std::exchange(app.failed, true);
+        app.draw_failure(x, view.bottom() - 16, app.settings_width(column));
+        app.message = std::move(message); app.failed = failed;
+    } else if (!app.uevr_setup && !app.auto_setup) app.draw_failure(x, view.bottom() - 16, app.settings_width(column));
     app.draw_scrollbar();
     app.canvas.pop_clip();
     draw_topbar(width);
@@ -1991,6 +2079,7 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
     case opencomposite_message: composed(std::unique_ptr<std::string>(reinterpret_cast<std::string*>(lparam))); return 0;
     case native_vr_message: native_vr_changed(std::unique_ptr<NativeVrResult>(reinterpret_cast<NativeVrResult*>(lparam))); return 0;
     case uevr_message: receive_uevr(std::unique_ptr<UevrLook>(reinterpret_cast<UevrLook*>(lparam))); return 0;
+    case auto_message: receive_auto(std::unique_ptr<AutoMessage>(reinterpret_cast<AutoMessage*>(lparam))); return 0;
     case launch_message: launch_result(std::unique_ptr<std::wstring>(reinterpret_cast<std::wstring*>(lparam))); return 0;
     case finding_message: receive_finding(std::unique_ptr<Finding>(reinterpret_cast<Finding*>(lparam))); return 0;
     case check_message: receive_check(std::unique_ptr<Checked>(reinterpret_cast<Checked*>(lparam))); return 0;

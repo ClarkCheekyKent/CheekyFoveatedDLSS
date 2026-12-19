@@ -31,6 +31,7 @@ struct Handle {
     Handle(const Handle&) = delete;
     Handle& operator=(const Handle&) = delete;
     ~Handle() { if (value) CloseHandle(value); }
+    void reset(HANDLE h = nullptr) noexcept { if (value) CloseHandle(value); value = h == INVALID_HANDLE_VALUE ? nullptr : h; }
     explicit operator bool() const noexcept { return value != nullptr; }
 };
 struct Key {
