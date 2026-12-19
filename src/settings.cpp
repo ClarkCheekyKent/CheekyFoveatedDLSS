@@ -354,6 +354,7 @@ Settings universal_nr_settings() noexcept {
 }
 
 void set_native_vr_mode(bool on) noexcept { native_vr_mode.store(on, std::memory_order_release); }
+bool native_vr_mode_enabled() noexcept { return native_vr_mode.load(std::memory_order_acquire); }
 
 bool eye_identity_gpu_requested() noexcept {
     return processing_allowed.load(std::memory_order_acquire) && eye_identity_gpu.load(std::memory_order_acquire);

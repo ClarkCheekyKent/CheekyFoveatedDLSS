@@ -40,10 +40,6 @@ inline bool native_vr_file_exists(const std::filesystem::path& file) {
     return error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;
 }
 
-inline auto native_vr_payload(const std::filesystem::path& payload, const native_vr::Installation& install) {
-    return std::array{payload / L"NativeVR" / install.loader(), payload / L"Host" / native_vr::host_name, payload / L"Host" / native_vr::runtime_name};
-}
-
 inline DWORD change_native_vr_files(const std::filesystem::path& program, const std::filesystem::path& payload, NativeVrChange change) {
     const bool fresh = change == NativeVrChange::install, remove = change == NativeVrChange::remove;
     if (!program.is_absolute() || !valid_executable_name(program.filename().wstring()) || (fresh && !is_x64_file(program))) return ERROR_BAD_EXE_FORMAT;
@@ -56,11 +52,12 @@ inline DWORD change_native_vr_files(const std::filesystem::path& program, const 
     const auto installed = native_vr::read_installation(marker);
     if (!fresh && (!installed || !installed->matches(program))) return native_vr_file_exists(marker) ? ERROR_FILE_INVALID : ERROR_FILE_NOT_FOUND;
     if (fresh && native_vr_file_exists(marker)) return ERROR_ALREADY_EXISTS;
-    auto install = installed.value_or(native_vr::Installation{program.filename(), native_vr_file_exists(folder / L"dxgi.dll"), {}});
+    auto install = installed.value_or(native_vr::Installation{program.filename(), native_vr_file_exists(folder / L"dxgi.dll"), true, {}});
+    if (!remove && !install.shared_runtime) return ERROR_REVISION_MISMATCH;
     const auto files = install.files(folder);
     std::array<bool, 3> present{};
     if (!fresh) {
-        for (std::size_t i = 0; i < files.size(); ++i) {
+        for (std::size_t i = 0; i < install.file_count(); ++i) {
             if (!native_vr_file_exists(files[i])) continue;
             const auto flags = GetFileAttributesW(files[i].c_str());
             if (flags == INVALID_FILE_ATTRIBUTES) return last_error();
@@ -71,14 +68,25 @@ inline DWORD change_native_vr_files(const std::filesystem::path& program, const 
             present[i] = true;
         }
     } else {
-        for (const auto& file : files) if (native_vr_file_exists(file)) return ERROR_FILE_EXISTS;
+        if (native_vr_file_exists(files[0])) return ERROR_FILE_EXISTS;
+    }
+    std::filesystem::path source;
+    if (!remove) {
         if (payload.empty()) return ERROR_PATH_NOT_FOUND;
+        for (const auto* name : {native_vr::host_name, native_vr::runtime_name})
+            if (!native_vr_file_exists(payload / L"Host" / name)) return ERROR_MOD_NOT_FOUND;
+        source = payload / L"NativeVR" / install.loader();
+        if (!native_vr_file_exists(source)) return ERROR_MOD_NOT_FOUND;
+        if (!is_x64_file(source)) return ERROR_BAD_EXE_FORMAT;
+        install.hashes[0] = sha256(read_file(source));
+        if (install.hashes[0].empty()) return ERROR_FILE_INVALID;
+        if (installed && present[0] && installed->hashes[0] == install.hashes[0]) return ERROR_SUCCESS;
     }
     NativeVrStage stage;
     if (const auto error = stage.create(folder); error != ERROR_SUCCESS) return error;
     FileMoves moves;
     if (remove) {
-        for (std::size_t i = 0; i < files.size(); ++i)
+        for (std::size_t i = 0; i < install.file_count(); ++i)
             if (present[i] && !moves.move(files[i], stage.folder / files[i].filename())) return last_error();
         if (!moves.move(marker, stage.folder / native_vr::marker_name)) return last_error();
         moves.keep();
@@ -86,24 +94,15 @@ inline DWORD change_native_vr_files(const std::filesystem::path& program, const 
         return ERROR_SUCCESS;
     }
 
-    if (payload.empty()) return ERROR_PATH_NOT_FOUND;
-    const auto sources = native_vr_payload(payload, install);
-    for (std::size_t i = 0; i < files.size(); ++i) {
-        const auto staged = stage.folder / files[i].filename();
-        if (!native_vr_file_exists(sources[i])) return ERROR_MOD_NOT_FOUND;
-        if (!is_x64_file(sources[i])) return ERROR_BAD_EXE_FORMAT;
-        if (!CopyFileW(sources[i].c_str(), staged.c_str(), TRUE)) return last_error();
-        install.hashes[i] = sha256(read_file(staged));
-        if (install.hashes[i].empty()) return ERROR_FILE_INVALID;
-    }
-    if (installed && installed->hashes == install.hashes && std::ranges::all_of(present, [](bool exists) { return exists; })) return ERROR_SUCCESS;
+    const auto staged_loader = stage.folder / install.loader();
+    if (!CopyFileW(source.c_str(), staged_loader.c_str(), TRUE)) return last_error();
+    if (sha256(read_file(staged_loader)) != install.hashes[0]) return ERROR_FILE_INVALID;
     const auto staged_marker = stage.folder / native_vr::marker_name;
     {
         std::ofstream out(staged_marker);
         const auto name = install.executable.u8string();
-        out << "Cheeky Native VR 1\n" << std::string(name.begin(), name.end()) << '\n'
-            << (install.version_loader ? "version.dll\n" : "dxgi.dll\n");
-        for (const auto& hash : install.hashes) out << hash << '\n';
+        out << "Cheeky Native VR 2\n" << std::string(name.begin(), name.end()) << '\n'
+            << (install.version_loader ? "version.dll\n" : "dxgi.dll\n") << install.hashes[0] << '\n';
         out.close();
         if (!out) return ERROR_WRITE_FAULT;
     }
@@ -112,13 +111,10 @@ inline DWORD change_native_vr_files(const std::filesystem::path& program, const 
         const auto backup = stage.folder / L"previous";
         if (!CreateDirectoryW(backup.c_str(), nullptr)) return last_error();
         stage.backup = backup;
-        for (std::size_t i = 0; i < files.size(); ++i)
-            if (present[i] && !moves.move(files[i], backup / files[i].filename())) return last_error();
+        if (present[0] && !moves.move(files[0], backup / install.loader())) return last_error();
         if (!moves.move(marker, backup / native_vr::marker_name)) return last_error();
     }
-    for (std::size_t i = 1; i < files.size(); ++i)
-        if (!moves.move(stage.folder / files[i].filename(), files[i])) return last_error();
-    if (!moves.move(staged_marker, marker) || !moves.move(stage.folder / files[0].filename(), files[0])) return last_error();
+    if (!moves.move(staged_marker, marker) || !moves.move(staged_loader, files[0])) return last_error();
     moves.keep();
     return ERROR_SUCCESS;
 }
@@ -126,17 +122,16 @@ inline DWORD change_native_vr_files(const std::filesystem::path& program, const 
 // Keep paths independently of the selected game, its executable name, and the
 // current user's game list. Setup only uses this machine-wide list for batch maintenance.
 inline constexpr wchar_t native_vr_registry[] = L"Software\\CheekyFoveatedDLSS\\NativeVR";
-inline std::vector<std::filesystem::path> native_vr_registry_paths(HKEY root, const wchar_t* subkey) {
-    const bool tracked = root == HKEY_LOCAL_MACHINE;
+inline std::vector<std::filesystem::path> native_vr_registry_paths() {
     Key key;
-    if (RegOpenKeyExW(root, subkey, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key.value) != ERROR_SUCCESS) return {};
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, native_vr_registry, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key.value) != ERROR_SUCCESS) return {};
     std::vector<std::filesystem::path> paths;
     std::wstring name(16384, L'\0');
     for (DWORD index = 0;; ++index) {
         auto length = static_cast<DWORD>(name.size());
         const auto code = RegEnumValueW(key.value, index, name.data(), &length, nullptr, nullptr, nullptr, nullptr);
         if (code != ERROR_SUCCESS && code != ERROR_MORE_DATA) return paths;
-        if (code == ERROR_SUCCESS) paths.emplace_back(tracked ? std::wstring(name.data(), length) : registry_text(root, subkey, name.c_str()));
+        if (code == ERROR_SUCCESS) paths.emplace_back(std::wstring_view(name.data(), length));
     }
 }
 
@@ -207,8 +202,7 @@ inline DWORD install_native_vr(const std::filesystem::path& program, const std::
     return error;
 }
 
-inline DWORD refresh_native_vr(const std::filesystem::path& program, const std::filesystem::path& payload,
-                               const std::filesystem::path& previous = {}) {
+inline DWORD refresh_native_vr(const std::filesystem::path& program, const std::filesystem::path& payload) {
     if (!valid_executable_name(program.filename().wstring())) return ERROR_BAD_EXE_FORMAT;
     const NativeVrOperation operation;
     if (operation.error) return operation.error;
@@ -217,31 +211,19 @@ inline DWORD refresh_native_vr(const std::filesystem::path& program, const std::
     if (const auto error = lock_native_vr_directories(folder, directories); error != ERROR_SUCCESS) return error;
     const auto installed = native_vr::read_installation(native_vr::marker(folder));
     if (!installed || !installed->matches(program)) return ERROR_FILE_INVALID;
-    if (!previous.empty()) {
-        // A legacy path comes from the user's game history. Only adopt it if
-        // the recorded payload matches the previous installer files.
-        const auto sources = native_vr_payload(previous, *installed);
-        for (std::size_t i = 0; i < sources.size(); ++i) {
-            const auto bytes = read_file(sources[i]);
-            if (bytes.empty() || sha256(bytes) != installed->hashes[i]) return ERROR_FILE_INVALID;
-        }
-    }
+    if (!installed->shared_runtime) return ERROR_REVISION_MISMATCH;
     if (const auto error = track_native_vr(program); error != ERROR_SUCCESS) return error;
     return change_native_vr_files(program, payload, NativeVrChange::refresh);
 }
 
 inline bool native_vr_missing(DWORD error) { return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND; }
 
-inline DWORD refresh_installed_native_vr(const std::filesystem::path& payload, const std::filesystem::path& previous) {
+inline DWORD refresh_installed_native_vr(const std::filesystem::path& payload) {
     DWORD failed{};
-    for (const auto& program : native_vr_registry_paths(HKEY_LOCAL_MACHINE, native_vr_registry)) {
+    for (const auto& program : native_vr_registry_paths()) {
         const auto error = refresh_native_vr(program, payload);
         if (native_vr_missing(error)) untrack_native_vr(program);
-        else if (error != ERROR_SUCCESS) ++failed;
-    }
-    if (!previous.empty()) for (const auto& program : native_vr_registry_paths(HKEY_CURRENT_USER, paths_key)) {
-        if (!native_vr::manages(program) || native_vr_tracked(program)) continue;
-        if (refresh_native_vr(program, payload, previous) != ERROR_SUCCESS) ++failed;
+        else if (error != ERROR_SUCCESS && error != ERROR_REVISION_MISMATCH) ++failed;
     }
     return failed;
 }
@@ -279,7 +261,7 @@ inline DWORD remove_installed_native_vr(const std::filesystem::path& program) {
 
 inline DWORD remove_all_native_vr() {
     DWORD failed{};
-    for (const auto& program : native_vr_registry_paths(HKEY_LOCAL_MACHINE, native_vr_registry))
+    for (const auto& program : native_vr_registry_paths())
         if (remove_installed_native_vr(program) != ERROR_SUCCESS) ++failed;
     return failed;
 }

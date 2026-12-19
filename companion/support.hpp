@@ -186,15 +186,19 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
     if (missing) problems.push_back({L"The game's program is gone", L"It was moved or uninstalled: " + game.path.wstring()});
     if (!game.enabled) problems.push_back({L"Cheeky is off for this game", L"Turn it on, then start the game again.", Fix::turn_on});
     if (game.native_vr) {
-        const auto install = native_vr::read_installation(native_vr::marker(game.path.parent_path()));
-        const bool complete = install && std::ranges::all_of(install->files(game.path.parent_path()), [](const auto& file) {
-            std::error_code ignored;
-            return std::filesystem::is_regular_file(file, ignored);
-        });
-        if (complete) problems.push_back({L"Native VR proxy installed", L"Cheeky starts through the game's local loader. Refresh an older copy from this installation of Cheeky, or remove it to switch to OpenComposite.",
+        const auto install = native_vr::installation_for(game.path);
+        const bool legacy = install && !install->shared_runtime;
+        const bool complete = install && std::filesystem::is_regular_file(game.path.parent_path() / install->loader(), error);
+        if (legacy) problems.push_back({L"Older Native VR Proxy installed", L"Close the game and remove its older proxy here. Diagnostics will then show the setup options for this game. Your game settings will be kept.",
+            Fix::remove_native_vr});
+        else if (complete) problems.push_back({L"Native VR Proxy installed", L"The game's loader starts Cheeky from the shared installation. Remove the proxy here before switching to OpenComposite.",
             Fix::refresh_native_vr, {}, true, Fix::remove_native_vr});
-        else problems.push_back({L"Native VR proxy files are missing", L"A game update or file check may have removed them. Refresh the proxy to restore its files.",
+        else problems.push_back({L"Native VR Proxy loader is missing", L"A game update or file check may have removed it. Refresh the proxy to restore the loader.",
             Fix::refresh_native_vr, {}, false, Fix::remove_native_vr});
+        if (install && install->shared_runtime && (cheeky == layers.end() ||
+                !std::filesystem::is_regular_file(cheeky->manifest.parent_path() / L"Host" / native_vr::host_name, error) ||
+                !std::filesystem::is_regular_file(cheeky->manifest.parent_path() / L"Host" / native_vr::runtime_name, error)))
+            problems.push_back({L"The shared Cheeky runtime is missing", L"Run CheekyOpenXRSetup.exe to restore the files the Native VR Proxy loads."});
     } else if (game.vr.needs_opencomposite() && !uevr)
         problems.push_back({game.vr.only_steamvr() ? L"This game uses SteamVR, not OpenXR" : L"This game starts in SteamVR",
             openvr_setup_text(game.vr.can_install_native_vr()), Fix::opencomposite, {}, false,

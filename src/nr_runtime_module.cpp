@@ -1,6 +1,8 @@
 #include "nr_runtime_module.hpp"
 #include "runtime_search.hpp"
 #include "runtime.hpp"
+#include "settings.hpp"
+#include "../shared/native_vr_install.hpp"
 #include <cstddef>
 #include <cstring>
 #include <cwchar>
@@ -164,10 +166,13 @@ NrRuntimeModule load_nr_runtime_module() noexcept {
     static LayerDirectories installed;
     installed.refresh();
     static const auto shared = shared_runtime_directory();
+    std::array<wchar_t, 32768U> native_game_data{};
+    if (native_vr_mode_enabled() && slash && std::wcslen(executable.data()) + std::size(cheeky::native_vr::folder_name) < native_game_data.size())
+        swprintf_s(native_game_data.data(), native_game_data.size(), L"%s\\%s", executable.data(), cheeky::native_vr::folder_name);
     const auto loaded = load_runtime_library(L"nvngx_dlssnr.dll", cached.directory.data(), executable.data(),
         [](const wchar_t* path, DWORD error) {
             trace_event("DLSS-NR runtime search path=%ls error=%lu", path, static_cast<unsigned long>(error));
-        }, installed.layer.data(), installed.host.data(), shared.data());
+        }, installed.layer.data(), installed.host.data(), shared.data(), native_game_data.data());
     if (data_directory[0]) cached.directory = data_directory;
     cached.module = loaded.module;
     if (cached.module == nullptr) {

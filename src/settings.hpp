@@ -393,6 +393,7 @@ StereoOutputPlace note_stereo_view_output(std::uint64_t view_id, std::uint32_t o
 // Like current_settings(), without hiding Universal DLSS 5's NR.
 [[nodiscard]] Settings universal_nr_settings() noexcept;
 void set_native_vr_mode(bool enabled) noexcept;
+bool native_vr_mode_enabled() noexcept;
 [[nodiscard]] bool universal_nr_requested() noexcept;
 [[nodiscard]] Settings configured_settings() noexcept;
 void update_settings(const Settings& settings) noexcept;

@@ -20,15 +20,15 @@ inline std::array<wchar_t, 32768> shared_runtime_directory() noexcept {
     else wcscat_s(path.data(), path.size(), folder);
     return path;
 }
-// In this order: the shared copy, beside Cheeky, the OpenXR install folder and
-// last the game's own. Absolute module directories only; never consult the process working directory.
+// Search the shared copy, a Native VR game's Cheeky folder if provided, beside
+// Cheeky, the OpenXR install folder and last the game's own folder.
 inline RuntimeLibrarySearch load_runtime_library(const wchar_t* filename,
     const wchar_t* primary, const wchar_t* executable,
     void (*report)(const wchar_t*, DWORD) = nullptr,
     const wchar_t* layer = nullptr, const wchar_t* layer_host = nullptr,
-    const wchar_t* shared = nullptr) noexcept {
+    const wchar_t* shared = nullptr, const wchar_t* native_game_data = nullptr) noexcept {
     RuntimeLibrarySearch result;
-    const wchar_t* directories[]{shared, primary, layer, layer_host, executable};
+    const wchar_t* directories[]{shared, native_game_data, primary, layer, layer_host, executable};
     for (unsigned i = 0; i < std::size(directories); ++i) {
         const auto directory = directories[i];
         if (!directory || !*directory) continue;

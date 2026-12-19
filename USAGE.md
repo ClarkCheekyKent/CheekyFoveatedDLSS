@@ -122,17 +122,19 @@ with UEVR. They can be changed while the game runs or before it starts.
     `openvr_api.dll` from `openvr_api.dll_bak`. A game update or Steam file check
     can restore the original file. Switching from another OpenComposite build
     keeps that build as `openvr_api.dll_opencomposite`.
-  - **Install Native VR Proxy** keeps the game's VR runtime. Companion copies
-    the matching Cheeky runtime and one loader beside the executable, using
-    `version.dll` if `dxgi.dll` is occupied. The game has to load that DLL.
+  - **Install Native VR Proxy** keeps the game's VR runtime. Companion places
+    one loader beside the executable, using `version.dll` if `dxgi.dll` is
+    occupied. The game loads that DLL, which starts Cheeky from Setup's shared
+    runtime folder. Restart the game after updating Cheeky.
     **Diagnostics** also offers this option for native LibOVR games. Launch the
     game to connect live settings. The **Headset** page keeps eye calibration,
     and **DLSS 5** offers before and after game upscaling. Cheeky Frame Gen and
     Universal DLSS 5 are unavailable on this route. Close the game before
-    updating or uninstalling Cheeky. Setup refreshes managed copies, and
+    updating or uninstalling Cheeky. Setup refreshes managed loaders, and
     uninstalling Cheeky or removing the game from Companion removes the proxy.
-    In Diagnostics, **Refresh Native VR Proxy** repairs missing files or updates
-    an older copy. **Remove Native VR Proxy** removes it from the game.
+    If Diagnostics shows **Older Native VR Proxy installed**, choose **Remove
+    Native VR Proxy** before installing the replacement. Your game settings
+    are kept. Use **Refresh Native VR Proxy** to repair a missing loader.
   - To change routes, remove the Native VR Proxy or roll back OpenComposite
     first. Both routes use the same Companion game settings.
 - When it starts, Cheeky Companion asks GitHub whether there is a newer Cheeky, and

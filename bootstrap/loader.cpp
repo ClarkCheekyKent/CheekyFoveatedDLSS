@@ -1,5 +1,8 @@
 #include "loader.hpp"
+#include "../shared/companion.hpp"
+#include "../shared/native_vr_install.hpp"
 #include "../shared/runtime_host_api.hpp"
+#include "../standalone/host_api.hpp"
 
 #include <cwchar>
 
@@ -44,26 +47,35 @@ void enable_local_vulkan(HMODULE module) noexcept {
     if(!SetEnvironmentVariableW(variable,combined))report(L"Cheeky: could not activate the process-local Vulkan layer.\n");
 }
 
-DWORD WINAPI start_host(void*) noexcept {
-    g_inside_worker = true;
-    // Windows serializes thread startup against DllMain notifications. The
-    // thread is never waited for from an entry point, so host loading cannot
-    // run under the entry point's loader lock.
-    wchar_t path[32768]{};
-    const DWORD length = GetModuleFileNameW(g_module, path, ARRAYSIZE(path));
-    if (length == 0 || length >= ARRAYSIZE(path)) {
+bool load_host() {
+    namespace companion = cheeky::companion;
+    namespace native_vr = cheeky::native_vr;
+    const auto loader = companion::module_file(g_module);
+    if (loader.empty()) {
         report(L"Cheeky: cannot locate bootstrap DLL.\n");
-        InterlockedExchange(&g_state, 3);
-        return 0;
+        return false;
     }
-    wchar_t* filename = wcsrchr(path, L'\\');
-    constexpr wchar_t suffix[] = L"CheekyFoveatedDLSS\\CheekyFoveatedDLSSHost.dll";
-    if (filename == nullptr || static_cast<size_t>(filename + 1 - path) + ARRAYSIZE(suffix) > ARRAYSIZE(path)) {
-        report(L"Cheeky: bootstrap path is too long.\n");
-        InterlockedExchange(&g_state, 3);
-        return 0;
+    auto directory = loader.parent_path() / native_vr::folder_name;
+    std::filesystem::path config;
+    const auto marker = directory / native_vr::marker_name;
+    if (GetFileAttributesW(marker.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        const auto install = native_vr::read_installation(marker);
+        const auto program = companion::module_file();
+        if (!install || program.empty()) {
+            report(L"Cheeky: cannot read the Native VR Proxy installation.\n");
+            return false;
+        }
+        if (!install->matches(program) || !companion::opted_in(program.filename().wstring())) return true;
+        if (install->shared_runtime) {
+            const auto layer = companion::layer_directory();
+            config = companion::config_directory(program);
+            if (layer.empty() || !layer.is_absolute() || config.empty()) {
+                report(L"Cheeky: cannot locate the installed Native VR host or settings folder.\n");
+                return false;
+            }
+            directory = layer / L"Host";
+        }
     }
-    wcscpy_s(filename + 1, ARRAYSIZE(path) - static_cast<size_t>(filename + 1 - path), suffix);
 
     // The host imports dxgi.dll, so loading it binds "dxgi.dll" to System32.
     // Every later LoadLibrary("dxgi.dll") then returns that module, and a
@@ -82,22 +94,32 @@ DWORD WINAPI start_host(void*) noexcept {
         }
     }
 
-    // No current-working-directory or PATH search. The runtime and its private
-    // dependencies live beneath this loader.
-    HMODULE host = LoadLibraryExW(path, nullptr,
+    // The host and runtime are packaged together in the resolved directory.
+    const auto host = LoadLibraryExW((directory / native_vr::host_name).c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (host == nullptr) {
-        report(L"Cheeky: missing or unloadable CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll.\n");
-        InterlockedExchange(&g_state, 3);
-        return 0;
+        report(L"Cheeky: missing or unloadable CheekyFoveatedDLSSHost.dll.\n");
+        return false;
     }
 
-    using StartFn = bool (*)(unsigned);
-    const auto start = reinterpret_cast<StartFn>(GetProcAddress(host, "CheekyHost_Start"));
     // Retain the reference even on initialization failure. A host may already
     // have installed process-resident hooks before reporting its error.
-    const bool started = start != nullptr && start(static_cast<unsigned>(CheekyRuntimeHost::standalone));
-    if (!started) report(L"Cheeky: host initialization failed; see the Cheeky host log.\n");
+    if (!config.empty()) {
+        const auto start = reinterpret_cast<CheekyHostStartWithConfigFn>(GetProcAddress(host, "CheekyHost_StartWithConfig"));
+        return start && start(static_cast<unsigned>(CheekyRuntimeHost::native_vr), config.c_str());
+    }
+    const auto start = reinterpret_cast<CheekyHostStartFn>(GetProcAddress(host, "CheekyHost_Start"));
+    return start && start(static_cast<unsigned>(CheekyRuntimeHost::standalone));
+}
+
+DWORD WINAPI start_host(void*) noexcept {
+    g_inside_worker = true;
+    // Windows serializes thread startup against DllMain notifications. The
+    // thread is never waited for from an entry point, so host loading cannot
+    // run under the entry point's loader lock.
+    bool started{};
+    try { started = load_host(); } catch (...) {}
+    if (!started) report(L"Cheeky: host initialization failed. See the Cheeky host log.\n");
     InterlockedExchange(&g_state, started ? 2 : 3);
     return 0;
 }

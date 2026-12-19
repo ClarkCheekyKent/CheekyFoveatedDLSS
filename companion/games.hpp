@@ -21,6 +21,13 @@ struct Game {
     std::filesystem::path path; // Empty when never seen.
     std::filesystem::path uevr; // UEVR's folder for it, when it is played with UEVR.
     bool native_vr{};
+    bool legacy_native_vr{};
+
+    void read_native_vr() {
+        const auto install = cheeky::native_vr::installation_for(path);
+        native_vr = install.has_value();
+        legacy_native_vr = install && !install->shared_runtime;
+    }
 };
 
 inline std::wstring version_text(const std::filesystem::path& file, const wchar_t* field) {
@@ -192,7 +199,7 @@ inline std::vector<Game> list_games(const std::vector<std::wstring>& kept) {
     for (const auto& name : enabled_games()) add(name);
     for (const auto& name : uevr_games()) add(name);
     for (const auto& name : kept) add(name);
-    for (auto& game : games) game.native_vr = native_vr::manages(game.path);
+    for (auto& game : games) game.read_native_vr();
     std::erase_if(games, [](const Game& game) {
         if (!is_removed(game.executable)) return false;
         if (game.enabled) set_removed(game.executable, false); // Turned on again elsewhere, as in UEVR's menu.
@@ -214,7 +221,7 @@ inline std::filesystem::path find_nr(const std::filesystem::path& shared, const 
     std::error_code error;
     const auto host = layer.empty() ? layer : layer / L"Host";
     if (native) {
-        for (const auto& place : {shared, program.parent_path() / native_vr::folder_name, program.parent_path()})
+        for (const auto& place : {shared, program.parent_path() / native_vr::folder_name, host, layer, program.parent_path()})
             if (!place.empty() && std::filesystem::is_regular_file(place / nr_file, error)) return place / nr_file;
         return {};
     }

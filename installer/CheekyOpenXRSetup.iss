@@ -74,27 +74,22 @@ Filename: "{app}\CheekyCompanion.exe"; Flags: nowait runasoriginaluser skipifnot
 Root: HKLM64; Subkey: "SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit"; ValueType: dword; ValueName: "{app}\XR_APILAYER_CHEEKY_foveated_dlss.json"; ValueData: "0"; Flags: createvalueifdoesntexist uninsdeletevalue
 
 [Messages]
-WelcomeLabel2=This installs shared OpenXR support for Cheeky Foveated DLSS: DLSS frame generation, automatic stereo alignment, eye calibration and eye tracking.%n%nClose all games using Cheeky before installing or updating.%n%nThen turn your games on in Cheeky Companion, which this adds to the Start menu. For games you play with UEVR, press Set up for UEVR there. Games without an OpenXR or UEVR startup path use a per-game Cheeky Standalone loader.
+WelcomeLabel2=This installs shared support for Cheeky Foveated DLSS. Close all games using Cheeky before installing or updating.%n%nIf Companion Diagnostics shows an older Native VR Proxy for a game, remove it there before installing the replacement. The new proxy loads the shared runtime.%n%nOpen Cheeky Companion from the Start menu to enable Cheeky for your games or set it up for UEVR.
 FinishedLabel=Cheeky OpenXR support is installed.%n%nOpen Cheeky Companion from the Start menu to enable Cheeky for your game. If the game is already running, restart it to load Cheeky. Press F8 in a standalone OpenXR game to open the Cheeky menu.
 
 [Code]
-procedure SavePreviousPayload(const Folder, FileName: String);
+function HasTrackedNativeVR: Boolean;
 var
-  Source, Target: String;
+  Proxies: TArrayOfString;
 begin
-  Source := ExpandConstant('{app}\') + Folder + '\' + FileName;
-  Target := ExpandConstant('{tmp}\PreviousNativeVR\') + Folder + '\' + FileName;
-  if FileExists(Source) and ForceDirectories(ExtractFileDir(Target)) then
-    if not FileCopy(Source, Target, False) then
-      Log('Could not save previous Native VR payload file ' + Source);
+  Result := RegGetValueNames(HKLM64, 'Software\CheekyFoveatedDLSS\NativeVR', Proxies) and (GetArrayLength(Proxies) > 0);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ExitCode: Integer;
-  Proxies: TArrayOfString;
 begin
-  if (CurUninstallStep = usUninstall) and RegGetValueNames(HKLM64, 'Software\CheekyFoveatedDLSS\NativeVR', Proxies) and (GetArrayLength(Proxies) > 0) then begin
+  if (CurUninstallStep = usUninstall) and HasTrackedNativeVR then begin
     if not Exec(ExpandConstant('{app}\CheekyCompanion.exe'), '--native-vr remove-all', ExpandConstant('{app}'),
         SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then begin
       Log('Native VR Proxy removal returned ' + IntToStr(ExitCode));
@@ -108,15 +103,9 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   ExitCode: Integer;
 begin
-  if CurStep = ssInstall then begin
-    SavePreviousPayload('NativeVR', 'dxgi.dll');
-    SavePreviousPayload('NativeVR', 'version.dll');
-    SavePreviousPayload('Host', 'CheekyFoveatedDLSSHost.dll');
-    SavePreviousPayload('Host', 'CheekyFoveatedDLSSRuntime.dll');
-  end;
-  if CurStep = ssPostInstall then begin
+  if (CurStep = ssPostInstall) and HasTrackedNativeVR then begin
     if not Exec(ExpandConstant('{app}\CheekyCompanion.exe'),
-        '--native-vr refresh-all "' + ExpandConstant('{tmp}\PreviousNativeVR') + '"', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then begin
+        '--native-vr refresh-all', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then begin
       Log('Native VR Proxy refresh returned ' + IntToStr(ExitCode));
       SuppressibleMsgBox('Setup could not update some Native VR Proxy files. Close any games using Cheeky and run Setup again. Check the game''s Diagnostics page if the problem continues.', mbError, MB_OK, IDOK);
     end;

@@ -332,7 +332,7 @@ template<class T> bool load(HMODULE dll,const char* name,T& out) {
 
 bool start_host(std::uint32_t host,bool vulkan,const wchar_t* config_directory=nullptr) {
     try {
-        if (config_directory ? host!=layer_host || !*config_directory : host!=static_cast<std::uint32_t>(CheekyRuntimeHost::standalone)) return false;
+        if (config_directory ? (host!=layer_host && host!=native_host) || !*config_directory : host!=static_cast<std::uint32_t>(CheekyRuntimeHost::standalone)) return false;
         HMODULE resident{};
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
                 reinterpret_cast<LPCWSTR>(&start_host),&resident)) return false;
