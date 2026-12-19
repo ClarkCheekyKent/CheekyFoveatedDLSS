@@ -111,7 +111,7 @@ inline std::uint64_t dlss_stamp(const std::filesystem::path& executable) {
     const auto program = std::filesystem::last_write_time(executable, error).time_since_epoch().count();
     if (error) return 0;
     const auto folder = std::filesystem::last_write_time(executable.parent_path(), error).time_since_epoch().count();
-    constexpr std::uint64_t format = 5; // Of what is kept.
+    constexpr std::uint64_t format = 6; // Of what is kept.
     return error ? 0 : format + static_cast<std::uint64_t>(program) * 31 + static_cast<std::uint64_t>(folder) + std::hash<std::wstring>{}(lower(executable.wstring()));
 }
 inline constexpr wchar_t switched_value[] = L"OpenCompositeSwitched", installed_value[] = L"OpenCompositeInstalled";
@@ -165,6 +165,7 @@ inline DlssFiles game_dlss(const std::filesystem::path& executable, bool again, 
         }
         kept.vr.game = dlss_flag(executable.filename().wstring(), L"OpenVrGame");
         kept.vr.openxr = dlss_flag(executable.filename().wstring(), L"OpenXrToo");
+        kept.vr.libovr = dlss_flag(executable.filename().wstring(), L"LibOvrGame");
         kept.vr.managed = dlss_flag(executable.filename().wstring(), L"OpenVrManaged");
         read_openvr(kept, executable);
         if (there) return kept;
@@ -182,6 +183,7 @@ inline DlssFiles game_dlss(const std::filesystem::path& executable, bool again, 
     RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"OpenVr", REG_SZ, copies.c_str(), static_cast<DWORD>((copies.size() + 1) * sizeof(wchar_t)));
     set_dlss_flag(executable.filename().wstring(), L"OpenVrGame", result.vr.game);
     set_dlss_flag(executable.filename().wstring(), L"OpenXrToo", result.vr.openxr);
+    set_dlss_flag(executable.filename().wstring(), L"LibOvrGame", result.vr.libovr);
     set_dlss_flag(executable.filename().wstring(), L"OpenVrManaged", result.vr.managed);
     // A search that ran out of time is not repeated until something changes or the user asks.
     set_dlss_flag(executable.filename().wstring(), L"Incomplete", result.state == GameDlss::unknown);

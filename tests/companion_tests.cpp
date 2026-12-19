@@ -827,7 +827,10 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         require(!uses(programs / "flat.exe", found.copies).game && !uses(programs / "old.exe", found.copies).game && !uses(shooter, {}).game,
             "Not a flat game that only has the file, or a 32-bit one");
         const auto both = uses(programs / "both.exe", found.copies);
-        require(both.game && both.openxr && !both.only_steamvr(), "A game that knows both starts in SteamVR");
+        require(both.game && both.openxr && !both.only_steamvr() && !both.can_install_native_vr(), "A game that knows both can use OpenXR");
+        write(programs / "oculus.exe", binary("LibOVRRT64_1.dll"));
+        require(uses(programs / "oculus.exe", {}).can_install_native_vr(), "A LibOVR game can use the native VR proxy without SteamVR files");
+        require(uses(programs / "both.exe", {}).openxr, "OpenXR support is detected without SteamVR files");
         write(root / "Unity" / "Shooter.exe", binary("stub")); write(root / "Unity" / "Shooter_Data" / "Plugins" / openvr_file, valve);
         require(uses(root / "Unity" / "Shooter.exe", {root / "Unity" / "Shooter_Data" / "Plugins" / openvr_file}).only_steamvr(), "Unity keeps it in its data folder");
         write(second / "openxr_loader.dll", "");
@@ -854,11 +857,12 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
             "A native SteamVR game offers both ways to start Cheeky");
         require(problems[0].title == L"This game uses SteamVR, not OpenXR", "It has no OpenXR");
         setup.vr.openxr = true;
-        require(find_problems(setup, fine)[0].title == L"This game starts in SteamVR", "Or it has, but SteamVR comes first");
+        problems = find_problems(setup, fine);
+        require(problems[0].title == L"This game starts in SteamVR" && problems[0].fix == Fix::opencomposite && problems[0].also == Fix::none,
+            "A dual-mode game that starts in SteamVR does not offer the native VR proxy");
         setup.vr.game = setup.vr.openxr = false;
         problems = find_problems(setup, fine);
-        require(problems.size() == 1 && problems[0].harmless && problems[0].fix == Fix::install_native_vr && problems[0].also == Fix::opencomposite,
-            "A game that only has the file can choose either setup if it starts in SteamVR");
+        require(problems.empty(), "A leftover OpenVR file is not evidence of native SteamVR use");
         setup.vr.seen = true;
         require(setup.vr.needs_opencomposite() && !find_problems(setup, fine)[0].harmless, "Once SteamVR was in it, it is a problem again");
         setup.vr.works = true;

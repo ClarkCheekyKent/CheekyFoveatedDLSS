@@ -190,7 +190,8 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
     } else if (game.vr.needs_opencomposite() && !uevr)
         problems.push_back({game.vr.only_steamvr() ? L"This game uses SteamVR, not OpenXR" : L"This game starts in SteamVR",
             L"The OpenXR layer can't start Cheeky here. Choose a local proxy to keep native VR, or use OpenComposite to switch to OpenXR for Frame Gen and Universal DLSS 5.",
-            Fix::install_native_vr, {}, false, Fix::opencomposite});
+            game.vr.can_install_native_vr() ? Fix::install_native_vr : Fix::opencomposite, {}, false,
+            game.vr.can_install_native_vr() ? Fix::opencomposite : Fix::none});
     else if (game.vr.installed && game.vr.other && !game.vr.managed && !uevr)
         problems.push_back({L"Another OpenComposite is installed", L"Cheeky can load with it, but it is not the build made to work with Cheeky. Switching keeps the other one as openvr_api.dll_opencomposite, so you can roll back.",
             Fix::switch_opencomposite, {}, true, game.vr.can_roll_back ? Fix::roll_back : Fix::none});
@@ -201,8 +202,8 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
             (newer ? L"Version " + version_name(game.opencomposite) + L" is available. " : std::wstring{}) + L"It makes this game run on OpenXR. A game update or Steam's file check can undo that. Then install it again here.",
             newer ? Fix::update_opencomposite : back, {}, true, newer ? back : Fix::none});
     }
-    else if (game.vr.original && !game.vr.works && !game.vr.managed && !uevr)
-        problems.push_back({L"Does this game use native SteamVR?", L"The local proxy keeps SteamVR. OpenComposite switches compatible OpenVR games to OpenXR.", Fix::install_native_vr, {}, true, Fix::opencomposite});
+    else if (!missing && !game.path.empty() && !uevr && game.vr.can_install_native_vr())
+        problems.push_back({L"Native VR is available", L"The local proxy keeps the game's native VR runtime. Cheeky Frame Gen and Universal DLSS 5 require OpenXR.", Fix::install_native_vr, {}, true});
     if (!game.path.empty() && !game.native_vr) {
         const auto folder = game.path.parent_path();
         const auto files = old_cheeky(folder);

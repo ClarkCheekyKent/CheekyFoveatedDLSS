@@ -504,7 +504,7 @@ DWORD change_native_vr(const std::filesystem::path& program, bool remove) {
     if (!remove) {
         if (!other_cheeky(program).empty()) return ERROR_ALREADY_EXISTS;
         const auto vr = game_dlss(program, false, {}).vr;
-        if (vr.installed || vr.managed) return ERROR_NOT_SUPPORTED;
+        if (!vr.can_install_native_vr() || !uevr_profile(program).empty()) return ERROR_NOT_SUPPORTED;
     }
     return change_native_vr_files(program, companion_directory(), remove);
 }
@@ -513,8 +513,8 @@ void start_native_vr(bool remove = false) {
     if (!game || game->path.empty() || app.composing) return;
     if (is_running(*game)) { MessageBoxW(app.window, L"Close the game first, then try again.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
     const auto& vr = app.details[game->executable].dlss.vr;
-    if (!remove && (vr.installed || vr.managed)) {
-        MessageBoxW(app.window, L"Roll back OpenComposite in Diagnostics before installing the Native VR Proxy.", L"Cheeky Companion", MB_ICONINFORMATION);
+    if (!remove && (!game->uevr.empty() || !vr.can_install_native_vr())) {
+        MessageBoxW(app.window, L"The Native VR Proxy is available for games detected using native SteamVR or LibOVR without OpenXR or UEVR.", L"Cheeky Companion", MB_ICONINFORMATION);
         return;
     }
     const auto program = game->path;
@@ -548,7 +548,7 @@ void native_vr_changed(std::unique_ptr<NativeVrResult> result) {
         check_setup();
         if (!result->remove && !enabled) MessageBoxW(app.window, L"Native VR Proxy installed. Turn the game on in Companion before launching it.", L"Cheeky Companion", MB_ICONINFORMATION);
     } else if (result->error != ERROR_CANCELLED) {
-        const std::wstring text = result->error == ERROR_NOT_SUPPORTED ? L"Roll back OpenComposite before installing the Native VR Proxy. This keeps the game's SteamVR runtime in place."
+        const std::wstring text = result->error == ERROR_NOT_SUPPORTED ? L"The Native VR Proxy is available for games detected using native SteamVR or LibOVR without OpenXR or UEVR."
             : result->error == ERROR_FILE_EXISTS || result->error == ERROR_ALREADY_EXISTS ? L"An existing loader or Cheeky installation uses these files. Remove it first or free one loader name. Other mods' files were kept."
             : result->error == ERROR_SHARING_VIOLATION || result->error == ERROR_USER_MAPPED_FILE ? L"Close the game before changing its loader."
             : result->remove && result->error == ERROR_FILE_INVALID ? L"A proxy file has changed since installation. Companion kept it. Check the game's folder before removing it."
@@ -785,8 +785,10 @@ float draw_steamvr(const Game& game, float x, float y, float width) {
     auto& canvas = app.canvas;
     const auto text = steamvr_text(game);
     const float room = width - 48, title_h = canvas.measure_height(cannot_load, t::hero_small, room), text_h = canvas.measure_height(text, t::body, room);
-    const Entry choices[]{{"native-vr", install_native_label, true, !app.composing, [] { start_native_vr(); }},
-        {"opencomposite", install_composite_label, false, !app.composing, [] { start_opencomposite(Fix::opencomposite); }}};
+    std::vector<Entry> choices;
+    if (app.details[game.executable].dlss.vr.can_install_native_vr())
+        choices.push_back({"native-vr", install_native_label, true, !app.composing, [] { start_native_vr(); }});
+    choices.push_back({"opencomposite", install_composite_label, choices.empty(), !app.composing, [] { start_opencomposite(Fix::opencomposite); }});
     const auto places = place_buttons(choices, x + 24, y + 40 + title_h + text_h, x + width - 24);
     const float height = places.back().bottom() + 20 - y;
     alert_panel({x, y, width, height});
@@ -1079,18 +1081,6 @@ float draw_help(const Game& game, float x, float y, float width) {
     return bottom + 36;
 }
 
-float draw_native_vr_setup(const Game& game, float x, float y, float width) {
-    const auto& vr = app.details[game.executable].dlss.vr;
-    if (game.path.empty() || game.native_vr || !game.uevr.empty() || vr.installed || vr.managed || (vr.original && !vr.works)) return y;
-    constexpr wchar_t text[] = L"Playing in native SteamVR or LibOVR? The OpenXR layer can't start Cheeky in these modes. A local proxy starts it with the game's VR runtime.";
-    const float room = width - 40, text_h = app.canvas.measure_height(text, t::detail, room);
-    const Rect button{x + 20, y + text_h + 26, app.button_width(install_native_label), t::control_height};
-    app.panel({x, y, width, button.bottom() - y + 14});
-    app.canvas.text(text, t::detail, {x + 20, y + 12, room, text_h + 4}, t::muted, Align::leading, true);
-    app.button("diagnostics-native-vr", button, install_native_label, false, [] { start_native_vr(); }, true, !app.composing);
-    return button.bottom() + 32;
-}
-
 float draw_diagnostics(const Game& game, float x, float y, float width) {
     const auto& page = app.info(Page::diagnostics);
     y = app.draw_header(page, x, y, width) + 4;
@@ -1103,7 +1093,6 @@ float draw_diagnostics(const Game& game, float x, float y, float width) {
     if (!side_by_side) left = app.draw_details(x, app.draw_details_switch(x, left, width), width);
     const float right_x = side_by_side ? x + left_w + 24 : x;
     float right = draw_problems(right_x, side_by_side ? y : left + 8, right_w);
-    right = draw_native_vr_setup(game, right_x, right, right_w);
     right = draw_help(game, right_x, right, right_w);
     right = draw_updates(right_x, app.draw_restore(right_x, right, right_w), right_w);
     if (!side_by_side) return right - 18;
@@ -1391,10 +1380,13 @@ void draw_question(float width, float height) {
     app.hits.clear();
     canvas.fill({0, 0, width, height}, {0x000000, .6F});
     const auto text = steamvr_text(*game) + L"\n\nLaunch anyway to play without Cheeky.";
-    const Entry actions[]{{"ask-native", install_native_label, true, !app.composing, [] { app.asking.clear(); start_native_vr(); app.redraw(); }},
-        {"ask-composite", install_composite_label, false, !app.composing, [] { app.asking.clear(); start_opencomposite(Fix::opencomposite); }},
+    const bool native = app.details[game->executable].dlss.vr.can_install_native_vr();
+    std::vector<Entry> actions;
+    if (native) actions.push_back({"ask-native", install_native_label, true, !app.composing, [] { app.asking.clear(); start_native_vr(); app.redraw(); }});
+    const Entry other_actions[]{{"ask-composite", install_composite_label, !native, !app.composing, [] { app.asking.clear(); start_opencomposite(Fix::opencomposite); }},
         {"ask-launch", L"Launch anyway", false, true, [name = game->executable] { app.asking.clear(); launch_game(name); }},
         {"ask-cancel", L"Cancel", false, true, [] { app.asking.clear(); app.redraw(); }}};
+    actions.insert(actions.end(), std::begin(other_actions), std::end(other_actions));
     const float w = std::min(width - 40, 680.F), room = w - 56, title_h = canvas.measure_height(cannot_load, t::hero_small, room), text_h = canvas.measure_height(text, t::body, room);
     const float bx = (width - w) / 2, button_y = 52 + title_h + text_h;
     const auto places = place_buttons(actions, bx + 28, button_y, bx + w - 28);

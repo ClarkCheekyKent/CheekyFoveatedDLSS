@@ -12,6 +12,7 @@ struct OpenVr {
     std::vector<std::filesystem::path> copies; // The game's own places for it, 64-bit. Not those of other mods.
     bool game{};                               // The program uses them.
     bool openxr{};                             // It knows OpenXR too. Unreal Engine 4 still tries SteamVR first.
+    bool libovr{};                             // The program uses the native Oculus runtime.
     // The rest is read again each time.
     bool original{}, installed{}, can_roll_back{};
     bool works{};                              // Played another way: with UEVR, or seen on OpenXR without SteamVR.
@@ -21,6 +22,9 @@ struct OpenVr {
     FileVersion version{};                     // Of Cheeky's build, if it is a release.
     bool needs_opencomposite() const { return (game || seen) && original && !works && !managed; }
     bool only_steamvr() const { return game && !openxr; }
+    bool can_install_native_vr() const {
+        return !openxr && !works && !installed && !managed && ((game && original) || seen || libovr);
+    }
     bool operator==(const OpenVr&) const = default;
 };
 
@@ -104,12 +108,14 @@ inline void add_usual_openvr(OpenVr& vr, const std::filesystem::path& folder, co
 // Unity's program is only a stub, and its plugins are in a folder named after it.
 inline void read_program(OpenVr& vr, const std::filesystem::path& program) {
     vr.game = false;
-    if (vr.copies.empty() || !is_x64_file(program)) return;
+    vr.libovr = false;
+    if (!is_x64_file(program)) return;
     const auto data = lower((program.parent_path() / (program.stem().wstring() + L"_Data")).wstring()) + L'\\';
     vr.game = std::any_of(vr.copies.begin(), vr.copies.end(), [&](const auto& file) { return lower(file.wstring()).starts_with(data); });
-    const auto found = names_in(program, {"openvr_api", "openxr_loader", "xrNegotiateLoaderRuntimeInterface"});
-    vr.game = vr.game || found[0];
+    const auto found = names_in(program, {"openvr_api", "openxr_loader", "xrNegotiateLoaderRuntimeInterface", "LibOVRRT64", "ovr_Initialize"});
+    vr.game = vr.game || (!vr.copies.empty() && found[0]);
     vr.openxr = vr.openxr || found[1] || found[2];
+    vr.libovr = found[3] || found[4];
 }
 // When SteamVR last started in the program, by the log that it writes for each. 0: never.
 inline std::uint64_t steamvr_time(const std::filesystem::path& logs, const std::filesystem::path& program) {
