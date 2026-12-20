@@ -26,6 +26,7 @@ struct Numbers {
     CheekyPerformanceOverlayLoadV1 load;
     Dlss5RunState dlss5{};
     RunState frame_gen{};
+    bool fg_optiflow_fallback{};       // Status label on the headset card.
     std::vector<Pass> passes;          // Only those in use.
 };
 inline constexpr std::size_t shown_frames = 150;

@@ -835,6 +835,19 @@ extern "C" __declspec(dllexport) void __cdecl CheekyFG_ReleasePair(CheekyFgPair*
     if(p->lease)p->lease->Release();p->lease=nullptr;
 }
 
+extern "C" __declspec(dllexport) bool __cdecl CheekyFG_UsingOptiflowFallbackV1() noexcept {
+    using namespace cheeky::foveated_dlss;
+    const auto requested = configured_settings().fg;
+    if (!requested.enabled || !cheeky_fg_needs_guides(requested.center_method, requested.peripheral_method, requested.foveated))
+        return false;
+    const auto effective = current_settings().fg;
+    if (!effective.enabled) return false;
+    // Vulkan selects image-only methods in the runtime. Direct3D keeps the
+    // requested methods armed and switches inside the OpenXR presenter.
+    return cheeky_fg_image_only(effective.center_method, effective.peripheral_method, effective.foveated) ||
+        fg_guide_state() == CheekyFgGuideState::unavailable;
+}
+
 namespace cheeky::foveated_dlss {
 CheekyFgStatus fg_status() noexcept {
     CheekyFgStatus status;

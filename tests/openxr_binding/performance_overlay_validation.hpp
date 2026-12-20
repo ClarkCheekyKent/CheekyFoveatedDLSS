@@ -17,6 +17,27 @@ void numbers() {
     check(image.pixels[0] >> 24 == 0x80 && (image.pixels[0] & 255) > 0x50 && (image.pixels[0] & 255) < 0x68 && image.pixels[1] == 0xFF302010, "Premultiplied in linear light, red first");
 }
 
+void fallback_label() {
+    using namespace cheeky::performance_card;
+    const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+    {
+        Painter painter(nullptr);
+        auto n = summarize({22.2F}, 22.2);
+        n.frame_gen = RunState::running;
+        n.headset_fps = 90;
+        n.dlss5 = Dlss5RunState::waiting;
+        for (const auto mode : {PerformanceOverlayMode::compact, PerformanceOverlayMode::detailed, PerformanceOverlayMode::full}) {
+            Image normal, fallback;
+            n.fg_optiflow_fallback = false;
+            check(painter.paint(n, mode, normal, {}), "Overlay with the saved method");
+            n.fg_optiflow_fallback = true;
+            check(painter.paint(n, mode, fallback, {}) && normal.width == fallback.width && normal.height == fallback.height &&
+                normal.pixels != fallback.pixels, "Show the Optiflow fallback in every overlay size");
+        }
+    }
+    if (com) CoUninitialize();
+}
+
 struct Fake {
     ComPtr<ID3D12Device> device12; ComPtr<ID3D12CommandQueue> queue; ComPtr<ID3D11Device> device11;
     std::unordered_map<std::uint64_t, std::vector<ComPtr<IUnknown>>> chains;
@@ -200,6 +221,10 @@ void pictures(const std::filesystem::path& folder, const wchar_t* layer) {
     const ViewResolutions quad{{{1680, 1800}, {1728, 1800}, {2400, 2240}, {2400, 2240}}};
     save(L"full.png", n, PerformanceOverlayMode::full, quad); save(L"full-empty.png", none, PerformanceOverlayMode::full);
     save(L"compact.png", n, PerformanceOverlayMode::compact, quad); save(L"detailed.png", n, PerformanceOverlayMode::detailed, stereo); save(L"detailed-empty.png", none, PerformanceOverlayMode::detailed);
+    n.fg_optiflow_fallback = true;
+    save(L"compact-fallback.png", n, PerformanceOverlayMode::compact, quad);
+    n.dlss5 = Dlss5RunState::waiting;
+    save(L"detailed-fallback.png", n, PerformanceOverlayMode::detailed, stereo);
     n.headset_fps = 0; n.budget_ms = 11.1; n = [&] { auto m = summarize(frames, 11.1); m.load = n.load; return m; }(); n.load.gpu_busy = 99;
     save(L"behind.png", n, PerformanceOverlayMode::detailed);
 }
@@ -263,5 +288,5 @@ void resolutions() {
     frame.layerCount = 1;
     check(!submitted_resolutions(&frame)[0].width, "A frame with only a quad layer has no scene resolution");
 }
-void run() { numbers(); costs(); resolutions(); headset(11); headset(12); }
+void run() { numbers(); fallback_label(); costs(); resolutions(); headset(11); headset(12); }
 }

@@ -146,6 +146,9 @@ DWORD WINAPI work(void* module) {
                 const auto wanted = reinterpret_cast<CheekyFgControlFn>(GetProcAddress(runtime, "CheekyFG_GetControl"));
                 using cheeky::performance_card::RunState;
                 if (wanted && wanted(&control) && control.enabled) numbers.frame_gen = generating && cadence.generated_fps > 1 ? RunState::running : RunState::waiting;
+                if (numbers.frame_gen == RunState::running)
+                    if (const auto fallback = reinterpret_cast<CheekyFgOptiflowFallbackFn>(GetProcAddress(runtime, "CheekyFG_UsingOptiflowFallbackV1")))
+                        numbers.fg_optiflow_fallback = fallback();
             }
             const auto tsc = __rdtsc();
             LARGE_INTEGER time{};
