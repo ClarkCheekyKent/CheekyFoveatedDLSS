@@ -468,6 +468,19 @@ extern "C" __declspec(dllexport) VkResult CheekyHost_VulkanPresent(const CheekyV
 extern "C" __declspec(dllexport) void CheekyHost_VulkanDestroy(VkDevice device,VkSwapchainKHR chain) {
     cheeky::standalone::overlay_vulkan_destroy(device,chain);
 }
+extern "C" __declspec(dllexport) long __cdecl CheekyOpenXRVulkanMenuPoll(
+    const CheekyVulkanMenuBinding* binding,VkExtent2D* extent) noexcept {
+    return started&&binding&&extent?cheeky::standalone::overlay_vulkan_menu_poll(*binding,*extent):S_FALSE;
+}
+extern "C" __declspec(dllexport) long __cdecl CheekyOpenXRVulkanMenuRender(
+    const void* session,VkImage image,VkFormat format,VkExtent2D extent) noexcept {
+    const cheeky::standalone::OverlayRuntime api{attachment,runtime_command,runtime_snapshot,host_name(),runtime_watch};
+    return cheeky::standalone::overlay_vulkan_menu_render(session,image,format,extent,api);
+}
+extern "C" __declspec(dllexport) void __cdecl CheekyOpenXRVulkanMenuRetire(
+    const void* session,VkImage image) noexcept {
+    cheeky::standalone::overlay_vulkan_menu_retire(session,image);
+}
 extern "C" __declspec(dllexport) bool CheekyHost_Snapshot(char* out,std::uint32_t capacity) {
     return started && runtime_snapshot && runtime_snapshot(out,capacity);
 }

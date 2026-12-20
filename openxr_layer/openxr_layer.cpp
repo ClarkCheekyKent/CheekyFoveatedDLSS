@@ -28,6 +28,7 @@
 #include "quad_publication.hpp"
 #include "quad_publication12.hpp"
 #include "../shared/openxr_menu_bridge.hpp"
+#include "../shared/vulkan_overlay_api.hpp"
 #include "../standalone/menu_backend.hpp"
 #include "menu_geometry.hpp"
 #include "performance_card.hpp"
@@ -574,12 +575,16 @@ struct SessionState {
     struct InputSample { XrAction action; XrPath path; XrStructureType type; ULONGLONG tick; unsigned rounds; };
     std::vector<InputSample> input_samples; // bounded, session-owned diagnostic throttle
     bool diagnostic_menu_visible{};
+    CheekyVulkanMenuBinding vulkan_menu_binding;
     struct Menu {
         XrSwapchain swapchain{XR_NULL_HANDLE};
         std::uint32_t acquired_index{};
         bool acquired{},waited{};
         std::vector<XrSwapchainImageD3D11KHR> images11;
         std::vector<XrSwapchainImageD3D12KHR> images12;
+        std::vector<XrSwapchainImageVulkanKHR> images_vk;
+        const void* vulkan_session{};
+        CheekyVulkanMenuRetire retire_vk{};
         Microsoft::WRL::ComPtr<ID3D11DeviceContext> convert_context11;
         Microsoft::WRL::ComPtr<ID3D11VertexShader> convert_vertex11;
         Microsoft::WRL::ComPtr<ID3D11PixelShader> convert_pixel11;
@@ -1242,6 +1247,8 @@ void destroy_menu(SessionState::Menu& menu, const Dispatch& dispatch) noexcept {
         }
         if(event)CloseHandle(event);
     }
+    if(menu.retire_vk)for(const auto& image:menu.images_vk)
+        if(image.image)menu.retire_vk(menu.vulkan_session,image.image);
     if (menu.swapchain != XR_NULL_HANDLE && dispatch.destroy_swapchain)
         static_cast<void>(dispatch.destroy_swapchain(menu.swapchain));
     menu = {};
@@ -1323,13 +1330,26 @@ bool initialize_menu(SessionState& session, const Dispatch& dispatch,
     create.faceCount = 1;
     create.arraySize = 1;
     create.mipCount = 1;
+    if(session.vulkan_menu_binding.session) {
+        create.usageFlags=XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT|XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        for(const auto candidate:{VK_FORMAT_R8G8B8A8_SRGB,VK_FORMAT_B8G8R8A8_SRGB,
+            VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_B8G8R8A8_UNORM}) {
+            if(std::find(formats.begin(),formats.end(),candidate)==formats.end())continue;
+            create.format=candidate;
+            if(XR_SUCCEEDED(dispatch.create_swapchain(session.session,&create,&menu.swapchain))) {
+                menu.target_format=candidate;
+                break;
+            }
+            menu.swapchain=XR_NULL_HANDLE;
+        }
+    }
     const DXGI_FORMAT candidates[]{static_cast<DXGI_FORMAT>(frame.format),
         DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
         DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
         DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R10G10B10A2_UNORM};
     // Prefer an exact copy, then a format in the same DXGI typeless family,
     // then a format that can receive the menu through a shader conversion.
-    for (unsigned pass{}; pass < 3 && menu.swapchain == XR_NULL_HANDLE; ++pass)
+    for (unsigned pass{}; !session.vulkan_menu_binding.session && pass < 3 && menu.swapchain == XR_NULL_HANDLE; ++pass)
         for (const auto candidate : candidates) {
             if ((pass == 0 && candidate != frame.format) ||
                 (pass == 1 && (candidate == frame.format ||
@@ -1353,8 +1373,9 @@ bool initialize_menu(SessionState& session, const Dispatch& dispatch,
     {
         char message[160]{};
         std::snprintf(message, sizeof(message),
-            "OpenXR menu: swapchain source format %u, target format %u, API D3D%u",
-            frame.format, menu.target_format, session.graphics_api);
+            "OpenXR menu: swapchain source format %u, target format %u, API %s",
+            frame.format, menu.target_format,
+            session.vulkan_menu_binding.session?"Vulkan":session.graphics_api==12?"D3D12":"D3D11");
         report_menu_diagnostic(message);
     }
     std::uint32_t count{};
@@ -1409,6 +1430,17 @@ bool initialize_menu(SessionState& session, const Dispatch& dispatch,
             session.menu_submission_disabled = true;
             report_menu_status(cheeky_xr_menu_copy_failed);
             destroy_menu(menu, dispatch); return false;
+        }
+    } else if(session.vulkan_menu_binding.session) {
+        const auto host=GetModuleHandleW(L"CheekyFoveatedDLSSHost.dll");
+        menu.retire_vk=host?reinterpret_cast<CheekyVulkanMenuRetire>(GetProcAddress(host,"CheekyOpenXRVulkanMenuRetire")):nullptr;
+        menu.vulkan_session=session.vulkan_menu_binding.session;
+        menu.images_vk.assign(count,{XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR});
+        if(!menu.retire_vk || XR_FAILED(dispatch.enumerate_swapchain_images(menu.swapchain,count,&count,
+            reinterpret_cast<XrSwapchainImageBaseHeader*>(menu.images_vk.data())))) {
+            report_menu_status(cheeky_xr_menu_image_failed);
+            destroy_menu(menu,dispatch);
+            return false;
         }
     } else { destroy_menu(menu, dispatch); return false; }
 
@@ -1669,7 +1701,8 @@ XrResult submit_menu_layers(const XrFrameEndInfo* info, SessionState& state,
     {
         std::lock_guard lock(state_mutex);
         const auto instance=instances.find(state.instance);
-        if(instance!=instances.end())update_menu_cursor_locked(state,instance->second.dispatch,info,live);
+        if(instance!=instances.end()&&!state.vulkan_menu_binding.session)
+            update_menu_cursor_locked(state,instance->second.dispatch,info,live);
     }
     if (presenter) {
         {
@@ -1699,14 +1732,93 @@ XrResult submit_menu_layers(const XrFrameEndInfo* info, SessionState& state,
     return result;
 }
 
+void stop_vulkan_menu(const SessionState& state) noexcept {
+    if(!state.vulkan_menu_binding.session)return;
+    const auto host=GetModuleHandleW(L"CheekyFoveatedDLSSHost.dll");
+    const auto retire=host?reinterpret_cast<CheekyVulkanMenuRetire>(GetProcAddress(host,"CheekyOpenXRVulkanMenuRetire")):nullptr;
+    if(retire)retire(state.vulkan_menu_binding.session,VK_NULL_HANDLE);
+}
+
+template <class EndFrame>
+XrResult submit_vulkan_menu_frame(const XrFrameEndInfo* info, const Dispatch& dispatch,
+    SessionState& state, EndFrame&& end) {
+    const auto host=GetModuleHandleW(L"CheekyFoveatedDLSSHost.dll");
+    if(!host)return end(info);
+    const auto poll=reinterpret_cast<CheekyVulkanMenuPoll>(GetProcAddress(host,"CheekyOpenXRVulkanMenuPoll"));
+    const auto render=reinterpret_cast<CheekyVulkanMenuRender>(GetProcAddress(host,"CheekyOpenXRVulkanMenuRender"));
+    if(!poll || !render)return end(info);
+    const auto keep_previous=[&] {
+        return state.cached_menu.swapchain?submit_menu_layers(info,state,false,state.cached_menu,end):end(info);
+    };
+    VkExtent2D extent{};
+    const auto status=poll(&state.vulkan_menu_binding,&extent);
+    if(status==E_PENDING)return keep_previous();
+    {
+        std::lock_guard lock(state_mutex);
+        state.diagnostic_menu_visible=status==S_OK;
+    }
+    if(status!=S_OK) {
+        state.menu.anchored=state.cached_menu.anchored=false;
+        state.menu_pointer_hand=-1;
+        state.menu_submission_disabled=false;
+        return end(info);
+    }
+    if(state.menu_submission_disabled || info->layerCount>=state.max_layers)return end(info);
+    CheekyOpenXRMenuFrame frame;
+    frame.width=extent.width;frame.height=extent.height;
+    frame.display_width=float(extent.width);frame.display_height=float(extent.height);
+    if(state.menu_recenter_time && info->displayTime>=state.menu_recenter_time) {
+        state.menu.anchored=state.cached_menu.anchored=false;
+        state.menu_recenter_time=0;
+    }
+    if(!initialize_menu(state,dispatch,frame,info->displayTime))return keep_previous();
+    auto& menu=state.menu;
+    menu.display_width=frame.display_width;menu.display_height=frame.display_height;
+    menu.cylinder=state.menu_cylinder_enabled;
+    menu.strips=1;
+    const auto pointer=reinterpret_cast<CheekyOpenXRMenuPointer>(GetProcAddress(host,"CheekyOpenXRVulkanMenuSetPointer"));
+    if(pointer) {
+        std::lock_guard lock(state_mutex);
+        send_menu_pointer(state,dispatch,info->displayTime,frame,pointer,&menu);
+    }
+    const auto available = poll_menu_image(menu, dispatch);
+    if (available == XR_TIMEOUT_EXPIRED) return keep_previous();
+    if (available != XR_SUCCESS || menu.acquired_index >= menu.images_vk.size()) {
+        char message[128]{};
+        std::snprintf(message, sizeof(message), "OpenXR Vulkan menu: image unavailable (%d, index %u)",
+            int(available), menu.acquired_index);
+        report_menu_diagnostic(message);
+        if(menu.waited)release_menu_image(menu,dispatch);
+        report_menu_status(cheeky_xr_menu_image_failed);
+        return keep_previous();
+    }
+    const auto rendered=render(state.vulkan_menu_binding.session,menu.images_vk[menu.acquired_index].image,
+        VkFormat(menu.target_format),extent);
+    if(rendered==E_PENDING)return keep_previous();
+    const auto released=release_menu_image(menu,dispatch);
+    if(rendered==S_FALSE)return end(info);
+    if(rendered!=S_OK || XR_FAILED(released)) {
+        state.menu_submission_disabled=true;
+        report_menu_status(rendered==S_OK?cheeky_xr_menu_image_failed:cheeky_xr_menu_copy_failed);
+        return end(info);
+    }
+    std::swap(state.menu,state.cached_menu);
+    state.menu.pose=state.cached_menu.pose;
+    state.menu.size=state.cached_menu.size;
+    state.menu.anchored=state.cached_menu.anchored;
+    return submit_menu_layers(info,state,false,state.cached_menu,end);
+}
+
 template <class EndFrame>
 XrResult submit_menu_frame(const XrFrameEndInfo* info, const Dispatch& dispatch,
     SessionState& state, const bool presenter, EndFrame&& end) {
     // Quad sessions reach the runtime as stereo after composition.
     if (!info || !state.running ||
-        (state.view_configuration != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO && !state.quad_capture) ||
-        (state.graphics_api != 11 && state.graphics_api != 12))
+        (state.view_configuration != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO && !state.quad_capture))
         return end(info);
+    if(state.vulkan_menu_binding.session)
+        return submit_vulkan_menu_frame(info,dispatch,state,end);
+    if(state.graphics_api!=11 && state.graphics_api!=12)return end(info);
     const auto keep_previous = [&] {
         return state.cached_menu.swapchain ? submit_menu_layers(info, state, presenter, state.cached_menu, end) : end(info);
     };
@@ -3078,6 +3190,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
             if (session_it->second.instance == instance) {
                 destroy_menu(session_it->second.menu, dispatch);
                 destroy_menu(session_it->second.cached_menu, dispatch);
+                stop_vulkan_menu(session_it->second);
                 destroy_menu(session_it->second.cursor_menu, dispatch);
                 destroy_menu(session_it->second.performance_card.next, dispatch);
                 destroy_menu(session_it->second.performance_card.shown, dispatch);
@@ -3230,6 +3343,11 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
         }
         log_startup("Runtime queue: %s%s\n", reason, priority && !order ? "; creation failed, runtime keeps the game's queue" : "");
     }
+    // Capture the app window before a runtime creates its in-process preview.
+    HWND app_window = GetForegroundWindow();
+    DWORD app_pid{};
+    if (app_window) GetWindowThreadProcessId(app_window, &app_pid);
+    if (app_pid != GetCurrentProcessId()) app_window = nullptr;
     auto result = instance_state->dispatch.create_session(instance, order ? &swapped_info : info, session);
     if (order && XR_FAILED(result)) {
         log_startup("Runtime queue: session creation failed with the layer queue (%d); retrying with the game's queue\n", static_cast<int>(result));
@@ -3270,7 +3388,12 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
             session_state.graphics_api = 11;
             session_state.graphics_device = reinterpret_cast<const XrGraphicsBindingD3D11KHR*>(binding)->device;
         }
-        if (binding->type == XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR) session_state.graphics_api = 100;
+        if(binding->type==XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR) {
+            const auto& vulkan=*reinterpret_cast<const XrGraphicsBindingVulkanKHR*>(binding);
+            session_state.graphics_api=100;
+            session_state.vulkan_menu_binding={*session,vulkan.instance,vulkan.physicalDevice,vulkan.device,
+                vulkan.queueFamilyIndex,vulkan.queueIndex,app_window};
+        }
         if (binding->type == XR_TYPE_GRAPHICS_BINDING_D3D12_KHR) {
             session_state.graphics_api = 12;
             session_state.graphics_device = reinterpret_cast<const XrGraphicsBindingD3D12KHR*>(binding)->device;
@@ -3316,7 +3439,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
     // leaves the handle null, which silently disables gaze in xrLocateViews
     // for the whole session. The gaze and menu aim spaces are created by
     // create_post_attach_spaces_locked from the two attach routes instead.
-    if (session_state.graphics_api == 11 || session_state.graphics_api == 12) {
+    if (session_state.graphics_api == 11 || session_state.graphics_api == 12 || session_state.vulkan_menu_binding.session) {
         std::lock_guard lock(state_mutex);
         const auto found = instances.find(instance);
         if (found != instances.end()) found->second.menu_graphics_enabled = true;
@@ -3355,6 +3478,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
         dispatch = instance_it->second.dispatch;
         destroy_menu(session_it->second.menu, dispatch);
         destroy_menu(session_it->second.cached_menu, dispatch);
+        stop_vulkan_menu(session_it->second);
         destroy_menu(session_it->second.cursor_menu, dispatch);
         destroy_menu(session_it->second.performance_card.next, dispatch);
         destroy_menu(session_it->second.performance_card.shown, dispatch);
