@@ -90,6 +90,9 @@ inline Status read_status(std::string_view snapshot, bool details = false) {
     status.native_vr = json_text(json_member(snapshot, "host")) == "native_vr";
     status.message = json_text(json_member(snapshot, "message"));
     status.dlss5 = json_text(json_member(snapshot, "nr"));
+    const auto settings = json_member(snapshot, "settings");
+    if (const auto api = stats::vulkan_game_nr(snapshot, settings); stats::flag(settings, "NrEnabled") && !api.empty())
+        status.dlss5 = stats::vulkan_nr_running(api, settings) ? "Running" : "Waiting for a compatible DLSS frame";
     const auto game_dlss = json_member(snapshot, "game_dlss");
     status.game_dlss = json_text(json_member(game_dlss, "state"));
     status.d3d12_dlss = json_member(game_dlss, "d3d12") == "true";
@@ -155,7 +158,6 @@ inline Status read_status(std::string_view snapshot, bool details = false) {
     status.dlss5_stats = dlss5_stats(snapshot);
     if (details) status.details = detailed_stats(snapshot);
     // The same parser as the settings file, so unknown keys are dropped.
-    const auto settings = json_member(snapshot, "settings");
     status.settings = settings_values(Settings{});
     for (auto& [key, value] : status.settings)
         if (const auto raw = json_member(settings, key); !raw.empty()) value = parse_number(raw);

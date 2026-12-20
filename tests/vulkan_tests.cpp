@@ -314,6 +314,19 @@ int run_vulkan_tests(bool real, bool integration) {
             VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.commandBufferCount=1;submit.pCommandBuffers=&cmd;
             require(reinterpret_cast<PFN_vkQueueSubmit>(observed(device,"vkQueueSubmit"))(queue,1,&submit,VK_NULL_HANDLE)==VK_SUCCESS,"submit");
             require(load<PFN_vkQueueWaitIdle>("vkQueueWaitIdle")(queue)==VK_SUCCESS,"wait for test readback");
+            if(!integration && props[family].timestampValidBits && (frame==4 || frame==6)) {
+                const auto sr=vulkan_gpu_timings()[static_cast<std::size_t>(VulkanGpuPass::foveated_sr)];
+                require(sr.focus_ms>0 && sr.ms+1e-6>=sr.focus_ms+sr.periphery_ms,"focus and periphery must fit in the same SR call");
+                if(frame==4) {
+                    require(sr.periphery_ms>0,"peripheral DLAA must have its own GPU timestamp");
+                    std::printf("PASS Vulkan SR split (ms): focus %.4f, periphery %.4f, total %.4f\n",sr.focus_ms,sr.periphery_ms,sr.ms);
+                }else require(sr.periphery_ms==0,"a call without DLAA must clear the previous periphery timing");
+            }
+            if(!integration && (frame==6 || frame==7)) {
+                const auto status=vulkan_backend_status();
+                require(status.nr_running && status.nr_order==settings.nr_processing_order,
+                    "Vulkan NR reports the processing order that ran");
+            }
             float* pixels{};require(api.MapMemory(device,memory,0,bi.size,0,reinterpret_cast<void**>(&pixels))==VK_SUCCESS,"map readback");
             if(real) {
                 unsigned finite{};double energy{};
@@ -345,6 +358,8 @@ int run_vulkan_tests(bool real, bool integration) {
             const auto sr=sample(VulkanGpuPass::foveated_sr), game=sample(VulkanGpuPass::game_sr);
             const auto before=sample(VulkanGpuPass::nr_before), after=sample(VulkanGpuPass::nr_after);
             require(sr.ms>0 && before.ms>0 && after.ms>0,"expected GPU timestamps from completed Vulkan SR and NR work");
+            require(before.workload.input_width==input_size && after.workload.output_width==output_size,
+                "NR timings must carry the resolution of the measured call");
             if(!real) require(game.ms>0 && game.workload==sr.workload,"game and foveated SR timings must cover matching workloads");
             std::printf("PASS GPU timestamps (ms): game SR %.4f, foveated SR %.4f, NR before %.4f, NR after %.4f\n",
                 game.ms,sr.ms,before.ms,after.ms);

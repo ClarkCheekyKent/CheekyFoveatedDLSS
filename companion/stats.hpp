@@ -193,6 +193,21 @@ inline Group upscaling(Json s, Json api, bool dx11) {
     g.add("Last result", print("0x%08X", static_cast<std::uint32_t>(number(api, "result"))));
     return g;
 }
+inline Json vulkan_game_dlss(Json s) {
+    const auto api = json_member(s, "vulkan"), game = json_member(s, "game_dlss");
+    const bool vulkan = json_member(s, "render_api") == R"("Vulkan")" ||
+        (flag(game, "vulkan") && !flag(game, "d3d11") && !flag(game, "d3d12"));
+    return vulkan && number(api, "evaluations") > 0 ? api : Json{};
+}
+inline Json vulkan_game_nr(Json s, Json settings) {
+    return number(settings, "NrProcessingOrder") != 2 ? vulkan_game_dlss(s) : Json{};
+}
+inline bool vulkan_nr_running(Json api, Json settings) {
+    return flag(api, "nr_running") && number(api, "nr_order") == number(settings, "NrProcessingOrder");
+}
+inline std::string vulkan_sr_savings(Json api) {
+    return flag(api, "sr_comparable") ? saved(number(api, "game_sr_ms"), number(api, "foveated_sr_ms")) : unknown;
+}
 inline Group vulkan(Json s) {
     Group g("Upscaling, Vulkan", "GPU times are per DLSS call. Toggle foveation in the same scene to compare SR.");
     const auto api = json_member(s, "vulkan");
@@ -205,7 +220,9 @@ inline Group vulkan(Json s) {
     g.counts("Left alone / failed", api, {"passthrough", "failed"});
     g.time("Game SR GPU time", api, "game_sr_ms");
     g.time("Foveated SR GPU time", api, "foveated_sr_ms");
-    g.add("SR GPU time saved", flag(api, "sr_comparable") ? saved(number(api, "game_sr_ms"), number(api, "foveated_sr_ms")) : unknown);
+    g.time("Focus area GPU time", api, "sr_focus_ms");
+    if (number(api, "sr_periphery_ms") > 0) g.time("Periphery DLAA GPU time", api, "sr_periphery_ms");
+    g.add("SR GPU time saved", vulkan_sr_savings(api));
     g.time("NR GPU time before upscaling", api, "nr_before_ms");
     g.time("NR GPU time after upscaling", api, "nr_after_ms");
     return g;
@@ -570,6 +587,20 @@ inline Group calibration(Json s) {
 // Empty while the feature is not running.
 inline std::vector<Stat> upscaling_stats(std::string_view snapshot) {
     using namespace stats;
+    if (const auto api = vulkan_game_dlss(snapshot); !api.empty()) {
+        const auto settings = json_member(snapshot, "settings");
+        std::vector<Stat> out{{"Game renders at", size(api, "input_width", "input_height")}, {"Upscaled to", size(api, "output_width", "output_height")}};
+        const bool foveated = flag(settings, "Enabled");
+        const auto gpu_ms = number(api, foveated ? "foveated_sr_ms" : "game_sr_ms");
+        if (gpu_ms > 0) out.push_back({"GPU time per call", ms(gpu_ms)});
+        if (foveated) {
+            if (const auto focus = number(api, "sr_focus_ms"); focus > 0) out.push_back({"  Focus area", ms(focus)});
+            if (const auto periphery = number(api, "sr_periphery_ms"); flag(settings, "PeripheralDlaa") && periphery > 0)
+                out.push_back({"  Periphery DLAA", ms(periphery)});
+            if (flag(api, "sr_comparable")) out.push_back({"SR GPU time saved", vulkan_sr_savings(api)});
+        }
+        return out;
+    }
     Json api;
     for (const auto one : json_objects(json_member(snapshot, "apis"))) if (number(one, "evaluations") > number(api, "evaluations")) api = one;
     if (api.empty()) return {};
@@ -599,6 +630,18 @@ inline std::vector<Stat> frame_gen_stats(std::string_view snapshot) {
 }
 inline std::vector<Stat> dlss5_stats(std::string_view snapshot) {
     using namespace stats;
+    const auto settings = json_member(snapshot, "settings");
+    if (const auto api = vulkan_game_nr(snapshot, settings); !api.empty()) {
+        if (!flag(settings, "NrEnabled") || !vulkan_nr_running(api, settings)) return {};
+        const bool before = number(settings, "NrProcessingOrder") == 1;
+        const auto gpu_ms = number(api, before ? "nr_before_ms" : "nr_after_ms");
+        if (gpu_ms <= 0) return {};
+        const auto image = size(api, before ? "nr_before_width" : "nr_after_width", before ? "nr_before_height" : "nr_after_height");
+        std::vector<Stat> out;
+        if (image != unknown) out.push_back({"Image", image});
+        out.push_back({"GPU time per call", ms(gpu_ms)});
+        return out;
+    }
     const auto nr = json_member(snapshot, "nr_details");
     if (number(nr, "run_state") != 2) return {};
     std::vector<Stat> out{{"Image", size(nr, "processing_width", "processing_height")}};

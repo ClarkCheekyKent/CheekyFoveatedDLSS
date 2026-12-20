@@ -14,16 +14,18 @@ struct VulkanTimingWorkload {
     bool operator==(const VulkanTimingWorkload&) const = default;
 };
 struct VulkanGpuSample {
-    double ms{};
+    double ms{},focus_ms{},periphery_ms{};
     VulkanTimingWorkload workload;
 };
 using VulkanGpuTimings = std::array<VulkanGpuSample,static_cast<std::size_t>(VulkanGpuPass::count)>;
 struct VulkanGpuTimer {
     explicit VulkanGpuTimer(VkCommandBuffer) noexcept;
+    // End of focus work, then end of optional periphery work in a foveated SR call.
+    void checkpoint() noexcept;
     void finish(VulkanGpuPass,VulkanTimingWorkload) noexcept;
 private:
     VkCommandBuffer command;
-    unsigned index{UINT32_MAX};
+    unsigned index{UINT32_MAX}, query_count{1};
 };
 VulkanGpuTimings vulkan_gpu_timings() noexcept;
 void vulkan_forget_command(VkCommandBuffer) noexcept;

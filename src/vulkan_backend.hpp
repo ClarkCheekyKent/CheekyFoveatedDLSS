@@ -9,6 +9,8 @@ struct VulkanBackendStatus {
     unsigned last_result{};
     std::uint64_t peripheral_active{},nr_active{};
     unsigned peripheral_result{},nr_result{};
+    NrProcessingOrder nr_order{NrProcessingOrder::after_upscaling};
+    bool nr_running{};
     const char* reason{"Waiting for Vulkan DLSS"};
     const char* last_bypass_reason{""};
 };

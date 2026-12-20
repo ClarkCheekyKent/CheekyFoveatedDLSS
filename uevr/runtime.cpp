@@ -617,12 +617,17 @@ std::string snapshot_locked(State& s) {
     const auto vk_timing = vulkan_gpu_timings();
     const auto& game_sr = vk_timing[static_cast<std::size_t>(VulkanGpuPass::game_sr)];
     const auto& foveated_sr = vk_timing[static_cast<std::size_t>(VulkanGpuPass::foveated_sr)];
+    const auto& nr_before = vk_timing[static_cast<std::size_t>(VulkanGpuPass::nr_before)];
+    const auto& nr_after = vk_timing[static_cast<std::size_t>(VulkanGpuPass::nr_after)];
     out << "],\"vulkan\":{\"state\":\"" << json_escape(vk.reason)
         << "\",\"last_bypass_reason\":\"" << json_escape(vk.last_bypass_reason)
         << "\",\"game_sr_ms\":" << game_sr.ms << ",\"foveated_sr_ms\":" << foveated_sr.ms
+        << ",\"sr_focus_ms\":" << foveated_sr.focus_ms << ",\"sr_periphery_ms\":" << foveated_sr.periphery_ms
         << ",\"sr_comparable\":" << (game_sr.ms > 0 && foveated_sr.ms > 0 && game_sr.workload == foveated_sr.workload)
-        << ",\"nr_before_ms\":" << vk_timing[static_cast<std::size_t>(VulkanGpuPass::nr_before)].ms
-        << ",\"nr_after_ms\":" << vk_timing[static_cast<std::size_t>(VulkanGpuPass::nr_after)].ms
+        << ",\"nr_running\":" << vk.nr_running << ",\"nr_order\":" << static_cast<unsigned>(vk.nr_order)
+        << ",\"nr_before_ms\":" << nr_before.ms << ",\"nr_after_ms\":" << nr_after.ms
+        << ",\"nr_before_width\":" << nr_before.workload.input_width << ",\"nr_before_height\":" << nr_before.workload.input_height
+        << ",\"nr_after_width\":" << nr_after.workload.output_width << ",\"nr_after_height\":" << nr_after.workload.output_height
         << ",\"evaluations\":" << vk.calls << ",\"active\":" << vk.active
         << ",\"passthrough\":" << vk.passthrough << ",\"failed\":" << vk.failed
         << ",\"result\":" << vk.last_result << ",\"input_width\":" << vk.input_width

@@ -334,6 +334,48 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
             swap("\"FgEnabled\":1", "\"FgEnabled\":0");
             require(group(read_status(live, true), "Load and memory", "Video memory, Frame Gen") == "Off", "Frame Gen that is off takes no memory");
         }
+        {
+            const std::string vk = R"({"protocol":1,"ready":true,"render_api":"Vulkan","submission_api":"DX11","nr":"Waiting for a compatible DLSS frame",)"
+                R"("game_dlss":{"state":"active","vulkan":true,"d3d11":true},"apis":[{"evaluations":100,"input_width":1920,"input_height":1080}],)"
+                R"("nr_details":{"run_state":2,"processing_width":3000,"processing_height":3000},)"
+                R"("performance_overlay":{"passes":[{"name":"DLSS-SR","total":9},{"name":"DLSS 5","total":10}]},)"
+                R"("vulkan":{"evaluations":10,"input_width":1600,"input_height":1200,"output_width":2400,"output_height":1800,)"
+                R"("game_sr_ms":4,"foveated_sr_ms":2.5,"sr_focus_ms":1.1,"sr_periphery_ms":0.7,"sr_comparable":true,)"
+                R"("nr_running":true,"nr_order":0,"nr_before_ms":1.3,"nr_before_width":1600,"nr_before_height":1200,)"
+                R"("nr_after_ms":2.2,"nr_after_width":2400,"nr_after_height":1800})";
+            const auto on = read_status(vk + R"(,"settings":{"Enabled":true,"PeripheralDlaa":true,"NrEnabled":true}})", true);
+            require(find(on.upscaling_stats, "Game renders at") == "1600 x 1200" &&
+                find(on.upscaling_stats, "GPU time per call") == "2.50 ms" &&
+                find(on.upscaling_stats, "  Focus area") == "1.10 ms" &&
+                find(on.upscaling_stats, "  Periphery DLAA") == "0.70 ms" &&
+                find(on.upscaling_stats, "SR GPU time saved") == "1.50 ms (38%)" &&
+                find(on.upscaling_stats, "GPU time, both eyes") == "missing" &&
+                group(on, "Upscaling, Vulkan", "Periphery DLAA GPU time") == "0.70 ms",
+                "Vulkan game rendering uses the per-call SR split with DX11 headset submission");
+            require(on.dlss5 == "Running" && find(on.dlss5_stats, "Image") == "2400 x 1800" &&
+                find(on.dlss5_stats, "GPU time per call") == "2.20 ms", "DLSS 5 uses the post-SR Vulkan sample");
+            auto before_vulkan = vk;
+            const std::string_view calls = R"("vulkan":{"evaluations":10)";
+            before_vulkan.replace(before_vulkan.find(calls), calls.size(), R"("vulkan":{"evaluations":0)");
+            require(find(read_status(before_vulkan + "}").upscaling_stats, "Game renders at") == "1920 x 1080",
+                "A renderer with no Vulkan DLSS calls keeps the available Direct3D upscaling stats");
+            const auto off = read_status(vk + R"(,"settings":{"Enabled":false,"PeripheralDlaa":true,"NrEnabled":false}})");
+            require(find(off.upscaling_stats, "GPU time per call") == "4.00 ms" &&
+                find(off.upscaling_stats, "  Periphery DLAA") == "missing" && off.dlss5_stats.empty(),
+                "Disabled foveation uses game SR and disabled NR hides its measurements");
+            const auto waiting = read_status(vk + R"(,"settings":{"Enabled":true,"NrEnabled":true,"NrProcessingOrder":1}})");
+            require(waiting.dlss5_stats.empty() && waiting.dlss5 != "Running" &&
+                find(waiting.upscaling_stats, "  Periphery DLAA") == "missing",
+                "Switching NR order or disabling peripheral DLAA hides measurements from the previous route");
+            auto before = vk;
+            const auto order = before.find(R"("nr_order":0)");
+            before.replace(order, std::string_view(R"("nr_order":0)").size(), R"("nr_order":1)");
+            const auto pre = read_status(before + R"(,"settings":{"NrEnabled":true,"NrProcessingOrder":1}})");
+            require(pre.dlss5 == "Running" && find(pre.dlss5_stats, "Image") == "1600 x 1200" &&
+                find(pre.dlss5_stats, "GPU time per call") == "1.30 ms", "DLSS 5 uses the pre-SR Vulkan sample");
+            const auto headset = read_status(vk + R"(,"settings":{"NrEnabled":true,"NrProcessingOrder":2}})");
+            require(find(headset.dlss5_stats, "GPU time, both eyes") == "10.00 ms", "Headset NR uses the headset timings");
+        }
         for (std::size_t length = 0; length < all.size(); length += 7) read_status(std::string_view(all).substr(0, length), true);
         require(!read_status(R"({"protocol":1})", true).details.empty(), "A game that reports little is fine");
         Values v = measured.settings;

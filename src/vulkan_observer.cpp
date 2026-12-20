@@ -32,10 +32,12 @@ struct Device {
     PFN_vkSetDeviceLoaderData set_loader_data{};
     std::unordered_map<VkCommandPool,unsigned> timestamp_pools;
 };
+constexpr unsigned timestamps_per_span=4;
 struct GpuRecording {
     struct Span {
         VulkanGpuPass pass{VulkanGpuPass::count};
         VulkanTimingWorkload workload;
+        unsigned query_count{};
     };
     VkQueryPool queries{};
     std::array<Span,16> spans;
@@ -126,15 +128,21 @@ bool read_timings(Command& command,const VulkanDeviceApi& api) noexcept {
         auto& span=recording.spans[i];
         if (span.pass==VulkanGpuPass::count) continue;
         struct Query {std::uint64_t value,available;};
-        Query values[2]{};
-        const auto result=api.GetQueryPoolResults(api.device,recording.queries,2*i,2,sizeof(values),values,sizeof(Query),
-            VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+        Query values[timestamps_per_span]{};
+        const auto result=api.GetQueryPoolResults(api.device,recording.queries,timestamps_per_span*i,span.query_count,
+            sizeof(values),values,sizeof(Query),VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
         if (result==VK_NOT_READY) {complete=false;continue;}
         const auto kind=static_cast<std::size_t>(span.pass);
-        if (result==VK_SUCCESS && values[0].available && values[1].available &&
+        const auto elapsed_ms=[&](unsigned begin,unsigned end) {
+            return ((values[end].value-values[begin].value)&mask)*double(api.timestamp_period_ns)/1e6;
+        };
+        if (result==VK_SUCCESS && std::all_of(values,values+span.query_count,[](const Query& q){return q.available!=0;}) &&
             recording.submission>=latest_timing_submissions[kind]) {
-            const auto elapsed=(values[1].value-values[0].value)&mask;
-            latest_timings[kind]={elapsed*double(api.timestamp_period_ns)/1e6,span.workload};
+            // The split and total all come from this one call. A later call with
+            // no periphery work replaces the entire sample, including the split.
+            const auto focus=span.query_count>=3?elapsed_ms(0,1):0.0;
+            const auto periphery=span.query_count==4?elapsed_ms(1,2):0.0;
+            latest_timings[kind]={elapsed_ms(0,span.query_count-1),focus,periphery,span.workload};
             latest_timing_submissions[kind]=recording.submission;
         }
         span.pass=VulkanGpuPass::count;
@@ -180,7 +188,7 @@ VulkanGpuTimer::VulkanGpuTimer(VkCommandBuffer cmd) noexcept : command(cmd) {
         if (!recording) return;
         VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         info.queryType=VK_QUERY_TYPE_TIMESTAMP;
-        info.queryCount=2*static_cast<unsigned>(recording->spans.size());
+        info.queryCount=timestamps_per_span*static_cast<unsigned>(recording->spans.size());
         if (api.CreateQueryPool(api.device,&info,nullptr,&recording->queries)!=VK_SUCCESS) return;
         api.CmdResetQueryPool(cmd,recording->queries,0,info.queryCount);
         c.timing=std::move(recording);
@@ -188,7 +196,15 @@ VulkanGpuTimer::VulkanGpuTimer(VkCommandBuffer cmd) noexcept : command(cmd) {
     }
     if (c.timing->used>=c.timing->spans.size()) return;
     index=c.timing->used++;
-    api.CmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,c.timing->queries,2*index);
+    api.CmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,c.timing->queries,timestamps_per_span*index);
+}
+
+void VulkanGpuTimer::checkpoint() noexcept {
+    if (index==UINT32_MAX || query_count>=timestamps_per_span-1) return;
+    std::lock_guard lock(registry_mutex);
+    const auto& c=commands.at(command);
+    const auto& api=*devices.at(c.device).api;
+    api.CmdWriteTimestamp(command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,c.timing->queries,timestamps_per_span*index+query_count++);
 }
 
 void VulkanGpuTimer::finish(VulkanGpuPass pass,VulkanTimingWorkload workload) noexcept {
@@ -196,8 +212,8 @@ void VulkanGpuTimer::finish(VulkanGpuPass pass,VulkanTimingWorkload workload) no
     std::lock_guard lock(registry_mutex);
     auto& c=commands.at(command);
     const auto& api=*devices.at(c.device).api;
-    api.CmdWriteTimestamp(command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,c.timing->queries,2*index+1);
-    c.timing->spans[index]={pass,workload};
+    api.CmdWriteTimestamp(command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,c.timing->queries,timestamps_per_span*index+query_count++);
+    c.timing->spans[index]={pass,workload,query_count};
     index=UINT32_MAX;
 }
 

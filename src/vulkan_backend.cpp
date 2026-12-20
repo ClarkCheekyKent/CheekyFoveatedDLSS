@@ -133,6 +133,8 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
     auto c=input_contract;
     std::lock_guard lock(mutex);
     ++stats.calls;stats.input_width=c.render_width;stats.input_height=c.render_height;stats.output_width=c.output_width;stats.output_height=c.output_height;
+    stats.nr_order=settings.nr_processing_order;
+    stats.nr_running=false;
     const auto skip=[&](const char* reason,bool bypass=true){
         ++stats.passthrough;stats.reason=reason;
         if(bypass) stats.last_bypass_reason=reason;
@@ -215,6 +217,7 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
             VulkanGpuTimer timer(cmd);
             if(vulkan_nr(*a,cmd,nr_contract,nr_settings,&crop,&center,*color,*depth,*motion,gpu.nr,slot->nr,view.nr,nr_api,stats.nr_result)) {
                 ++stats.nr_active;
+                stats.nr_running=true;
                 timer.finish(VulkanGpuPass::nr_before,timing_workload(input_contract));
             }
             if(slot->nr.produced) {
@@ -296,12 +299,14 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
         result=callbacks.evaluate(cmd,history.handle,&parameters,nullptr);stats.last_result=result;
         if(ngx_succeeded(result)) {
             vulkan_barrier(*a,cmd,slot->output.ngx.resource.image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL);
+            timer.checkpoint();
             bool peripheral_active{};
             if(settings.peripheral_dlaa_enabled) {
                 NgxResult peripheral_result{};
                 peripheral_active=vulkan_peripheral(*a,cmd,original,c,effective,callbacks,gpu.peripheral,slot->peripheral,
                     view.peripheral,*color,*depth,*motion,c.reset,peripheral_result);
-                if(!peripheral_active)stats.peripheral_result=peripheral_result;
+                if(peripheral_active)timer.checkpoint();
+                else stats.peripheral_result=peripheral_result;
             }else view.peripheral.valid=false;
             const auto& base=peripheral_active?slot->peripheral.output.ngx.resource.image:color->resource.image;
             CompositeConstants constants{{c.output_width,c.output_height},{c.output_base_x,c.output_base_y},{peripheral_active?0U:c.color_base_x,peripheral_active?0U:c.color_base_y},
@@ -331,6 +336,7 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
             VulkanGpuTimer timer(cmd);
             if(vulkan_nr(*a,cmd,nr_contract,nr_settings,&crop,&center,*output,*depth,*motion,gpu.nr,slot->nr,view.nr,nr_api,stats.nr_result)) {
                 ++stats.nr_active;
+                stats.nr_running=true;
                 timer.finish(VulkanGpuPass::nr_after,timing_workload(input_contract));
             }
         }
