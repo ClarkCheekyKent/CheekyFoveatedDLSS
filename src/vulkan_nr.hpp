@@ -14,13 +14,13 @@ struct VulkanNrPipelines {
 };
 struct VulkanNrSlot {
     bool produced{};
-    VulkanImage processed,original,proxy,neural,motion,depth;
+    VulkanImage processed,original,proxy,neural,intermediate,motion,depth;
     VulkanDispatch copy_dispatch,encode_dispatch,decode_dispatch,guide_dispatch,border_dispatch;
-    std::shared_ptr<VulkanFeature> feature;
+    std::array<std::shared_ptr<VulkanFeature>,max_nr_passes> features;
     void destroy(const VulkanDeviceApi&);
 };
 struct VulkanNrHistory {
-    std::shared_ptr<VulkanFeature> feature;
+    std::array<std::shared_ptr<VulkanFeature>,max_nr_passes> features;
     DlssNrHistory geometry{};
     float jitter_x{},jitter_y{};
     std::uint64_t signature{},generation{};

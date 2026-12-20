@@ -119,6 +119,8 @@ inline Status read_status(std::string_view snapshot, bool details = false) {
         const auto feature = parse_number(json_member(api, "reconstruction_feature"));
         if (feature != 0 && status.ray_reconstruction != Seen::yes) status.ray_reconstruction = seen(true, feature == 13);
     }
+    if (const auto feature = stats::number(stats::vulkan_game_dlss(snapshot), "reconstruction_feature"); feature != 0)
+        status.ray_reconstruction = seen(true, feature == 13);
     const auto afw = json_member(snapshot, "afw_experiment");
     status.uevr = json_member(snapshot, "host_supports_afw_projection") == "true";
     status.afw_possible = status.uevr && (json_member(afw, "rendering_mode_known") != "true" || parse_number(json_member(afw, "rendering_mode")) == 3);
