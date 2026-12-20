@@ -2,6 +2,11 @@
 // still work with the small eye textures. Save color while the writer owns the
 // XR image, then clear and copy into our own full-size XR image at submission.
 struct Padding {
+    struct Border {
+        RECT retained{};
+        std::array<RECT, 4> red{};
+        unsigned red_count{};
+    };
     struct Output {
         XrSwapchain swapchain{};
         XrExtent2Di size{};
@@ -15,6 +20,7 @@ struct Padding {
         XrSwapchainSubImage sub;
         Placement placement;
         DXGI_FORMAT format;
+        std::optional<Border> border;
     };
 
     XrSession session;
@@ -22,10 +28,12 @@ struct Padding {
     cheeky::fg::Transport game, runtime;
     Microsoft::WRL::ComPtr<ID3D11Device> device11;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context11;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext1> clear11;
     Microsoft::WRL::ComPtr<ID3D11Multithread> multithread;
     std::vector<cheeky::fg::Image> snapshots11;
     std::mutex mutex;
     std::array<Output, 2> output;
+    std::array<RECT, 2> logged_retained{};
     std::atomic<unsigned> failures{};
     bool logged{}, logged_depth{};
 
@@ -38,7 +46,8 @@ struct Padding {
         if (state.graphics_api == 11) {
             pad->device11 = static_cast<ID3D11Device*>(state.graphics_device);
             pad->device11->GetImmediateContext(&pad->context11);
-            if (!pad->context11 || FAILED(pad->context11.As(&pad->multithread))) return {};
+            if (!pad->context11 || FAILED(pad->context11.As(&pad->multithread)) ||
+                FAILED(pad->context11.As(&pad->clear11))) return {};
             pad->multithread->SetMultithreadProtected(TRUE);
         } else {
             auto* device = static_cast<ID3D12Device*>(state.graphics_device);
@@ -188,6 +197,61 @@ struct Padding {
         return false;
     }
 
+    static Border border_for(Bounds bounds, const Placement& full, const Placement& output, bool flash) {
+        if (full.fov.angleLeft > full.fov.angleRight) {
+            const float left = bounds.left;
+            bounds.left = 1 - bounds.right;
+            bounds.right = 1 - left;
+        }
+        if (full.fov.angleUp < full.fov.angleDown) {
+            const float top = bounds.top;
+            bounds.top = 1 - bounds.bottom;
+            bounds.bottom = 1 - top;
+        }
+        const auto width = long(output.full.width), height = long(output.full.height);
+        const auto x = [&](float u) { return std::lround(double(u) * full.full.width) - full.offset.x + output.offset.x; };
+        const auto y = [&](float v) { return std::lround(double(v) * full.full.height) - full.offset.y + output.offset.y; };
+        const long left = x(bounds.left), right = x(bounds.right), top = y(bounds.top), bottom = y(bounds.bottom);
+        const auto clip = [&](RECT rect) -> RECT {
+            return {std::clamp(rect.left, 0L, width), std::clamp(rect.top, 0L, height),
+                std::clamp(rect.right, 0L, width), std::clamp(rect.bottom, 0L, height)};
+        };
+        Border border{clip({left, top, right, bottom})};
+        if (flash) {
+            constexpr long stroke = 5;
+            const auto line = [&](RECT r) {
+                const auto clipped = clip(r);
+                if (clipped.left < clipped.right && clipped.top < clipped.bottom)
+                    border.red[border.red_count++] = clipped;
+            };
+            if (bounds.left > 0 && left >= 0 && left < width)
+                line({left ? left - stroke : left, top, left ? left : left + stroke, bottom});
+            if (bounds.right < 1 && right > 0 && right <= width)
+                line({right == width ? right - stroke : right, top, right == width ? right : right + stroke, bottom});
+            if (bounds.top > 0 && top >= 0 && top < height)
+                line({left, top ? top - stroke : top, right, top ? top : top + stroke});
+            if (bounds.bottom < 1 && bottom > 0 && bottom <= height)
+                line({left, bottom == height ? bottom - stroke : bottom, right, bottom == height ? bottom : bottom + stroke});
+        }
+        return border;
+    }
+
+    struct CopyRegion { RECT source; long x, y; };
+
+    static std::optional<CopyRegion> copy_region(const Input& input) {
+        const auto& r = input.sub.imageRect;
+        const auto& offset = input.placement.offset;
+        RECT target{offset.x, offset.y, offset.x + r.extent.width, offset.y + r.extent.height};
+        if (input.border) {
+            const auto& retain = input.border->retained;
+            target = {std::max(target.left, retain.left), std::max(target.top, retain.top),
+                std::min(target.right, retain.right), std::min(target.bottom, retain.bottom)};
+        }
+        if (target.left >= target.right || target.top >= target.bottom) return {};
+        return CopyRegion{{target.left - offset.x + r.offset.x, target.top - offset.y + r.offset.y,
+            target.right - offset.x + r.offset.x, target.bottom - offset.y + r.offset.y}, target.left, target.top};
+    }
+
     bool copy11(Output& eye, unsigned index, const Input& in) {
         if (index >= eye.images11.size()) return false;
         auto* target = eye.images11[index].texture;
@@ -195,7 +259,6 @@ struct Padding {
         if (!source || !target) return false;
         D3D11_TEXTURE2D_DESC desc{};
         source->GetDesc(&desc);
-        const auto& r = in.sub.imageRect;
         if (!fits(desc.Width, desc.Height, desc.ArraySize, in.sub)) return false;
         D3D11_RENDER_TARGET_VIEW_DESC view{};
         view.Format = in.format;
@@ -203,12 +266,18 @@ struct Padding {
         Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
         if (FAILED(device11->CreateRenderTargetView(target, &view, &rtv))) return false;
         const float black[]{0, 0, 0, 1};
-        const D3D11_BOX box{unsigned(r.offset.x), unsigned(r.offset.y), 0, unsigned(r.offset.x + r.extent.width),
-            unsigned(r.offset.y + r.extent.height), 1};
         cheeky::fg::D3D11Bridge::ContextGuard guard(multithread.Get());
         context11->ClearRenderTargetView(rtv.Get(), black);
-        context11->CopySubresourceRegion(target, 0, in.placement.offset.x, in.placement.offset.y, 0,
-            source, D3D11CalcSubresource(0, in.sub.imageArrayIndex, desc.MipLevels), &box);
+        if (const auto copy = copy_region(in)) {
+            const auto& r = copy->source;
+            const D3D11_BOX box{unsigned(r.left), unsigned(r.top), 0, unsigned(r.right), unsigned(r.bottom), 1};
+            context11->CopySubresourceRegion(target, 0, copy->x, copy->y, 0,
+                source, D3D11CalcSubresource(0, in.sub.imageArrayIndex, desc.MipLevels), &box);
+        }
+        if (in.border && in.border->red_count) {
+            const float red[]{1, 0, 0, 1};
+            clear11->ClearView(rtv.Get(), red, in.border->red.data(), in.border->red_count);
+        }
         return SUCCEEDED(device11->GetDeviceRemovedReason());
     }
 
@@ -225,7 +294,6 @@ struct Padding {
         auto* source = in.image->texture.Get();
         if (!source || !target) return false;
         const auto desc = source->GetDesc();
-        const auto& r = in.sub.imageRect;
         if (!fits(desc.Width, desc.Height, desc.DepthOrArraySize, in.sub)) return false;
         if (in.image->ready_fence.Get() != commands.fence.Get() && in.image->ready_fence &&
             FAILED(commands.queue->Wait(in.image->ready_fence.Get(), in.image->ready_value))) return false;
@@ -258,18 +326,24 @@ struct Padding {
         from.SubresourceIndex = in.sub.imageArrayIndex * desc.MipLevels;
         to.pResource = target;
         to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        const D3D12_BOX box{unsigned(r.offset.x), unsigned(r.offset.y), 0, unsigned(r.offset.x + r.extent.width),
-            unsigned(r.offset.y + r.extent.height), 1};
-        list->CopyTextureRegion(&to, in.placement.offset.x, in.placement.offset.y, 0, &from, &box);
+        if (const auto copy = copy_region(in)) {
+            const auto& r = copy->source;
+            const D3D12_BOX box{unsigned(r.left), unsigned(r.top), 0, unsigned(r.right), unsigned(r.bottom), 1};
+            list->CopyTextureRegion(&to, copy->x, copy->y, 0, &from, &box);
+        }
         color_transition(list, source, D3D12_RESOURCE_STATE_COPY_SOURCE, in.image->state);
         color_transition(list, target, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        if (in.border && in.border->red_count) {
+            const float red[]{1, 0, 0, 1};
+            list->ClearRenderTargetView(rtv, red, in.border->red_count, in.border->red.data());
+        }
         context->images.push_back(in.image);
         context->borrowed.emplace_back(target);
         std::uint64_t ticket{};
         return commands.execute(*context, ticket);
     }
 
-    bool write(const std::array<Input, 2>& inputs, std::array<XrCompositionLayerProjectionView, 2>& views, bool presenter) {
+    bool write(const std::array<Input, 2>& inputs, std::array<XrCompositionLayerProjectionView, 2>& views, bool presenter, bool padded) {
         const auto gate = swapchain_gate();
         std::lock_guard lock(mutex);
         const bool own_queue = uses_runtime_queue(presenter);
@@ -307,18 +381,27 @@ struct Padding {
             views[i].fov = input.placement.fov;
             views[i].subImage = {eye.swapchain, {{0, 0}, eye.size}, 0};
             // A cropped depth image cannot describe the padded color image.
-            if (views[i].next && !logged_depth) {
+            if (padded && views[i].next && !logged_depth) {
                 logged_depth = true;
                 log_startup("FOV-CROP fixed stereo: omitting unpadded depth from the padded projection\n");
             }
-            views[i].next = nullptr;
+            if (padded) views[i].next = nullptr;
         }
         if (!logged) {
             logged = true;
-            log_startup("FOV-CROP padding stereo %dx%d -> %dx%d offsets=%d,%d/%d,%d\n",
+            log_startup("FOV-CROP final stereo %dx%d -> %dx%d offsets=%d,%d/%d,%d\n",
                 inputs[0].sub.imageRect.extent.width, inputs[0].sub.imageRect.extent.height,
                 output[0].size.width, output[0].size.height, inputs[0].placement.offset.x, inputs[0].placement.offset.y,
                 inputs[1].placement.offset.x, inputs[1].placement.offset.y);
+        }
+        if (inputs[0].border && inputs[1].border) {
+            const auto left = inputs[0].border->retained;
+            const auto right = inputs[1].border->retained;
+            if (!EqualRect(&left, &logged_retained[0]) || !EqualRect(&right, &logged_retained[1])) {
+                logged_retained = {left, right};
+                log_startup("FOV-CROP final retained left=%ld,%ld,%ld,%ld right=%ld,%ld,%ld,%ld\n",
+                    left.left, left.top, left.right, left.bottom, right.left, right.top, right.right, right.bottom);
+            }
         }
         return true;
     }
@@ -332,17 +415,23 @@ struct PaddedFrame {
     std::vector<const XrCompositionLayerBaseHeader*> layers;
 
     const XrFrameEndInfo* apply(XrSession session, const XrFrameEndInfo* source, std::uint32_t application_layers) {
-        if (!source->layers || !application_layers) return source;
+        if (!source || !source->layers || !application_layers || source->environmentBlendMode != XR_ENVIRONMENT_BLEND_MODE_OPAQUE)
+            return source;
         XrSpace view_space{};
         std::array<Padding::Input, 2> inputs{};
         const XrCompositionLayerProjection* scene{};
         bool presenter{};
+        bool fixed{};
+        Settings preview;
         {
             std::lock_guard lock(state_mutex);
             const auto owner = sessions.find(session);
-            if (owner == sessions.end() || !compatible(owner->second) || !owner->second.crop_padding) return source;
+            if (owner == sessions.end() || !compatible(owner->second) || !owner->second.crop_padding || !needs_pixels(owner->second))
+                return source;
             padding = owner->second.crop_padding;
             view_space = owner->second.view_space;
+            fixed = owner->second.crop_fixed;
+            preview = owner->second.crop_overlay.preview;
             const auto selected = cheeky::openxr::select_projection(source, [session](XrSwapchain chain) {
                 const auto tracked = swapchains.find(chain);
                 return tracked != swapchains.end() && tracked->second.session == session &&
@@ -362,22 +451,24 @@ struct PaddedFrame {
             }
         }
         std::array<XrView, 2> optics{};
-        bool ready = source->environmentBlendMode == XR_ENVIRONMENT_BLEND_MODE_OPAQUE &&
-            inputs[0].image && inputs[1].image && locate_optics(session, view_space, padding->xr, source->displayTime, optics, false);
+        const bool flash = preview.preview && source->displayTime % 1'000'000'000 < 330'000'000;
+        bool ready = inputs[0].image && inputs[1].image && locate_optics(session, view_space, padding->xr, source->displayTime, optics, false);
         if (ready) for (unsigned eye = 0; eye < views.size(); ++eye) {
             views[eye] = scene->views[eye];
             const auto* extension = static_cast<const XrBaseInStructure*>(views[eye].next);
             const auto region = placement(optics[eye].fov, views[eye].fov, inputs[eye].sub.imageRect.extent);
-            if (!region || (extension && (extension->type != XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR || extension->next))) {
+            if (!region || (fixed && extension && (extension->type != XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR || extension->next))) {
                 ready = false;
                 break;
             }
-            inputs[eye].placement = *region;
+            inputs[eye].placement = fixed ? *region : Placement{views[eye].fov, inputs[eye].sub.imageRect.extent, {0, 0}};
+            if (preview.preview)
+                inputs[eye].border = Padding::border_for(bounds(preview, eye), *region, inputs[eye].placement, flash);
         }
-        if (ready) ready = padding->write(inputs, views, presenter);
+        if (ready) ready = padding->write(inputs, views, presenter, fixed);
         if (!ready) {
             if (padding->failures++ < 4)
-                log_startup("FOV-CROP fixed stereo: padding unavailable; submitting the original projection\n");
+                log_startup("FOV-CROP final eye copy unavailable. Submitting the original projection.\n");
             return source;
         }
         projection = *scene;

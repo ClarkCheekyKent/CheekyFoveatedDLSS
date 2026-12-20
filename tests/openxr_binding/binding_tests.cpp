@@ -1286,6 +1286,7 @@ void fixed_fov_padding_regressions() {
         return XR_SUCCESS;
     };
     owner.crop_padding = headset_crop::Padding::create(owner, dispatch);
+    owner.crop_fixed = true;
     check(bool(owner.crop_padding), "Create the fixed-FOV fallback");
 
     std::array<XrCompositionLayerProjectionView, 2> views;
@@ -1393,6 +1394,36 @@ void fixed_fov_padding_regressions() {
         if (!upload) original_scene();
         else padded_scene();
     }
+    owner.crop_fixed = false;
+    owner.crop_overlay.preview = {.advanced = true, .preview = true, .inner = .5F};
+    for (auto& view : views) view.fov = full;
+    const std::array<cheeky::fg::Image, 2> finished{
+        presenter->native11->copy(texture(format, {0, 0, 1, 1}, 48).Get(), format),
+        presenter->native11->copy(texture(format, {0, 1, 0, 1}, 48).Get(), format)};
+    cheeky::fg::BufferedPair pair{};
+    cheeky::fg::FrameLayers auxiliary{};
+    check(presenter->backend->publish(pair, finished, views, auxiliary, true),
+        "Publish the finished presenter images before drawing crop preview");
+    auto preview_frame = frame;
+    const std::array<unsigned char, 4> black{0, 0, 0, 255}, red{255, 0, 0, 255};
+    for (const bool flash : {true, false}) {
+        preview_frame.displayTime = flash ? 1 : 400'000'000;
+        check(presenter->backend->end_frame(&preview_frame) == XR_SUCCESS, "Submit the per-eye preview pixels");
+        for (unsigned eye = 0; eye < views.size(); ++eye) {
+            const auto& view = submitted[eye];
+            check(view.fov.angleLeft == full.angleLeft && view.fov.angleRight == full.angleRight &&
+                view.subImage.imageRect.extent.width == 48 && view.subImage.imageRect.extent.height == 48,
+                "Live preview retains the original projection and image size");
+            auto* texture = Runtime::chains.at(view.subImage.swapchain).texture.Get();
+            const std::array<unsigned char, 4> color = eye ? std::array<unsigned char, 4>{0, 255, 0, 255}
+                : std::array<unsigned char, 4>{0, 0, 255, 255};
+            check(pixel(texture, eye ? 47 : 0, 24) == color && pixel(texture, 24, 0) == color &&
+                pixel(texture, 24, 47) == color, "Inner leaves this eye's outer, top and bottom pixels unchanged");
+            check(pixel(texture, eye ? 0 : 47, 24) == black &&
+                pixel(texture, eye ? 11 : 36, 24) == (flash ? red : black),
+                "The black crop and flashing red edge affect only the nose side of this eye");
+        }
+    }
     const auto retired_handle = views[0].subImage.swapchain;
     owner.fg.reset();
     presenter.reset();
@@ -1445,6 +1476,27 @@ void fixed_fov_padding_msaa12() {
     const auto pixels = gpu.read(captured->texture.Get());
     check(std::all_of(pixels.begin(), pixels.end(), [](auto rgba) { return rgba == 0xff0000ff; }),
         "D3D12 MSAA capture preserves eye pixels");
+
+    desc.SampleDesc.Count = 1;
+    ComPtr<ID3D12Resource> output_image;
+    check(SUCCEEDED(gpu.device->CreateCommittedResource(&memory, D3D12_HEAP_FLAG_NONE, &desc,
+        D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&output_image))), "Create D3D12 crop output");
+    constexpr XrFovf fov{-.7F, .7F, .7F, -.7F};
+    const headset_crop::Placement full{fov, {8, 8}, {0, 0}};
+    headset_crop::Padding::Output output;
+    output.images12.push_back({XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR, nullptr, output_image.Get()});
+    headset_crop::Padding::Input input{captured, {XR_NULL_HANDLE, {{0, 0}, {8, 8}}, 0}, full, desc.Format};
+    for (const bool flash : {true, false}) {
+        input.border = headset_crop::Padding::border_for({0, 0, .25F, 1}, full, full, flash);
+        check(padding->copy12(output, 0, input, padding->game), "Draw crop into the D3D12 final eye");
+        cheeky::fg::color_transition(gpu.list.Get(), output_image.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+        const auto cropped = gpu.read(output_image.Get());
+        check(cropped[32] == 0xff0000ff && cropped[33] == 0xff0000ff &&
+            cropped[34] == (flash ? 0xff0000ff : 0xff000000) && cropped[39] == 0xff000000,
+            "D3D12 preview draws the red line and keeps the remaining cropped edge black");
+        cheeky::fg::color_transition(gpu.list.Get(), output_image.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        gpu.execute();
+    }
 }
 
 void fov_crop_validation() {
@@ -1483,6 +1535,8 @@ void fov_crop_validation() {
     opencomposite.enabledExtensionNames = extensions;
     check(!headset_crop::startup_size_supported(opencomposite, false),
         "A mixed-API app outside the ACC executable keeps runtime recommendations");
+    check(headset_crop::startup_size_supported(opencomposite, false, true),
+        "A confirmed DirectX launch can advertise reduced sizes even when the app enables multiple graphics extensions");
     xr.fov_crop = headset_crop::startup_size_supported(opencomposite, true) ? preferences : Settings{};
     check(enumerate(2) == XR_SUCCESS && recommended[0].recommendedImageRectWidth == 2000, "Fixed-FOV compositors keep the original recommendations");
     check(enumerate(1) == XR_SUCCESS && recommended[0].recommendedImageRectWidth == 1600 &&
@@ -1513,9 +1567,7 @@ void fov_crop_validation() {
         state.running = true;
         state.view_configuration = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         const XrFrameEndInfo frame{XR_TYPE_FRAME_END_INFO, nullptr, 1, XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 1};
-        auto preview_dispatch = xr.dispatch;
-        preview_dispatch.locate_views = nullptr;
-        headset_crop::update(state, preview_dispatch, &frame);
+        headset_crop::update(state, &frame);
         check(headset_crop::CheekyFovCrop_GetPreviewStatusV1() == preview,
             "Live preview availability follows the bound API even when the projection cannot change");
         check(enabled(state.fov_crop) == active, "Restart crop follows the bound API and the runtime's mutable stereo support");
@@ -1534,9 +1586,9 @@ void fov_crop_validation() {
         }
         check(cheeky_xrDestroySession(bound) == XR_SUCCESS, "OpenComposite can replace its temporary session");
     };
-    check_binding(&d3d11, 1, PreviewStatus::waiting, true);
-    check_binding(&d3d11, 1, PreviewStatus::waiting, true);
-    check_binding(&d3d11, 2, PreviewStatus::available, false);
+    check_binding(&d3d11, 1, PreviewStatus::incompatible, true);
+    check_binding(&d3d11, 1, PreviewStatus::incompatible, true);
+    check_binding(&d3d11, 2, PreviewStatus::incompatible, false);
     check_binding(&vulkan, 1, PreviewStatus::incompatible, false);
     owner.fov_crop = preferences;
     const auto left = bounds(preferences, 0), right = bounds(preferences, 1);
@@ -1608,96 +1660,10 @@ void fov_crop_validation() {
         "Simple mode uses the same centered crop in both eyes");
 
     Settings inner_only{.advanced = true, .preview = true, .inner = .6F};
-    Mask live{{}, {bounds(inner_only, 0), bounds(inner_only, 1)}, true};
-    const auto rgba = paint_mask(live, false), bgra = paint_mask(live, true);
-    const auto sample = [](const auto& pixels, unsigned eye, bool flash, int x, int y) {
-        const auto tile = mask_tile(eye, flash);
-        return pixels[(tile.offset.y + y) * atlas_size + tile.offset.x + x];
-    };
-    for (unsigned eye = 0; eye < 2; ++eye) {
-        const auto physical = sub_fov(original[eye], live.desired[eye]);
-        const int center = mask_size / 2;
-        const int outer_x = eye == 0 ? 0 : mask_size - 1;
-        const int inner_x = mask_size - 1 - outer_x;
-        const int edge = eye == 0 ? int(std::lround(.8F * mask_size)) : int(std::lround(.2F * mask_size)) - 1;
-        check(eye == 0 ? (physical.angleLeft == original[eye].angleLeft && physical.angleRight < original[eye].angleRight) :
-            (physical.angleRight == original[eye].angleRight && physical.angleLeft > original[eye].angleLeft),
-            eye == 0 ? "Left eye: Inner moves the right edge only" : "Right eye: Inner moves the left edge only");
-        check(sample(rgba, eye, false, outer_x, center) == 0 && sample(rgba, eye, true, outer_x, center) == 0 &&
-            sample(rgba, eye, true, center, 0) == 0 && sample(rgba, eye, true, center, mask_size - 1) == 0,
-            eye == 0 ? "Left eye: outer, top, and bottom stay transparent" : "Right eye: outer, top, and bottom stay transparent");
-        check(sample(rgba, eye, false, inner_x, center) == 0xff000000 && sample(rgba, eye, true, inner_x, center) == 0xff000000 &&
-            sample(rgba, eye, false, edge, center) == 0xff000000 && sample(rgba, eye, true, edge, center) == 0xff0000ff &&
-            sample(bgra, eye, true, edge, center) == 0xffff0000 && sample(rgba, eye, true, center, center) == 0,
-            eye == 0 ? "Left eye: solid black crop and a red pulse at the right cut" : "Right eye: solid black crop and a red pulse at the left cut");
-    }
-    const auto reversed = sub_fov({original[0].angleRight, original[0].angleLeft, original[0].angleUp, original[0].angleDown}, live.desired[0]);
+    const auto reversed = sub_fov({original[0].angleRight, original[0].angleLeft, original[0].angleUp, original[0].angleDown},
+        bounds(inner_only, 0));
     check(valid(reversed) && reversed.angleRight == original[0].angleLeft && reversed.angleLeft < original[0].angleRight,
         "A flipped image still crops the physical nose-side edge");
-    Mask widening{live.desired, {}, true};
-    check(sample(paint_mask(widening, false), 0, true, mask_size - 1, mask_size / 2) == 0xff000000,
-        "Live widening keeps pixels that require a restart black");
-
-    XrCompositionLayerDepthInfoKHR depth{XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR};
-    std::array<XrCompositionLayerProjectionView, 2> views;
-    for (unsigned eye = 0; eye < views.size(); ++eye) {
-        const auto region = bounds(preferences, eye);
-        const auto cropped = sub_fov(original[eye], region);
-        const float ray = std::lerp(std::tan(cropped.angleLeft), std::tan(cropped.angleRight), .7F);
-        const float full_ray = std::lerp(std::tan(original[eye].angleLeft), std::tan(original[eye].angleRight), std::lerp(region.left, region.right, .7F));
-        check(std::abs(ray - full_ray) < 1e-6F, "The same off-center point occupies the same angular position");
-        views[eye] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, &depth, {{0, 0, 0, 1}, {float(eye) * .06F, 0, 0}},
-            {-.2F, .3F, .4F, -.5F}, {h<XrSwapchain>(669), {{0, 0}, {1600, 1260}}, eye}};
-        owner.crop_overlay.optics[eye] = {XR_TYPE_VIEW, nullptr, views[eye].pose, original[eye]};
-    }
-    const XrCompositionLayerProjection scene{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr, 0, h<XrSpace>(670), 2, views.data()};
-    const XrCompositionLayerBaseHeader* layers[]{reinterpret_cast<const XrCompositionLayerBaseHeader*>(&scene)};
-    XrFrameEndInfo frame{XR_TYPE_FRAME_END_INFO, nullptr, 1, XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 1, layers};
-    owner.crop_overlay.buffers[0] = std::make_shared<SessionState::CropOverlay::Buffer>();
-    owner.crop_overlay.buffers[0]->colors.swapchain = h<XrSwapchain>(671);
-    owner.crop_overlay.published = 0;
-    owner.crop_overlay.visible = owner.crop_overlay.optics_valid = true;
-    owner.crop_overlay.published_mask = live;
-    const auto downstream = [](XrSession, const XrFrameEndInfo* submitted) -> XrResult {
-        check(submitted->layerCount == 3 && submitted->layers[0]->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION,
-            "Final submission adds two foreground masks after the original projection");
-        const auto* scene = reinterpret_cast<const XrCompositionLayerProjection*>(submitted->layers[0]);
-        const auto* left = reinterpret_cast<const XrCompositionLayerQuad*>(submitted->layers[1]);
-        const auto* right = reinterpret_cast<const XrCompositionLayerQuad*>(submitted->layers[2]);
-        check(left->type == XR_TYPE_COMPOSITION_LAYER_QUAD && left->eyeVisibility == XR_EYE_VISIBILITY_LEFT &&
-            right->eyeVisibility == XR_EYE_VISIBILITY_RIGHT && left->space == h<XrSpace>(672) && right->space == left->space &&
-            left->subImage.swapchain != scene->views[0].subImage.swapchain &&
-            left->layerFlags == XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT && scene->views[0].next &&
-            scene->views[0].subImage.imageRect.extent.width == 1600, "Black and preview layers preserve the eye images and depth chain");
-        check(std::abs(left->size.width - (std::tan(.68F) - std::tan(-.98F))) < 1e-6F &&
-            std::abs(right->size.width - (std::tan(.96F) - std::tan(-.61F))) < 1e-6F &&
-            left->subImage.imageRect.offset.y == mask_tile(0, true).offset.y,
-            "Each mask uses its original headset FOV, even when the submitted scene FOV differs");
-        return XR_SUCCESS;
-    };
-    check(end_frame_with_publication(session, &frame, downstream) == XR_SUCCESS, "Native final submission applies crop layers");
-    register_presenter_end_frame(session, downstream);
-    check(presenter_end_frame_with_menu_locked(session, &frame) == XR_SUCCESS, "Frame Gen final submission applies the same crop layers");
-    frame.displayTime = 400'000'000;
-    headset_crop::Frame between_flashes;
-    const auto* still_black = between_flashes.apply(session, &frame, 1);
-    check(still_black->layerCount == 3 && reinterpret_cast<const XrCompositionLayerQuad*>(still_black->layers[1])->subImage.imageRect.offset.y == mask_tile(0, false).offset.y,
-        "Preview blinks without removing the black mask");
-    const XrCompositionLayerQuad app_overlay{XR_TYPE_COMPOSITION_LAYER_QUAD}, menu{XR_TYPE_COMPOSITION_LAYER_QUAD};
-    const XrCompositionLayerBaseHeader* with_overlays[]{layers[0], reinterpret_cast<const XrCompositionLayerBaseHeader*>(&app_overlay),
-        reinterpret_cast<const XrCompositionLayerBaseHeader*>(&menu)};
-    auto layered_frame = frame;
-    layered_frame.layerCount = 3;
-    layered_frame.layers = with_overlays;
-    headset_crop::Frame ordered;
-    const auto* masked = ordered.apply(session, &layered_frame, 2);
-    check(masked->layerCount == 5 && masked->layers[1] == with_overlays[1] && masked->layers[4] == with_overlays[2],
-        "Masks cover the app's layers and leave Cheeky's menu visible above them");
-    owner.max_layers = 1;
-    headset_crop::Frame at_limit;
-    check(at_limit.apply(session, &frame, 1) == &frame && frame.layerCount == 1 && frame.layers == layers &&
-        owner.crop_overlay.status == PreviewStatus::layer_limit,
-        "Layer limit leaves the application frame intact");
     published_menus.erase(session);
     sessions.erase(session);
     instances.erase(instance);

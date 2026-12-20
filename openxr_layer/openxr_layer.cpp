@@ -4,6 +4,7 @@
 #define XR_USE_GRAPHICS_API_VULKAN
 
 #include <Windows.h>
+#include <shellapi.h>
 #include <d3d11.h>
 #include <d3d12.h>
 #include <filesystem>
@@ -618,23 +619,13 @@ struct SessionState {
         bool failed{}, counting{};
     } performance_card;
     struct CropOverlay {
-        struct Buffer {
-            Menu colors;
-            std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> uploads;
-        };
-        std::array<std::shared_ptr<Buffer>, 2> buffers;
-        std::array<XrView, 2> optics{};
         cheeky::fov_crop::Settings preview;
-        cheeky::fov_crop::Mask published_mask;
-        cheeky::fov_crop::Mask prepared_mask;
-        cheeky::performance_card::Image prepared;
         cheeky::fov_crop::PreviewStatus status{};
-        unsigned published{2};
-        ULONGLONG next_query{}, next_optics{}, retry_at{};
-        bool optics_valid{}, visible{};
+        ULONGLONG next_query{};
     } crop_overlay;
     cheeky::fov_crop::Settings fov_crop;
     std::shared_ptr<headset_crop::Padding> crop_padding;
+    bool crop_fixed{};
     Microsoft::WRL::ComPtr<ID3D12Resource> cursor_upload;
     bool cursor_ready{}, cursor_failed{}, cursor_controller_drag{};
     struct LocatedProjection {
@@ -2942,7 +2933,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
 
     InstanceState state{};
     state.instance = *instance;
-    if (headset_crop::startup_size_supported(*info, quad_capture_executable(L"AC2-Win64-Shipping.exe")))
+    if (headset_crop::startup_size_supported(*info, quad_capture_executable(L"AC2-Win64-Shipping.exe"),
+        quad_capture_executable(L"ZeroCaliber_2-Win64-Shipping.exe") && headset_crop::explicit_directx_launch()))
         state.fov_crop = headset_crop::read_profile();
     state.quad_capture_enabled = quad_requested;
     state.quad_capture_prefer_quad = quad_requested&&prefer_quad_host;
@@ -3064,7 +3056,6 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
 ) {
     std::lock_guard menu_lock(menu_mutex);
     std::vector<std::shared_ptr<cheeky::fg::Presenter>> retired_presenters;
-    std::vector<SessionState::CropOverlay> retired_crops;
     std::vector<std::shared_ptr<headset_crop::Padding>> retired_padding;
     Dispatch dispatch{};
     XrAction action{XR_NULL_HANDLE};
@@ -3090,9 +3081,6 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
                 destroy_menu(session_it->second.cursor_menu, dispatch);
                 destroy_menu(session_it->second.performance_card.next, dispatch);
                 destroy_menu(session_it->second.performance_card.shown, dispatch);
-                if (std::any_of(session_it->second.crop_overlay.buffers.begin(), session_it->second.crop_overlay.buffers.end(),
-                    [](const auto& buffer) { return buffer && buffer->colors.swapchain != XR_NULL_HANDLE; }))
-                    retired_crops.push_back(std::move(session_it->second.crop_overlay));
                 session_it->second.calibration.destroy(cheeky::openxr_calibration::bridge());
                 if(session_it->second.fg)retired_presenters.push_back(std::move(session_it->second.fg));
                 if (session_it->second.crop_padding) retired_padding.push_back(std::move(session_it->second.crop_padding));
@@ -3116,7 +3104,6 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
     for(auto& presenter:retired_presenters)presenter->invalidate_temporal();
     retired_presenters.clear();
     retired_padding.clear();
-    for (auto& crop : retired_crops) for (auto& buffer : crop.buffers) if (buffer) destroy_menu(buffer->colors, dispatch);
     if (action != XR_NULL_HANDLE && dispatch.destroy_action != nullptr) {
         static_cast<void>(dispatch.destroy_action(action));
     }
@@ -3294,16 +3281,18 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
     // work keep using it. The runtime's queue follows it through the handoff.
     session_state.runtime_order = order;
     if (session_state.graphics_api == 11 || session_state.graphics_api == 12) {
+        const auto& crop_dispatch = instance_state->dispatch;
+        if (headset_crop::can_write(crop_dispatch))
+            session_state.crop_padding = headset_crop::Padding::create(session_state, crop_dispatch);
         if (cheeky::fov_crop::enabled(instance_state->fov_crop)) {
-            const auto mode = headset_crop::stereo_fov(instance_state->dispatch, instance, info->systemId);
-            if (mode == headset_crop::StereoFov::fixed_fov)
-                session_state.crop_padding = headset_crop::Padding::create(session_state, instance_state->dispatch);
-            if (mode == headset_crop::StereoFov::mutable_fov || session_state.crop_padding)
+            const auto mode = headset_crop::stereo_fov(crop_dispatch, instance, info->systemId);
+            session_state.crop_fixed = mode == headset_crop::StereoFov::fixed_fov && bool(session_state.crop_padding);
+            if (mode == headset_crop::StereoFov::mutable_fov || session_state.crop_fixed)
                 session_state.fov_crop = instance_state->fov_crop;
         }
         log_startup("FOV-CROP runtime=%s graphics_api=D3D%u requested=%u active=%u padding=%u\n", instance_state->runtime_name.c_str(),
             session_state.graphics_api, unsigned(cheeky::fov_crop::enabled(instance_state->fov_crop)),
-            unsigned(cheeky::fov_crop::enabled(session_state.fov_crop)), unsigned(bool(session_state.crop_padding)));
+            unsigned(cheeky::fov_crop::enabled(session_state.fov_crop)), unsigned(session_state.crop_fixed));
     }
     session_state.generation = next_session_generation.fetch_add(
         1U, std::memory_order_relaxed
@@ -3348,7 +3337,6 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     std::lock_guard menu_lock(menu_mutex);
     std::shared_ptr<cheeky::fg::Presenter> retired_fg;
     std::shared_ptr<cheeky::quad_publication::Output> retired_output;
-    SessionState::CropOverlay retired_crop;
     std::shared_ptr<headset_crop::Padding> retired_padding;
     Dispatch dispatch{};
     XrSpace gaze_space{XR_NULL_HANDLE};
@@ -3370,7 +3358,6 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
         destroy_menu(session_it->second.cursor_menu, dispatch);
         destroy_menu(session_it->second.performance_card.next, dispatch);
         destroy_menu(session_it->second.performance_card.shown, dispatch);
-        retired_crop = std::move(session_it->second.crop_overlay);
         retired_padding = std::move(session_it->second.crop_padding);
         gaze_space = session_it->second.gaze_space;
         calibration_local_space = session_it->second.calibration_local_space;
@@ -3395,7 +3382,6 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     if(retired_fg)retired_fg->invalidate_temporal();
     retired_fg.reset();
     retired_padding.reset();
-    for (auto& buffer : retired_crop.buffers) if (buffer) destroy_menu(buffer->colors, dispatch);
     if (retired_output) retired_output->close();
     age_retired_chains(session,true);
     gate_swapchain_calls.store(false,std::memory_order_release); // No presenter is left.
@@ -4565,7 +4551,10 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
         if (owner != sessions.end() && owner->second.crop_padding && next) {
             if (crop_presenter && owner->second.crop_padding->uses_runtime_queue(true))
                 next = runtime_release_swapchain_image.load();
-            if (chain.crop_capture && !(chain.create_info.createFlags & XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT) &&
+            const bool static_image = (chain.create_info.createFlags & XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT) != 0;
+            if (chain.crop_capture && !static_image && !headset_crop::needs_pixels(owner->second)) chain.crop_copy.reset();
+            if (chain.crop_capture && (static_image || headset_crop::needs_pixels(owner->second)) &&
+                !(chain.create_info.createFlags & XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT) &&
                 !chain.acquired_images.empty() && chain.acquired_images.front().second) {
                 padding = owner->second.crop_padding;
                 crop_format = static_cast<DXGI_FORMAT>(chain.create_info.format);
@@ -4791,7 +4780,7 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
             fn.acquire = cheeky_xrAcquireSwapchainImage;
             fn.wait_image = cheeky_xrWaitSwapchainImage;
             fn.release = cheeky_xrReleaseSwapchainImage;
-            candidate->fixed_fov_padding = true;
+            candidate->fixed_fov_padding = owner.crop_fixed;
         }
         if (const auto output=std::dynamic_pointer_cast<cheeky::quad_publication::Output11>(owner.quad_output))
             candidate->quad_publish11 = [output](const auto& textures,
@@ -5477,7 +5466,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
         forward_held_app_releases(AppReleaseForward::passthrough);
         return end_frame_with_publication(session, info, next, frame_end_info ? frame_end_info->layerCount : 0);};
     performance_overlay::Frame with_card;
-    if (menu_session) headset_crop::update(*menu_session, menu_dispatch, frame_end_info);
+    if (menu_session) headset_crop::update(*menu_session, frame_end_info);
     const auto* shown_info = menu_session ? with_card.apply(frame_end_info, *menu_session, menu_dispatch, bool(presenter)) : frame_end_info;
     const auto result = menu_session ? submit_menu_frame(shown_info,menu_dispatch,*menu_session,bool(presenter),downstream)
                                      : downstream(frame_end_info);

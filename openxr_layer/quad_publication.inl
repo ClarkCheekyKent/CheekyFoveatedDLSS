@@ -205,10 +205,8 @@ XrResult end_frame_with_publication(XrSession session, const XrFrameEndInfo* inf
         }
     }
     headset_crop::PaddedFrame padded;
-    headset_crop::Frame crop;
     const auto crop_submission = [&](const XrFrameEndInfo* frame) {
-        const auto* prepared = padded.apply(session, frame, application_layers);
-        return crop.apply(session, prepared, application_layers);
+        return padded.apply(session, frame, application_layers);
     };
     if (!output && !log_vram) return next(session, crop_submission(info));
     const auto output11 = std::dynamic_pointer_cast<Output11>(output);
