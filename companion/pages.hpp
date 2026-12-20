@@ -36,6 +36,9 @@ inline constexpr char live[] = "@live", // The game answers.
     quad_publication_game[] = "@quad_publication_game", // Editing a game profile.
     quad_publication_active[] = "@quad_publication_active",
     consensus_unavailable[] = "@consensus_unavailable",
+    fg_guides_unavailable[] = "@fg_guides_unavailable", fg_using_optiflow[] = "@fg_using_optiflow",
+    fg_center_fallback[] = "@fg_center_fallback", fg_periphery_fallback[] = "@fg_periphery_fallback",
+    fg_vulkan_submission[] = "@fg_vulkan_submission",
     full_crop[] = "@full_crop"; // Automatic eye calibration has arrived at the full search.
 inline std::string view(int number) { return "@view" + std::to_string(number); } // The role of view 1 to 8; absent: no such view.
 }
@@ -91,9 +94,12 @@ inline bool is_shown(const Row& row, const Values& values, bool game_dlss) {
         (game_dlss || !row.game_dlss) && (row.kind != RowKind::choice || offered(row, values, game_dlss).size() > 1);
 }
 // What Cheeky runs in a game without DLSS, as without_game_inputs in src/settings.hpp.
-inline Values without_game_dlss(Values values) {
+inline void use_optiflow(Values& values) {
     for (const auto* key : {"FgCenterMethod", "FgPeripheralMethod"})
         if (const auto found = values.find(key); found != values.end()) found->second = cheeky_fg_without_game(static_cast<unsigned>(found->second));
+}
+inline Values without_game_dlss(Values values, bool fg=true) {
+    if(fg)use_optiflow(values);
     if (const auto found = values.find("NrProcessingOrder"); found != values.end()) found->second = 2;
     if (const auto found = values.find("NrUniversalMotion"); found != values.end() && found->second == 1) found->second = 0;
     return values;
@@ -106,9 +112,13 @@ inline constexpr Option periphery_preset[]{{5, L"E (fastest)"}, {10, L"J"}, {11,
 inline constexpr Option multiplier[]{{2, L"2x"}, {3, L"3x"}, {4, L"4x"}};
 inline constexpr Option rr_preset[]{{0, L"Game default"}, {4, L"D"}, {5, L"E"}, {6, L"F"}};
 // Type and interpolation together make one method number; see fg_methods.hpp.
-inline constexpr Option fg_center_type[]{{0, L"DLSS-G", true}, {1, L"DLSS Vectors", true}, {2, L"Optiflow"}, {3, L"Optiflow + Depth", true}};
-inline constexpr Option fg_periphery_type[]{{0, L"DLSS-G", true, [](const Values& v) { return is_on(v, fact::quad_fg); }},
-    {1, L"DLSS Vectors", true}, {2, L"Optiflow"}, {3, L"Optiflow + Depth", true}, {4, L"Previous frame"}};
+inline bool fg_guides_unavailable(const Values& v) {return is_on(v,fact::fg_guides_unavailable);}
+inline constexpr Option fg_center_type[]{{0, L"DLSS-G", false, nullptr, fg_guides_unavailable},
+    {1, L"DLSS Vectors", false, nullptr, fg_guides_unavailable}, {2, L"Optiflow"},
+    {3, L"Optiflow + Depth", false, nullptr, fg_guides_unavailable}};
+inline constexpr Option fg_periphery_type[]{{0, L"DLSS-G", false, [](const Values& v) { return is_on(v, fact::quad_fg); }, fg_guides_unavailable},
+    {1, L"DLSS Vectors", false, nullptr, fg_guides_unavailable}, {2, L"Optiflow"},
+    {3, L"Optiflow + Depth", false, nullptr, fg_guides_unavailable}, {4, L"Previous frame"}};
 inline constexpr Option fg_interpolation[]{{0, L"Simple warping"}, {1, L"Bidirectional"}, {2, L"Confidence-guided"}, {3, L"Confidence-guided, fast"}};
 inline constexpr Option dlssg_preset[]{{1, L"A"}, {2, L"B"}, {3, L"C (Lite)"}};
 inline constexpr Option flow_speed[]{{0, L"Quality"}, {1, L"Medium"}, {2, L"Fast"}};
@@ -212,8 +222,13 @@ inline bool fg_periphery_scale(V v) { return fg_foveated(v) || quad_publication_
 inline bool fg_region(V v) { return fg_foveated(v) && !quad_fg(v); }
 inline bool fg_own_region(V v) { return fg_region(v) && !is_on(v, "FgMatchSrRegion"); }
 inline bool dlssg(V v) { return method_of(v, "FgCenterMethod") == 0 || (fg_foveated(v) && method_of(v, "FgPeripheralMethod") == 0); }
-inline bool center_shader(V v) { return cheeky_fg_shader(method_of(v, "FgCenterMethod")); }
-inline bool periphery_shader(V v) { return fg_foveated(v) && cheeky_fg_shader(method_of(v, "FgPeripheralMethod")); }
+inline bool center_shader(V v) { return !is_on(v,fact::fg_center_fallback)&&cheeky_fg_shader(method_of(v, "FgCenterMethod")); }
+inline bool periphery_shader(V v) { return fg_foveated(v)&&!is_on(v,fact::fg_periphery_fallback)&&cheeky_fg_shader(method_of(v, "FgPeripheralMethod")); }
+inline bool fg_vulkan_submission(V v) {return is_on(v,fact::fg_vulkan_submission);}
+inline bool fg_using_optiflow(V v) {return is_on(v,fact::fg_using_optiflow);}
+inline bool fg_waiting_for_guides(V v) {
+    return is_on(v,fact::fg_guides_unavailable)&&!fg_using_optiflow(v)&&!fg_vulkan_submission(v);
+}
 inline bool center_flow(V v) { return cheeky_fg_optical(method_of(v, "FgCenterMethod")); }
 inline bool periphery_flow(V v) { return fg_foveated(v) && cheeky_fg_optical(method_of(v, "FgPeripheralMethod")); }
 inline bool universal(V v) { return value_of(v, "NrProcessingOrder") == 2; }
@@ -347,6 +362,9 @@ inline const std::vector<Row>& frame_gen() {
     using namespace parts;
     static const std::vector<Row> rows{
         toggle("FgEnabled", L"Frame generation", L"Adds frames between the game's own. Experimental."),
+        when(shown::fg_vulkan_submission,note(L"Frame Gen is unavailable with Vulkan headset submission.")),
+        when(shown::fg_using_optiflow,note(L"Using Optiflow until stereo guides return. Your saved methods will resume automatically.")),
+        when(shown::fg_waiting_for_guides,note(L"Stereo guides are unavailable. DLSS-G, DLSS Vectors, and Optiflow + Depth need them.")),
         toggle("FgAutoMultiplier", L"Automatic multiplier", L"Moves between 2x and 4x as the load changes."),
         choice("FgMultiplier", L"Multiplier", choices::multiplier, L"Higher multipliers lower the game's target frame rate.", shown::manual_multiplier),
         heading(L"Center"),

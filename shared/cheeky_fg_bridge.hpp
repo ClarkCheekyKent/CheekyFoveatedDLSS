@@ -146,6 +146,8 @@ struct CheekyFgStatus {
     std::uint64_t native_frames{}, generated_frames{}, fallback_frames{};
 };
 using CheekyFgStatusFn = bool(__cdecl*)(CheekyFgStatus*);
+enum class CheekyFgGuideState : std::uint32_t { unchecked, unavailable, ready };
+using CheekyFgGuideStateFn = CheekyFgGuideState(__cdecl*)();
 struct CheekyFgDiagnostic {
     std::uint32_t abi{CHEEKY_FG_CONTROL_ABI},size{sizeof(CheekyFgDiagnostic)};
     char message[384]{};

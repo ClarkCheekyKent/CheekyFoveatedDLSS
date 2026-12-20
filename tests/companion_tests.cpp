@@ -194,8 +194,11 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
             key == "NrWarpCurve" || key == "NrWarpCrop" || key == "SchemaVersion", "Every setting has a place: " + key);
     for (unsigned method = 0; method <= cheeky_fg_previous; ++method)
         require(parts::fg_method(parts::fg_type(method), parts::fg_interpolation(method)) == method, "Type and interpolation give back the method");
-    for (const auto& option : choices::fg_periphery_type)
-        require(option.game_dlss == cheeky_fg_needs_game(parts::fg_method(option.value, 2)), "Frame generation types that need game DLSS are marked");
+    for (const auto& option : choices::fg_periphery_type) {
+        const Values without_guides{{fact::fg_guides_unavailable,1}};
+        require(option_enabled(option,without_guides) != cheeky_fg_needs_game(parts::fg_method(option.value,2)),
+            "Frame generation types that need stereo guides are disabled when they are unavailable");
+    }
     {
         auto values = settings_values(Settings{});
         const auto find = [](const std::vector<Row>& rows, std::string_view key) -> const Row& {
@@ -258,6 +261,7 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         values[fact::game_dlss] = 0;
         require(!on(rows::upscaling(), "@upscaling_advanced") && !on(rows::dlss5(), "D3D11D3D12Transport"), "AFW and the transport are for UEVR games");
         values[fact::uevr] = values[fact::afw] = 1; values["AutoStereoAlignment"] = 0;
+        values["CenterMode"] = static_cast<unsigned>(cheeky::foveated_dlss::FoveationCenterMode::fixed);
         bool afw_choice{};
         for (const auto& row : rows::headset()) afw_choice |= row.key && std::string_view(row.key) == "AfwManualCoverage";
         require(on(rows::upscaling(), "@upscaling_advanced") && !on(rows::upscaling(), "AfwWarpMargin"), "The AFW margin starts folded away");
@@ -333,6 +337,29 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
     dlss_settings.fg.peripheral_method = cheeky_fg_optical_depth;
     auto left = without_game_dlss(settings_values(dlss_settings));
     require(left == settings_values(cheeky::foveated_dlss::without_game_inputs(dlss_settings, true, true)), "A game without DLSS shows what Cheeky falls back to");
+    {
+        const auto saved=settings_values(dlss_settings);
+        auto shown=without_game_dlss(saved,false);
+        require(method_of(shown,parts::center)==cheeky_fg_dlss&&method_of(shown,parts::periphery)==cheeky_fg_optical_depth,
+            "Guide availability does not replace the saved methods");
+        shown[fact::fg_guides_unavailable]=1;
+        use_optiflow(shown);
+        const auto& fg_rows=rows::frame_gen();
+        const auto center_row=std::ranges::find_if(fg_rows,[](const Row& row) {
+            return row.key&&std::string_view(row.key)=="FgCenterMethod.type";
+        });
+        require(center_row!=fg_rows.end(),"The center method has a control");
+        const auto offered_center=offered(*center_row,shown,false);
+        require(offered_center.size()==4&&std::count_if(offered_center.begin(),offered_center.end(),[&](const Option& option) {
+            return option_enabled(option,shown);
+        })==1&&option_enabled(offered_center[2],shown),"Keep guide-dependent modes visible but disabled");
+        require(method_of(shown,parts::center)==cheeky_fg_optical_flow&&method_of(shown,parts::periphery)==cheeky_fg_optical_flow&&
+            method_of(saved,parts::center)==cheeky_fg_dlss,"Optiflow fallback leaves the saved Center and Periphery available for recovery");
+        const auto pending=read_status(R"({"protocol":1,"fg":{"guide_state":1},"game_dlss":{"state":"active","fg_fallback":true}})");
+        require(pending.fg_guides_unavailable&&pending.fg_using_optiflow,"Use guide availability even after the game has used DLSS");
+        const auto recovered=read_status(R"({"protocol":1,"fg":{"guide_state":2},"game_dlss":{"state":"active","fg_fallback":false}})");
+        require(!recovered.fg_guides_unavailable&&!recovered.fg_using_optiflow,"Restored guides re-enable the original options");
+    }
     for (const auto* rows : {&rows::upscaling(), &rows::frame_gen(), &rows::dlss5(), &rows::headset(), &rows::diagnostics()})
         for (const auto& row : *rows) {
             if (row.kind != RowKind::choice || !is_shown(row, left, false)) continue;

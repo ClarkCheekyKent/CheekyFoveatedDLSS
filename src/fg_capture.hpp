@@ -3,6 +3,7 @@ struct ID3D11DeviceContext;
 #include "../shared/cheeky_fg_bridge.hpp"
 namespace cheeky::foveated_dlss {
 CheekyFgStatus fg_status() noexcept;
+CheekyFgGuideState fg_guide_state() noexcept;
 CheekyFgDiagnostic fg_diagnostic() noexcept;
 bool fg_performance(CheekyFgPerformance&) noexcept;
 bool fg_batch_timings(CheekyFgBatchTimingsV2&) noexcept;

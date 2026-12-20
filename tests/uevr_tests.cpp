@@ -774,7 +774,7 @@ int main(int argc, char** argv) {
             require(control_fn(&control) && !control.enabled,"FG reset restores live opt-out");
             // No DLSS evaluations are submitted here: these exports must expose
             // direct OpenXR placement without waiting for marker calibration.
-            command("1\n940\nset\nFgEnabled=true\nFgCenterMethod=7\nFgFoveated=true\nFgMatchSrRegion=true\nAutoStereoAlignment=true\nAlignedHeightOffset=0.12\nNrEnabled=true\nNrProcessingOrder=2");
+            command("1\n940\nset\nFgEnabled=true\nFgCenterMethod=7\nFgFoveated=true\nFgMatchSrRegion=true\nCenterMode=0\nAutoStereoAlignment=true\nAlignedHeightOffset=0.12\nNrEnabled=true\nNrProcessingOrder=2");
             color_options={};
             require(color_fn(&color_options)&&color_options.automatic_alignment_mask==3&&
                 std::abs(color_options.aligned_height_offset-.12f)<1.e-5f,
