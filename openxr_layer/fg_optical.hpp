@@ -23,7 +23,7 @@
 namespace cheeky::fg {
 namespace optical {
 using Microsoft::WRL::ComPtr;
-inline bool color_options(CheekyFgColorOptionsV1& options){
+inline bool color_options(CheekyFgColorOptionsV1& options,bool* guides_requested=nullptr){
     const auto runtime=GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll");
     const auto get=runtime?reinterpret_cast<CheekyFgColorOptionsFn>(GetProcAddress(runtime,"CheekyFG_GetColorOptionsV1")):nullptr;
     if(!get)return false;
@@ -34,7 +34,17 @@ inline bool color_options(CheekyFgColorOptionsV1& options){
             if(!get(&options))return false; // Older runtimes retain static placement.
         }
     }
+    if(guides_requested) *guides_requested=cheeky_fg_needs_guides(options.eyes[0].center_method,
+        options.eyes[0].peripheral_method,options.foveated!=0);
     return options.enabled!=0;
+}
+inline void use_optiflow(CheekyFgColorOptionsV1& options) noexcept {
+    for(auto& eye:options.eyes){
+        eye.center_method=cheeky_fg_without_game(eye.center_method);
+        eye.peripheral_method=cheeky_fg_without_game(eye.peripheral_method);
+        // A guided frame and an image-only frame use different temporal histories.
+        eye.configuration ^= 0x8ad7fa4da15e6421ull;
+    }
 }
 // Sessions rebuilt after their first initialization (each stalls generation).
 inline std::atomic<std::uint64_t> rebuilds{};

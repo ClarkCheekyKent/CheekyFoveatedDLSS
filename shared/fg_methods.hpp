@@ -38,6 +38,9 @@ inline bool cheeky_fg_image_only(unsigned center,unsigned periphery,bool foveate
 }
 // DLSS-G, DLSS vectors and depth read the game's DLSS guides at its output size.
 inline bool cheeky_fg_needs_game(unsigned m) noexcept {return m<=4||(m>=9&&m<=12);}
+inline bool cheeky_fg_needs_guides(unsigned center,unsigned periphery,bool foveated) noexcept {
+    return cheeky_fg_needs_game(center)||(foveated&&cheeky_fg_needs_game(periphery));
+}
 // Plain optical flow with the same interpolation; DLSS-G takes the menu default.
 inline unsigned cheeky_fg_without_game(unsigned m) noexcept {
     return m==cheeky_fg_dlss?cheeky_fg_optical_flow:cheeky_fg_dlss_vectors(m)?m+4:m>=9&&m<=12?m-4:m;

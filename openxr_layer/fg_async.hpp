@@ -4,6 +4,7 @@
 #include "fg_burst_capture.hpp"
 #include "fg_native_submission_math.hpp"
 #include "fg_display_clock.hpp"
+#include "fg_guide_availability.hpp"
 #include "../src/fg_source_lifecycle.hpp"
 #include <condition_variable>
 #include <thread>
@@ -62,6 +63,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
     }
     std::condition_variable_any changed;
     std::mutex capture_mutex;
+    GuideAvailability game_guides;
     std::thread presentation_thread,generation_thread,release_thread;
     FgBurstCapture burst;
     std::uint64_t burst_native{},burst_current{},burst_presentation{};
@@ -562,6 +564,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
         if(release_thread.joinable())release_thread.join();
         std::lock_guard capture_lock(capture_mutex);
         backend->retire();
+        game_guides.reset();
         native_nr_previous.reset();native_nr_inflight.reset();
         std::lock_guard lock(mx);discard_pending();ready.clear();latest_native.reset();last_fg_borders={};slots={};
         captured.clear();backend->discard_captures(true);capture_tokens.clear();capture_frames.clear();capture_times.clear();capture_ready.clear();color_stamp_frame=color_stamp_token=0;capture_overflow=false;capture_cpu_accumulator=0;started=false;credits=0;fg_active=pacing_active=false;
@@ -647,7 +650,7 @@ struct BufferedPresenter final : Presenter, BufferedGpuResources {
         const auto storage_query=runtime?reinterpret_cast<CheekyFgStorageOptionsFn>(GetProcAddress(runtime,"CheekyFG_GetStorageOptionsV1")):nullptr;
         CheekyFgStorageOptions storage;
         if(storage_query)storage_query(&storage);
-        if(native_quad_buffered)storage.compact=0;
+        if(native_quad_buffered||game_guides.state()!=CheekyFgGuideState::ready)storage.compact=0;
         const auto crop_query=runtime?reinterpret_cast<CheekyFgStaticEyeCropsFn>(
             GetProcAddress(runtime,"CheekyFG_GetStaticEyeCropsV1")):nullptr;
         CheekyFgStaticEyeCropsV1 crops;

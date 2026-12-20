@@ -5132,10 +5132,11 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
     const bool use_native_nr=nr_requested&&!requested;
     const bool fg_requested_now=(requested && mode_allows_fg)||use_native_nr;
     std::shared_ptr<cheeky::fg::BufferedPresenter> finishing_quad;
-    bool quad_active{},native_quad_buffered{};
+    bool quad_active{},native_quad_buffered{},quad_guide_preflight{};
     {
         std::lock_guard lock(state_mutex);const auto found=sessions.find(session);
         quad_active=found!=sessions.end()&&bool(found->second.quad_output);
+        quad_guide_preflight=found!=sessions.end()&&found->second.quad_capture&&found->second.quad_capture->d3d11;
         native_quad_buffered=quad_active&&!requested&&!nr_requested&&!paused_for_uevr_mode&&mode_allows_fg&&
             found->second.graphics_api==12&&found->second.runtime_order&&
             instances.at(found->second.instance).runtime_name=="Pimax OpenXR";
@@ -5152,6 +5153,10 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
     // Keep the old owner visible to the render thread until its pipelined
     // xrEndFrame finishes. Waiting while holding state_mutex would deadlock it.
     if(finishing_quad)finishing_quad->finish_application_frame();
+    CheekyFgColorOptionsV1 quad_color;
+    bool quad_guides_requested{};
+    const bool quad_optiflow_available=quad_guide_preflight&&
+        (cheeky::fg::optical::color_options(quad_color,&quad_guides_requested)||quad_guides_requested);
     unsigned live_quad_wide_percent{};
     if (runtime && quad_active) {
         const auto query = reinterpret_cast<CheekyFgStorageOptionsFn>(GetProcAddress(runtime,"CheekyFG_GetStorageOptionsV1"));
@@ -5184,7 +5189,7 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
             std::lock_guard fg_lock(presenter->mx);
             // The native D3D11 backend builds its quad guides per presented
             // frame and shows native frames until they arrive.
-            if(buffered&&!buffered->started&&!buffered->native11){
+            if(buffered&&!buffered->started&&!buffered->native11&&!quad_optiflow_available){
                 if(!owner.quad_capture->d3d11->fg_guides->ready()){
                     presenter->state=CheekyFgState::waiting_for_guides;
                     strcpy_s(buffered->diagnostic,"Preparing four-view guides; native presentation remains active");presenter.reset();
@@ -5356,6 +5361,17 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyFG_ObserveShaderD3D11V1(cons
 }
 extern "C" __declspec(dllexport) unsigned __cdecl CheekyOpenXR_GetSubmissionApiV1() noexcept {
     return submission_graphics_api.load();
+}
+
+extern "C" __declspec(dllexport) CheekyFgGuideState __cdecl CheekyFG_GetGuideStateV1() noexcept {
+    std::lock_guard lock(state_mutex);
+    for(const auto& [handle,owner]:sessions){
+        if(!owner.running)continue;
+        const auto buffered=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(owner.fg);
+        if(buffered&&!buffered->native_nr_only&&!buffered->native_quad_buffered)
+            return buffered->game_guides.state();
+    }
+    return CheekyFgGuideState::unchecked;
 }
 
 extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetStatus(CheekyFgStatus* out) noexcept {

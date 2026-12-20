@@ -844,6 +844,11 @@ CheekyFgStatus fg_status() noexcept {
     if (query && query(&status)) status.controls_supported = true;
     return status;
 }
+CheekyFgGuideState fg_guide_state() noexcept {
+    const auto layer=GetModuleHandleW(L"CheekyOpenXRLayer.dll");
+    const auto query=layer?reinterpret_cast<CheekyFgGuideStateFn>(GetProcAddress(layer,"CheekyFG_GetGuideStateV1")):nullptr;
+    return query?query():CheekyFgGuideState::unchecked;
+}
 const char* fg_state_name(CheekyFgState value) noexcept {
     switch (value) {
     case CheekyFgState::off: return "Off";

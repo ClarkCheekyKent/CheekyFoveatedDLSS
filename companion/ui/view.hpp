@@ -113,7 +113,15 @@ struct View {
 
     void update_shown(const GameFacts& facts) {
         game_dlss = !facts.no_dlss || facts.show_all;
-        shown = game_dlss ? values : without_game_dlss(values);
+        shown = game_dlss ? values : without_game_dlss(values,false);
+        shown[fact::fg_guides_unavailable]=status.reachable&&status.fg_guides_unavailable;
+        shown[fact::fg_using_optiflow]=status.reachable&&status.fg_using_optiflow;
+        shown[fact::fg_vulkan_submission]=status.reachable&&status.fg_vulkan_submission;
+        if (is_on(shown,fact::fg_using_optiflow)) {
+            shown[fact::fg_center_fallback]=cheeky_fg_needs_game(method_of(values,parts::center));
+            shown[fact::fg_periphery_fallback]=cheeky_fg_needs_game(method_of(values,parts::periphery));
+            use_optiflow(shown);
+        }
         shown[fact::game_dlss] = game_dlss;
         const bool native = status.native_vr || facts.native_vr;
         shown[fact::native_vr] = native;
@@ -444,7 +452,11 @@ struct View {
         const auto before = this->shown;
         auto after = before;
         row.write(after, static_cast<int>(value));
-        for (const auto& [key, changed] : after) if (value_of(before, key) != changed) set_value(key.c_str(), changed);
+        for (const auto& [key, changed] : after) {
+            const bool explicit_fg_type = (key == parts::center && std::string_view(row.key) == "FgCenterMethod.type") ||
+                (key == parts::periphery && std::string_view(row.key) == "FgPeripheralMethod.type");
+            if (value_of(explicit_fg_type ? this->values : before, key) != changed) set_value(key.c_str(), changed);
+        }
     }
     bool just_pressed(const std::string& id, std::uint64_t within = 2000) { return this->pressed == id && GetTickCount64() - this->pressed_at < within; }
     void note_press(const std::string& id) { this->pressed = id; this->pressed_at = GetTickCount64(); redraw(); }
@@ -471,7 +483,10 @@ struct View {
     void draw_choice(const Row& row, float right, float middle) {
         const double value = row_value(row, this->shown);
         const auto options = offered(row, this->shown, this->game_dlss);
-        if (const float each = segment_width(options); each > 0) {
+        const std::string_view key=row.key;
+        const bool can_keep_optiflow=(key=="FgCenterMethod.type"&&is_on(shown,fact::fg_center_fallback))||
+            (key=="FgPeripheralMethod.type"&&is_on(shown,fact::fg_periphery_fallback));
+        if (const float each = can_keep_optiflow?0.f:segment_width(options); each > 0) {
             const float width = each * options.size();
             const Rect track{right - width, middle - t::control_height / 2, width, t::control_height};
             canvas.fill(track, t::raised, t::control_radius);
@@ -518,6 +533,13 @@ struct View {
     }
     std::wstring row_help(const Row& row) {
         std::wstring help = row.help;
+        if (row.key && is_on(shown,fact::fg_using_optiflow)) {
+            const std::string_view key=row.key;
+            const bool center=key=="FgCenterMethod.type"&&is_on(shown,fact::fg_center_fallback);
+            const bool periphery=key=="FgPeripheralMethod.type"&&is_on(shown,fact::fg_periphery_fallback);
+            if(center||periphery) return option_text(row.options,parts::fg_type(method_of(values,center?parts::center:parts::periphery)))+
+                L" is saved. Select Optiflow to keep using it.";
+        }
         if (row.kind == RowKind::button && !this->status.reachable) help += (help.empty() ? L"" : L" ") + std::wstring(L"Needs the game running.");
         return help;
     }

@@ -476,6 +476,18 @@ void fg_completion_validation(ID3D12Device* device,ID3D12CommandQueue* queue) {
 }
 
 void fg_hardening_validation() {
+    {
+        cheeky::fg::GuideAvailability guides;
+        check(guides.state()==CheekyFgGuideState::unchecked,"A new presenter has no guide observations");
+        check(!guides.observe(false),"A menu with no guides uses Optiflow");
+        check(!guides.observe(true)&&!guides.observe(false),"A single valid pair does not restore DLSS-G");
+        check(!guides.observe(true)&&!guides.observe(true)&&guides.observe(true),"Three stereo pairs restore the saved method");
+        for(unsigned i=0;i<7;++i)check(guides.observe(false),"Short dropouts retain the available method");
+        check(!guides.observe(false),"Sustained guide loss returns to Optiflow");
+        check(!guides.observe(true)&&!guides.observe(true)&&guides.observe(true),"Guides can recover again during fallback");
+        guides.reset();
+        check(guides.state()==CheekyFgGuideState::unchecked,"Restart clears guide status");
+    }
     fg_camera_validation();
     Microsoft::WRL::ComPtr<IDXGIFactory4> factory;Microsoft::WRL::ComPtr<IDXGIAdapter> warp;
     check(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))&&SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))),"Hardening WARP adapter");

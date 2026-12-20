@@ -40,6 +40,7 @@ struct Status {
     Values settings;
     Seen ray_reconstruction{}, dx11{}, hdr{};
     bool d3d12_dlss{}, vulkan_dlss{};
+    bool fg_guides_unavailable{}, fg_using_optiflow{}, fg_vulkan_submission{};
     bool quad{}, quad_fg{}, full_crop{}, consensus_unavailable{}; // As in pages.hpp, namespace fact.
     std::string quad_session, quad_state, calibration;
     std::vector<QuadView> views;
@@ -108,6 +109,9 @@ inline Status read_status(std::string_view snapshot, bool details = false) {
     }
     const auto fg = json_member(snapshot, "fg"), cadence = json_member(fg, "cadence");
     status.frame_gen = json_text(json_member(fg, "state"));
+    status.fg_guides_unavailable = stats::number(fg, "guide_state") == 1;
+    status.fg_using_optiflow = stats::flag(game_dlss, "fg_fallback") && status.fg_guides_unavailable;
+    status.fg_vulkan_submission = json_text(json_member(snapshot, "submission_api")) == "Vulkan";
     if (json_member(cadence, "valid") == "true") {
         status.game_fps = parse_number(json_member(cadence, "game_fps"));
         status.headset_fps = parse_number(json_member(cadence, "unique_fps"));

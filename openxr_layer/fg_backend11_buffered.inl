@@ -107,7 +107,15 @@ inline bool BufferedPresenter::prepare_native11(Native& job,const XrCompositionL
     if(!good)return false;
     if(inference_slot){
         CheekyFgColorOptionsV1 options;
-        if(optical::color_options(options)){
+        bool guides_requested{};
+        const bool image_only=optical::color_options(options,&guides_requested);
+        std::array<std::shared_ptr<Backend11::Guides>,2> guides;
+        // Keep consuming guide intervals during fallback so a valid stereo pair
+        // can restore the requested method without reconfiguring the presenter.
+        const bool matched=!image_only&&native11->take_guides(guides);
+        const bool use_fallback=guides_requested&&!game_guides.observe(matched);
+        if(image_only||use_fallback){
+            if(use_fallback)optical::use_optiflow(options);
             align_color_options(options,job.alignment);
             auto payload=std::make_shared<FrameGuides11>();
             for(unsigned eye=0;eye<2;++eye){auto guide=std::make_shared<Backend11::Guides>();
@@ -121,8 +129,7 @@ inline bool BufferedPresenter::prepare_native11(Native& job,const XrCompositionL
             job.guides=std::move(payload);job.policy={options.release_point,options.queue_priority,true};job.guides_valid=true;
             job.guide_state=CheekyFgState::waiting_for_history;return true;
         }
-        std::array<std::shared_ptr<Backend11::Guides>,2> guides;
-        if(native11->take_guides(guides)){
+        if(matched){
             auto payload=std::make_shared<FrameGuides11>();payload->eyes=std::move(guides);
             job.source_configuration=payload->eyes[0]->source.meta.configuration;
             job.guide_token=payload->eyes[0]->source.mapping_revision;

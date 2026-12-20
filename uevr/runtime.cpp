@@ -70,12 +70,12 @@ struct State {
     // and a DLSS module that loads after the hooks latches as intercepted.
     ULONGLONG first_frame_tick{};
     unsigned game_dlss_apis{};
-    bool dlss_loaded_before_hooks{}, dlss_module_seen{}, not_used_seen{}, dlss_return_noted{};
+    bool dlss_loaded_before_hooks{}, dlss_module_seen{};
     // Saved choices the game cannot feed are switched whenever they appear,
     // with one note per fallback. A session-only fallback keeps the ini.
     GameResolution resolution;
-    ULONGLONG next_game_input_check{}, resolution_since{};
-    bool resolution_mismatch{}, fg_fallback{}, nr_fallback{}, game_inputs_session_only{}, fg_noted{}, nr_noted{};
+    ULONGLONG next_game_input_check{};
+    bool nr_fallback{}, game_inputs_session_only{}, nr_noted{};
     std::vector<std::string> game_input_notes;
     GpuMemory memory;
     CheekyFgMemory fg_memory;
@@ -221,15 +221,23 @@ GameResolution game_resolution() {
     return r;
 }
 
-std::string game_dlss_json(State& s) {
+unsigned game_render_api(const State& s) noexcept {
+    if(s.game_renderer!=UINT32_MAX)return s.game_renderer;
+    if(s.game_dlss_apis==1U)return 0;
+    if(s.game_dlss_apis==2U)return 1;
+    if(s.game_dlss_apis==4U)return 2;
+    return UINT32_MAX;
+}
+
+std::string game_dlss_json(State& s,const char* activity,bool fg_fallback) {
     const auto elapsed = s.first_frame_tick ? GetTickCount64() - s.first_frame_tick : 0;
-    const auto effective = universal_nr_settings();
+    const auto effective = without_game_inputs(universal_nr_settings(),fg_fallback,false);
     std::ostringstream out; out << std::boolalpha;
-    out << "{\"state\":\"" << game_dlss_state(s) << "\",\"d3d11\":" << bool(s.game_dlss_apis & 1U) << ",\"d3d12\":" << bool(s.game_dlss_apis & 2U)
+    out << "{\"state\":\"" << activity << "\",\"d3d11\":" << bool(s.game_dlss_apis & 1U) << ",\"d3d12\":" << bool(s.game_dlss_apis & 2U)
         << ",\"vulkan\":" << bool(s.game_dlss_apis & 4U) << ",\"late_attach\":" << s.dlss_loaded_before_hooks
         << ",\"module_loaded\":" << (s.dlss_loaded_before_hooks || s.dlss_module_seen) << ",\"hooked\":" << game_dlss_hooked()
         << ",\"grace_ms\":2000,\"elapsed_ms\":" << elapsed
-        << ",\"fg_fallback\":" << s.fg_fallback << ",\"nr_fallback\":" << s.nr_fallback
+        << ",\"fg_fallback\":" << fg_fallback << ",\"nr_fallback\":" << s.nr_fallback
         << ",\"effective\":{\"fg_center_method\":" << effective.fg.center_method << ",\"fg_peripheral_method\":" << effective.fg.peripheral_method
         << ",\"nr_processing_order\":" << static_cast<unsigned>(effective.nr_processing_order) << "},\"notes\":[";
     for (std::size_t i = 0; i < s.game_input_notes.size(); ++i) out << (i ? "," : "") << "{\"text\":\"" << json_escape(s.game_input_notes[i]) << "\"}";
@@ -283,15 +291,17 @@ std::string snapshot_locked(State& s) {
     }
     if (!submission_api) submission_api = openvr_submission_graphics_api();
     if (!submission_api) submission_api = libovr_submission_graphics_api();
-    const auto game_dlss = game_dlss_json(s);
-    auto game_renderer = s.game_renderer;
-    if (game_renderer == UINT32_MAX) {
-        // Some headset-only hosts never see a desktop Present. The game's
-        // observed DLSS API can identify the renderer independently of XR.
-        if (s.game_dlss_apis == 1U) game_renderer = 0;
-        if (s.game_dlss_apis == 2U) game_renderer = 1;
-        if (s.game_dlss_apis == 4U) game_renderer = 2;
-    }
+    const auto activity=game_dlss_state(s);
+    const auto game_renderer=game_render_api(s);
+    auto guide_state=fg_guide_state();
+    const std::string_view dlss_activity=activity;
+    if(game_renderer==2||submission_api==100||
+        (guide_state==CheekyFgGuideState::unchecked&&(dlss_activity=="not_used"||dlss_activity=="unknown")))
+        guide_state=CheekyFgGuideState::unavailable;
+    const auto configured_fg=configured_settings().fg;
+    const bool fg_fallback=guide_state==CheekyFgGuideState::unavailable&&fg.compatible_session&&configured_fg.enabled&&
+        cheeky_fg_needs_guides(configured_fg.center_method,configured_fg.peripheral_method,configured_fg.foveated);
+    const auto game_dlss=game_dlss_json(s,activity,fg_fallback);
     const char* render_name = game_renderer == 0 ? "DX11" : game_renderer == 1 ? "DX12" : game_renderer == 2 ? "Vulkan" : "";
     const char* submission_name = submission_api == 11 ? "DX11" : submission_api == 12 ? "DX12" : submission_api == 100 ? "Vulkan" : "";
     out << "{\"protocol\":1,\"version\":\"" CHEEKY_VERSION "-" << host_id(s.host)
@@ -338,7 +348,8 @@ std::string snapshot_locked(State& s) {
         << ",\"gpu_3d_percent\":" << load.gpu_3d << ",\"gpu_graphics_percent\":" << load.gpu_graphics << ",\"gpu_compute_percent\":" << load.gpu_compute
         << ",\"gpu_flow_percent\":" << load.gpu_flow << ",\"gpu_copy_percent\":" << load.gpu_copy << ",\"vram_used_bytes\":" << load.vram_used << "}"
         << ",\"fg\":{\"layer_present\":" << bool(fg.layer_present)
-        << ",\"game_resolution_match\":{\"known\":" << s.resolution.known << ",\"match\":" << !s.resolution_mismatch
+        << ",\"guide_state\":" << static_cast<unsigned>(guide_state)
+        << ",\"game_resolution_match\":{\"known\":" << s.resolution.known << ",\"match\":" << (!s.resolution.known||s.resolution.match)
         << ",\"game_width\":" << s.resolution.game_width << ",\"game_height\":" << s.resolution.game_height
         << ",\"eye_width\":" << s.resolution.eye_width << ",\"eye_height\":" << s.resolution.eye_height << '}'
         << ",\"controls_supported\":" << bool(fg.controls_supported)
@@ -737,16 +748,9 @@ DWORD WINAPI persistence_worker(void*) {
 }
 void request_save(State& s) { s.save_requested = true; SetEvent(s.save_event); }
 
-const char* fg_type_name(unsigned method) {
-    return method == cheeky_fg_dlss ? "DLSS-G" : cheeky_fg_dlss_vectors(method) ? "DLSS Vectors" : "Optiflow + Depth";
-}
-
-// Sets the effective fallback every check and rewrites the saved choices like
-// a menu edit whenever they hold a game-only value: at the transition, and
-// again after a reset or an edited ini brings one back (commands map their
-// transaction too). The note goes out once per fallback. A late attach
-// (unknown) likely missed a DLSS game's calls, so it keeps the ini. A DLSS
-// module loading after not_used restores the options, not the saved values.
+// Vulkan currently has no guide producer for Frame Gen. Direct3D sessions
+// keep the saved method armed: the presenter can keep validating real guides
+// while it generates with Optiflow.
 void update_game_inputs(State& s) {
     const auto now = GetTickCount64();
     if (now < s.next_game_input_check) return;
@@ -754,58 +758,28 @@ void update_game_inputs(State& s) {
     if (s.started && !s.dlss_loaded_before_hooks && !s.dlss_module_seen && !s.game_dlss_apis)
         s.dlss_module_seen = game_dlss_module_loaded();
     if (s.host == CheekyRuntimeHost::native_vr) return;
-    const std::string_view state = game_dlss_state(s);
-    const bool absent = state == "not_used" || state == "unknown";
-    if (state == "not_used") s.not_used_seen = true;
-    else if (!absent && s.not_used_seen && !s.dlss_return_noted) {
-        s.dlss_return_noted = true;
-        s.game_input_notes.push_back("Game DLSS loaded: DLSS-G options available again");
-        trace_event("%s", s.game_input_notes.back().c_str());
-    }
-    s.resolution = state == "active" ? game_resolution() : GameResolution{};
-    // Either direction must hold for 5 s, so a loading screen cannot flip FG.
-    const bool mismatch = s.resolution.known && !s.resolution.match;
-    if (mismatch == s.resolution_mismatch) s.resolution_since = 0;
-    else if (!s.resolution_since) s.resolution_since = now;
-    else if (now - s.resolution_since >= 5000) { s.resolution_mismatch = mismatch; s.resolution_since = 0; }
-    const bool fg = absent || s.resolution_mismatch, nr = absent;
-    set_game_input_fallback(fg, nr);
-    if (!fg) s.fg_noted = false;
+    const std::string_view activity = game_dlss_state(s);
+    const bool nr = activity == "not_used" || activity == "unknown";
+    s.resolution = activity == "active" ? game_resolution() : GameResolution{};
+    set_game_input_fallback(game_render_api(s)==2, nr);
+
+    // Keep the existing Ray Reconstruction location handling independent of FG.
     if (!nr) s.nr_noted = false;
-    s.fg_fallback = fg; s.nr_fallback = nr;
-    s.game_inputs_session_only = state == "unknown";
+    s.nr_fallback = nr;
+    s.game_inputs_session_only = activity == "unknown";
     const auto saved = configured_settings();
-    const auto switched = without_game_inputs(saved, fg, nr);
-    std::string needs;
-    unsigned count{};
-    for (const auto method : {saved.fg.center_method, saved.fg.peripheral_method}) {
-        if (!fg || !cheeky_fg_needs_game(method) || needs.find(fg_type_name(method)) != std::string::npos) continue;
-        needs += (needs.empty() ? "" : " and ") + std::string(fg_type_name(method)); ++count;
-    }
-    const bool nr_switch = switched.nr_processing_order != saved.nr_processing_order;
-    if (needs.empty() && !nr_switch) return;
-    const bool note_fg = !needs.empty() && !s.fg_noted, note_nr = nr_switch && !s.nr_noted;
-    s.fg_noted = s.fg_noted || !needs.empty(); s.nr_noted = s.nr_noted || nr_switch;
-    if (s.game_inputs_session_only) {
-        const char* reason = ": game DLSS was loaded before Cheeky attached";
-        if (note_fg) s.game_input_notes.push_back(std::string("Using Optiflow this session") + reason);
-        if (note_nr) s.game_input_notes.push_back(std::string("Applying DLSS-NR at Headset output this session") + reason);
-        if (note_fg || note_nr) trace_event("%s", s.game_input_notes.back().c_str());
-        return;
-    }
-    if (note_fg) {
-        const auto& r = s.resolution;
-        s.game_input_notes.push_back(absent ? "Switched Frame Gen to Optiflow: " + needs + (count > 1 ? " need" : " needs") + " game DLSS" :
-            "Switched Frame Gen to Optiflow: game render resolution " + std::to_string(r.game_width) + 'x' + std::to_string(r.game_height) +
-            " differs from OpenXR eye resolution " + std::to_string(r.eye_width) + 'x' + std::to_string(r.eye_height));
+    const auto switched = without_game_inputs(saved, false, nr);
+    if (switched.nr_processing_order == saved.nr_processing_order) return;
+    if (!s.nr_noted) {
+        s.nr_noted = true;
+        s.game_input_notes.push_back(s.game_inputs_session_only
+            ? "Applying DLSS-NR at Headset output this session: game DLSS was loaded before Cheeky attached"
+            : "Switched DLSS-NR to Headset output: game DLSS not detected");
         trace_event("%s", s.game_input_notes.back().c_str());
     }
-    if (note_nr) {
-        s.game_input_notes.push_back("Switched DLSS-NR to Headset output: game DLSS not detected");
-        trace_event("%s", s.game_input_notes.back().c_str());
+    if (!s.game_inputs_session_only) {
+        update_settings(switched); ++s.revision; request_save(s);
     }
-    if (!note_fg && !note_nr) trace_event("Game input fallback: switched a restored game-only choice again");
-    update_settings(switched); ++s.revision; request_save(s);
 }
 bool configure_graphics(State& s, std::uint32_t renderer, void* device, void* queue) {
     const auto previous_renderer = s.renderer;
@@ -1305,7 +1279,7 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Command(std::uint64_t attach
             if (!count) return false;
         } else { s.message = "Unknown command"; return false; }
         // A reset or a stale menu value cannot bring back a choice the game cannot feed.
-        if (!s.game_inputs_session_only) settings = without_game_inputs(settings, s.fg_fallback, s.nr_fallback);
+        if (!s.game_inputs_session_only) settings = without_game_inputs(settings, false, s.nr_fallback);
         update_settings(settings);
         if (settings.nr_enabled && !nr_was_enabled) retry_dlss_nr();
         if (was_markers != marker_calibration_wanted(settings) || was_manual != settings.manual_stereo_mapping)

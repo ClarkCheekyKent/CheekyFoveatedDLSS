@@ -523,7 +523,9 @@ struct BufferedBackend12 final : FrameBackend {
             auto acquire=owner.guide_acquire?owner.guide_acquire:runtime?reinterpret_cast<CheekyFgAcquireFn>(GetProcAddress(runtime,"CheekyFG_AcquirePair")):nullptr;
             auto release=owner.guide_release?owner.guide_release:runtime?reinterpret_cast<CheekyFgReleaseFn>(GetProcAddress(runtime,"CheekyFG_ReleasePair")):nullptr;
             CheekyFgPair guides;guides.capture_token=expected_token;guides.render_frame=expected_frame;
-            CheekyFgColorOptionsV1 color_options;const bool color_only=!owner.native_nr_only&&optical::color_options(color_options);
+            CheekyFgColorOptionsV1 color_options;
+            bool guides_requested{};
+            const bool color_only=!owner.native_nr_only&&optical::color_options(color_options,&guides_requested);
             const bool acquired=!color_only&&inference_slot&&tokens_match&&expected_token&&
                 (external?(guides=*external,true):(acquire&&release&&acquire(&guides)));
             // render_frame is deliberately zero for hook-free mode 3.
@@ -584,13 +586,34 @@ struct BufferedBackend12 final : FrameBackend {
                 if(complete_v2&&expected_token)complete_v2(0,expected_token);
                 if(inference_slot&&tokens_match&&expected_token)job->guide_state=CheekyFgState::guide_frame_mismatch;
             }
-            if(color_only&&inference_slot){
+            const bool fallback=guides_requested&&inference_slot&&!owner.game_guides.observe(job->guides_valid);
+            // A frame captured under the preceding packed layout may still be
+            // in flight. Resume on a full eye, or the quad compositor's two planes.
+            const bool fallback_color=fallback&&(owner.quad_input||
+                (!job->color[0]->layout.packed()&&!job->color[1]->layout.packed()));
+            if(fallback&&!fallback_color){job->guides_valid=false;job->clear_guides();}
+            if(inference_slot&&(color_only||fallback_color)){
+                if(fallback_color)optical::use_optiflow(color_options);
                 align_color_options(color_options,job->alignment);
-                auto payload=std::make_shared<FrameGuides12>();
+                // During recovery the first valid pairs still drive Optiflow.
+                // Keep their leases and metadata available to Universal DLSS 5.
+                auto payload=job->guides_valid?std::static_pointer_cast<FrameGuides12>(job->guides):
+                    std::make_shared<FrameGuides12>();
                 for(unsigned eye=0;eye<2;++eye){auto g=color_options.eyes[eye];const auto d=job->color[eye]->texture->GetDesc();
+                    if(job->guides_valid){
+                        payload->pair.eyes[eye].center_method=g.center_method;
+                        payload->pair.eyes[eye].peripheral_method=g.peripheral_method;
+                        continue;
+                    }
                     const auto& layout=job->color[eye]->layout;g.width=layout.width?layout.width:unsigned(d.Width);g.height=layout.height?layout.height:d.Height;
+                    if(owner.quad_input&&layout.packed()){
+                        g.focus_width=float(layout.w)/g.width;g.focus_height=float(layout.h)/g.height;
+                        g.focus_x=(layout.x+layout.w*.5f)/g.width-.5f;g.focus_y=(layout.y+layout.h*.5f)/g.height-.5f;
+                        g.focus_feather=layout.feather;
+                    }
                     payload->pair.eyes[eye]=g;}
-                payload->pair.capture_token=job->id*2;payload->pair.fg_queue_priority=color_options.queue_priority;payload->pair.release_point=color_options.release_point;
+                if(!job->guides_valid)payload->pair.capture_token=job->id*2;
+                payload->pair.fg_queue_priority=color_options.queue_priority;payload->pair.release_point=color_options.release_point;
                 job->guides=std::move(payload);job->source_configuration=color_options.eyes[0].configuration;
                 job->guide_token=job->id*2;job->render_frame=0;job->guides_valid=true;job->guide_state=CheekyFgState::waiting_for_history;
                 job->policy={color_options.release_point,color_options.queue_priority,true};
