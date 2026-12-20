@@ -21,7 +21,7 @@ target_include_directories(CheekyFoveatedDLSSHost PRIVATE third_party/vulkan/inc
 target_link_libraries(CheekyFoveatedDLSSHost PRIVATE d3d11 d3d12 d3dcompiler dxgi dxguid user32 imm32 dwmapi)
 add_dependencies(CheekyFoveatedDLSSHost CheekyFoveatedDLSSRuntime)
 add_library(CheekyStandaloneProxy MODULE bootstrap/loader.cpp bootstrap/dxgi_proxy.cpp
-    bootstrap/dxgi_exports.asm bootstrap/dxgi.def)
+    bootstrap/dxgi_exports.asm bootstrap/dxgi.def bootstrap/dxgi.rc)
 add_library(CheekyVersionProxy MODULE bootstrap/loader.cpp bootstrap/version_proxy.cpp
     bootstrap/version_exports.asm bootstrap/version.def)
 target_include_directories(CheekyStandaloneProxy PRIVATE bootstrap)

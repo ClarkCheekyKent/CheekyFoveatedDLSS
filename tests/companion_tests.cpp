@@ -660,6 +660,7 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         SetupCheck setup{L"game.exe", program, {}, true, false, false};
         auto problems = find_problems(setup, fine);
         require(problems.size() == 1 && problems[0].harmless && problems[0].fix == Fix::clean_up && problems[0].files.size() == 1, "A folder without its loader is harmless");
+        require(!problems[0].legacy_dxgi, "A non-Cheeky DXGI file does not trigger an Overview warning");
         require(find_problems(setup, {}).size() == 2 && find_problems(setup, {{fine[0].manifest, L"", false, true}}).front().title == L"Cheeky's OpenXR layer is turned off", "The layer must be installed and on");
         {
             auto off = setup; off.layer_off = true;
@@ -705,6 +706,40 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         require(!clean_up({}, nullptr, quiet) && find_problems(setup, fine).back().fix != Fix::clean_up, "Then nothing is left to find");
         write(folder / "CheekyFoveatedDLSS-Loader.log", "log");
         require(old_cheeky(folder).empty(), "A log alone is not worth a message");
+
+        const auto steam_folder = root / "steamapps" / "common" / "Steam Game";
+        const auto old_dxgi = steam_folder / "dxgi.dll";
+        const auto chained_dxgi = steam_folder / "dxgi2.dll";
+        const auto runtime_folder = steam_folder / "CheekyFoveatedDLSS";
+        const auto vulkan_layer = steam_folder / "CheekyVulkanLayer.dll";
+        const auto loader_log = steam_folder / "CheekyFoveatedDLSS-Loader.log";
+        fs::create_directories(runtime_folder);
+        write(old_dxgi, mark);
+        write(chained_dxgi, "another mod");
+        write(runtime_folder / "CheekyFoveatedDLSSHost.dll", "host");
+        write(vulkan_layer, "Cheeky Vulkan layer");
+        write(loader_log, "log");
+        SetupCheck pending{store_selection(L"steam://rungameid/1174180"), {}, {}, true};
+        pending.install_folder = steam_folder;
+        problems = find_problems(pending, fine);
+        require(problems.size() == 1 && problems[0].fix == Fix::clean_up &&
+            problems[0].legacy_dxgi &&
+            problems[0].files == std::vector<fs::path>{old_dxgi, runtime_folder, vulkan_layer, loader_log} &&
+            problems[0].text.find(L"dxgi2.dll") != std::wstring::npos,
+            "Cleanup finds legacy files in the Steam folder before the executable is known and keeps the chained mod");
+        const auto marker = cheeky::native_vr::marker(steam_folder);
+        write(marker, "managed");
+        require(find_problems(pending, fine).empty(), "Folder-based cleanup does not offer to remove a managed proxy");
+        fs::remove(marker);
+        require(clean_up({old_dxgi, runtime_folder, loader_log}, nullptr, quiet), "Simulate cleanup from before Vulkan was included");
+        problems = find_problems(pending, fine);
+        require(problems.size() == 1 && problems[0].harmless && problems[0].fix == Fix::clean_up &&
+            !problems[0].legacy_dxgi && problems[0].files == std::vector<fs::path>{vulkan_layer},
+            "Cleanup still finds the Vulkan layer after the other files are gone and clears the Overview warning");
+        require(clean_up(problems[0].files, nullptr, quiet) && !fs::exists(vulkan_layer) && fs::exists(chained_dxgi) &&
+            find_problems(pending, fine).empty(), "Removing the leftover Vulkan layer keeps the other mod");
+        require(legacy_dxgi_version({}) && legacy_dxgi_version({0, 6, 3}) && legacy_dxgi_version({0, 7, 0, 1}) &&
+            !legacy_dxgi_version({0, 7, 1}) && !legacy_dxgi_version({1, 0, 0}), "Overview warns through Cheeky 0.7.0");
     }
     {
         const RegistryScratch machine(HKEY_LOCAL_MACHINE), user(HKEY_CURRENT_USER);

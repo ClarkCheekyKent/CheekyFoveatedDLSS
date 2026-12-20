@@ -614,7 +614,7 @@ DWORD change_openvr(const std::filesystem::path& program, const std::filesystem:
     std::erase_if(copies, [&](const auto& file) { return lower(file.filename().wstring()) != openvr_file || !is_game_openvr(file, folder); }); // They were kept in the registry.
     return source.empty() ? roll_back_opencomposite(copies, known_builds(), openvr_switched(program)) : install_opencomposite(copies, source, known_builds(), switching);
 }
-bool openvr_folder_running(const std::filesystem::path& folder, const std::filesystem::path& real_folder) {
+bool install_folder_running(const std::filesystem::path& folder, const std::filesystem::path& real_folder) {
     const Handle list(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
     if (!list) return true;
     std::wstring path(32768, L'\0');
@@ -643,7 +643,7 @@ DWORD change_openvr_store(const std::wstring& target, const std::filesystem::pat
     const auto builds = known_builds();
     const std::atomic<bool> stop{};
     auto found = inspect_store_folder(real, stop, builds);
-    if (openvr_folder_running(game->folder, real)) return ERROR_SHARING_VIOLATION;
+    if (install_folder_running(game->folder, real)) return ERROR_SHARING_VIOLATION;
     return change_store_openvr_files(std::move(found), source, builds, change);
 }
 void start_opencomposite(Fix fix) {
@@ -1168,11 +1168,15 @@ float draw_game(const Game& game, float x, float y, float width) {
 }
 
 // ---- Diagnostics ----
-SetupCheck setup_of(const Game& game) { return {game.executable, game.path, app.files[dlss5_file].path, game.enabled, game.pid != 0, is_on(app.values, "NrEnabled"), game.uevr, app.layer_off, app.details[game.executable].dlss.vr, app.opencomposite, app.in_uevr, game.native_vr, app.prefer_openxr}; }
+SetupCheck setup_of(const Game& game) {
+    return {game.executable, game.path, app.files[dlss5_file].path, game.enabled, game.pid != 0, is_on(app.values, "NrEnabled"),
+        game.uevr, app.layer_off, app.details[game.executable].dlss.vr, app.opencomposite, app.in_uevr, game.native_vr,
+        app.prefer_openxr, game.install_folder};
+}
 // Looks again when something about the game changes, and every few seconds while the page is open.
 void check_setup() {
     const auto* game = current_game();
-    if (app.open_page != Page::diagnostics || !game || app.checking) return;
+    if ((app.open_page != Page::overview && app.open_page != Page::diagnostics) || !game || app.checking) return;
     if (!app.loaded && !game->awaiting_openxr()) return;
     auto wanted = setup_of(*game);
     if (app.checked && app.checked->setup == wanted && app.checked_at && GetTickCount64() - app.checked_at < 5000) return;
@@ -1230,9 +1234,15 @@ void repair(const Problem& problem, Fix fix) {
     case Fix::download_nr: app.go(Page::dlss5); start_download(dlss5_file); return;
     case Fix::set_up_uevr: look_at_uevr(true); return;
     case Fix::clean_up: {
-        if (is_running(*game)) { MessageBoxW(app.window, L"Close the game first.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
+        const Game affected = *game; // The selection or executable can change during confirmation.
+        const auto running = [&] {
+            if (!affected.path.empty() || affected.install_folder.empty()) return is_running(affected);
+            std::error_code error;
+            const auto real = std::filesystem::canonical(affected.install_folder, error);
+            return affected.pid || install_folder_running(affected.install_folder, real);
+        };
+        if (running()) { MessageBoxW(app.window, L"Close the game first.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
         const auto files = problem.files; // The page can change while the question is open.
-        const auto executable = game->executable;
         std::wstring list;
         for (const auto& file : files) {
             list += L"\n" + file.wstring();
@@ -1247,7 +1257,7 @@ void repair(const Problem& problem, Fix fix) {
         }
         const auto question = L"Remove the older Cheeky from this game's folder?\n" + list + L"\n\nThey go to the Recycle Bin. This game's settings in this app stay.";
         if (MessageBoxW(app.window, question.c_str(), L"Cheeky Companion", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
-        if (game = current_game(); game && game->executable == executable && is_running(*game)) { MessageBoxW(app.window, L"Close the game first.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
+        if (running()) { MessageBoxW(app.window, L"Close the game first.", L"Cheeky Companion", MB_ICONINFORMATION); return; }
         clean_up(files, app.window);
         break;
     }
@@ -1275,6 +1285,11 @@ float draw_problems(float x, float y, float width) {
     for (std::size_t i = 0; i < all.size(); ++i) {
         const auto& problem = all[i];
         if (problem.harmless && (!i || !all[i - 1].harmless)) y = app.draw_title(L"Good to know", x, y + 8, width);
+        if (app.jump == problem.title) {
+            app.scroll = std::max(0.F, app.scroll + y - app.viewport.y - 12);
+            app.jump.clear();
+            app.redraw();
+        }
         const auto label_of = [](Fix fix) -> const wchar_t* {
             switch (fix) {
             case Fix::turn_on: case Fix::layer_on: return L"Turn on";
@@ -1293,7 +1308,7 @@ float draw_problems(float x, float y, float width) {
             }
         };
         const float title_h = canvas.measure_height(problem.title, t::strong, room), text_h = canvas.measure_height(problem.text, t::detail, room);
-        const bool alert = !problem.harmless && (problem.fix == Fix::opencomposite || problem.fix == Fix::install_native_vr);
+        const bool alert = problem.legacy_dxgi || (!problem.harmless && (problem.fix == Fix::opencomposite || problem.fix == Fix::install_native_vr));
         std::vector<Entry> choices;
         for (const auto fix : {problem.fix, problem.also}) if (const auto* choice = label_of(fix)) {
             const bool opencomposite = fix == Fix::opencomposite || fix == Fix::update_opencomposite ||
@@ -1360,7 +1375,6 @@ float draw_diagnostics(const Game& game, float x, float y, float width) {
     app.tint = page.color;
     float left = app.draw_rows(page.rows(), nullptr, page.color, x, y, left_w);
     left = app.draw_dashboard(game.pid != 0, x, left, left_w);
-    app.jump.clear();
     if (!side_by_side) left = app.draw_details(x, app.draw_details_switch(x, left, width), width);
     const float right_x = side_by_side ? x + left_w + 24 : x;
     float right = draw_problems(right_x, side_by_side ? y : left + 8, right_w);
@@ -1389,9 +1403,33 @@ float draw_executable_setup(float x, float y, float width) {
     app.button("store-program", {card.right() - pad - button_w, y + (card.h - t::control_height) / 2, button_w, t::control_height}, label, false, browse_game, true);
     return card.bottom();
 }
+float draw_legacy_dxgi_warning(const Game& game, float x, float y, float width) {
+    if (!app.checked || app.checked->setup.executable != game.executable || app.checked->setup.path != game.path ||
+        app.checked->setup.install_folder != game.install_folder || game.native_vr) return y;
+    const auto& problems = app.checked->problems;
+    const auto problem = std::ranges::find(problems, true, &Problem::legacy_dxgi);
+    if (problem == problems.end()) return y;
+
+    constexpr wchar_t title[] = L"Old Cheeky DXGI loader found";
+    constexpr wchar_t text[] = L"The old dxgi.dll can load Cheeky twice and crash the game. Close the game, then use Clean up in Diagnostics before launching again.";
+    constexpr float pad = 24;
+    const float room = width - 2 * pad;
+    auto& canvas = app.canvas;
+    const float title_h = canvas.measure_height(title, t::hero_small, room), text_h = canvas.measure_height(text, t::body, room);
+    const float button_y = y + 40 + title_h + text_h;
+    constexpr wchar_t label[] = L"Review cleanup in Diagnostics";
+    const Rect button{x + pad, button_y, app.button_width(label), t::control_height};
+    const float height = button.bottom() + 20 - y;
+    alert_panel({x, y, width, height});
+    canvas.text(title, t::hero_small, {x + pad, y + 18, room, title_h + 4}, t::text, Align::leading, true);
+    canvas.text(text, t::body, {x + pad, y + 26 + title_h, room, text_h + 4}, t::text, Align::leading, true);
+    app.button("legacy-dxgi-cleanup", button, label, true, [heading = problem->title] { app.go(Page::diagnostics, heading.c_str()); }, true);
+    return y + height + 18;
+}
 float draw_overview(const Game& game, float x, float y, float width) {
     const bool side_by_side = width >= 720;
     const float left = side_by_side ? std::min(330.F, width * .36F) : width;
+    y = draw_legacy_dxgi_warning(game, x, y, width);
     y = draw_update(x, y, width);
     if (game.awaiting_openxr()) y = draw_executable_setup(x, y, width) + 16;
     float bottom = draw_game(game, x, y, left);

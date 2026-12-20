@@ -47,6 +47,8 @@ inline std::string file_date(const std::filesystem::path& file) {
 }
 
 // ---- Cheeky's older installations in a game's folder ----
+inline constexpr wchar_t legacy_vulkan_layer_name[] = L"CheekyVulkanLayer.dll";
+
 // Find standalone loaders and legacy Cheeky add-ons left in a game folder.
 // Another mod's dxgi.dll does not have Cheeky's name in it.
 inline std::vector<std::filesystem::path> cheeky_loaders(const std::filesystem::path& folder) {
@@ -85,6 +87,8 @@ inline std::vector<std::filesystem::path> old_cheeky(const std::filesystem::path
     if (std::filesystem::is_regular_file(native_vr::marker(folder), error)) return {}; // Managed through Native VR in Companion.
     auto files = cheeky_loaders(folder);
     if (const auto extra = cheeky_folder(folder); !extra.empty()) files.push_back(extra);
+    if (const auto vulkan_layer = folder / legacy_vulkan_layer_name; std::filesystem::is_regular_file(vulkan_layer, error))
+        files.push_back(vulkan_layer);
     if (const auto log = folder / L"CheekyFoveatedDLSS-Loader.log"; !files.empty() && std::filesystem::is_regular_file(log, error)) files.push_back(log);
     return files;
 }
@@ -131,6 +135,7 @@ struct Problem {
     std::vector<std::filesystem::path> files; // For clean_up.
     bool harmless{};                          // Good to know, nothing to repair.
     Fix also{};                               // A second choice.
+    bool legacy_dxgi{};                       // Warn on Overview before the game is launched.
 };
 struct SetupCheck {
     std::wstring executable;
@@ -143,6 +148,7 @@ struct SetupCheck {
     UevrState in_uevr{UevrState::current}; // Cheeky's part in UEVR.
     bool native_vr{};
     bool prefer_openxr{};
+    std::filesystem::path install_folder; // Store install folder, even before the executable is known.
     bool operator==(const SetupCheck&) const = default;
 };
 inline std::wstring openvr_setup_text(bool offer_proxy) {
@@ -150,6 +156,10 @@ inline std::wstring openvr_setup_text(bool offer_proxy) {
     if (offer_proxy)
         text += L"\n\nCheeky Hook keeps SteamVR, with live settings, eye calibration and game DLSS 5 where supported. Cheeky Frame Gen and Universal DLSS 5 are unavailable on this route.";
     return text;
+}
+inline bool legacy_dxgi_version(FileVersion version) {
+    version[3] = 0;
+    return version <= FileVersion{0, 7, 0};
 }
 inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vector<Layer>& layers) {
     std::vector<Problem> problems;
@@ -224,17 +234,30 @@ inline std::vector<Problem> find_problems(const SetupCheck& game, const std::vec
     }
     else if (!missing && !game.path.empty() && !uevr && game.vr.can_install_native_vr())
         problems.push_back({L"Native VR is available", L"The local proxy keeps the game's native VR runtime. Cheeky Frame Gen and Universal DLSS 5 require OpenXR.", Fix::install_native_vr, {}, true});
-    if (!game.path.empty() && !game.native_vr) {
-        const auto folder = game.path.parent_path();
-        const auto files = old_cheeky(folder);
+    const auto folder = game.path.empty() ? game.install_folder : game.path.parent_path();
+    if (!game.native_vr && folder.is_absolute() && folder.has_relative_path()) {
+        auto files = old_cheeky(folder);
         std::wstring names;
-        for (const auto& file : cheeky_loaders(folder)) names += (names.empty() ? L"" : L", ") + file.filename().wstring();
+        bool has_dxgi{}, legacy_dxgi{};
+        // Only the loaders can start Cheeky on their own.
+        for (const auto& file : files) {
+            const auto name = file.filename().wstring();
+            if (name == native_vr::folder_name || name == legacy_vulkan_layer_name || name == L"CheekyFoveatedDLSS-Loader.log") break;
+            names += (names.empty() ? L"" : L", ") + name;
+            if (lower(name) == L"dxgi.dll") {
+                has_dxgi = true;
+                auto version = file_version(file);
+                if (version == FileVersion{}) version = parse_version(narrow(version_text(file, L"FileVersion")));
+                legacy_dxgi = legacy_dxgi_version(version);
+            }
+        }
         if (!names.empty()) {
             std::wstring text = L"It loads Cheeky a second way, which can crash the game: " + names + L". Clean up removes only Cheeky's own files.";
-            if (names.find(L"dxgi.dll") != names.npos && std::filesystem::exists(folder / L"dxgi2.dll", error)) text += L" The game also has a dxgi2.dll. If that is another mod, rename it to dxgi.dll afterwards.";
-            problems.push_back({L"An older Cheeky is in the game's folder", text, Fix::clean_up, files});
+            if (has_dxgi && std::filesystem::exists(folder / L"dxgi2.dll", error)) text += L" The game also has a dxgi2.dll. If that is another mod, rename it to dxgi.dll afterwards.";
+            problems.push_back({.title = L"An older Cheeky is in the game's folder", .text = std::move(text),
+                .fix = Fix::clean_up, .files = std::move(files), .legacy_dxgi = legacy_dxgi});
         } else if (!files.empty())
-            problems.push_back({L"Files left from an older Cheeky", L"The CheekyFoveatedDLSS folder beside the game is no longer used.", Fix::clean_up, files, true});
+            problems.push_back({L"Files left from an older Cheeky", L"Clean up lists the leftover standalone files and moves them to the Recycle Bin.", Fix::clean_up, std::move(files), true});
     }
     if (game.nr_on && game.nr_path.empty()) problems.push_back({L"The DLSS 5 file is missing", L"DLSS 5 is on, but it needs a file from NVIDIA. Download it once for all games.", Fix::download_nr});
     std::wstring others;
