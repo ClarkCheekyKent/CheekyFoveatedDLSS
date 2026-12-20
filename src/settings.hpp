@@ -110,7 +110,7 @@ struct Settings {
     bool peripheral_dlaa_enabled{true};
     float peripheral_dlaa_scale{0.75F};
     std::uint32_t center_preset{};
-    bool fix_motion_blur{true}; // DX12 and Vulkan SR center motion-vector copy.
+    bool fix_motion_blur{true}; // SR center motion-vector copy.
     std::uint32_t rr_center_preset{};
     std::uint32_t rr_peripheral_preset{};
     float center_supersampling{1.0F};

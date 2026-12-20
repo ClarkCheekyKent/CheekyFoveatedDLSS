@@ -2259,6 +2259,7 @@ bool evaluate_d3d11_via_d3d12(
     D3D12DlssInputs inputs{};
     inputs.color = slot.color.resource12;
     inputs.depth = slot.depth.resource12;
+    // Transport already copied the center motion crop to (0, 0).
     inputs.motion_vectors = slot.motion_vectors.resource12;
     inputs.output = slot.output.resource12;
     mirror_transport_parameters(device->ngx_parameters, parameters, contract);

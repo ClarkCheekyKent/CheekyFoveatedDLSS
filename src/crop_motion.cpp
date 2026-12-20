@@ -1,4 +1,5 @@
 #include "crop_motion.hpp"
+#include "d3d11_write_bindings.hpp"
 #include "d3d_shaders.hpp"
 #include "runtime.hpp"
 #include <d3dcompiler.h>
@@ -117,16 +118,14 @@ std::shared_ptr<CropMotion11> create_crop_motion11(ID3D11DeviceContext* context,
     }
     ComPtr<ID3D11ComputeShader> old_shader;
     ComPtr<ID3D11ShaderResourceView> old_srv;
-    ComPtr<ID3D11UnorderedAccessView> old_uav;
     ComPtr<ID3D11Buffer> old_cb;
     std::array<ID3D11ClassInstance*, 256> classes{};
     UINT count = static_cast<UINT>(classes.size());
     context->CSGetShader(&old_shader, classes.data(), &count);
     context->CSGetShaderResources(0, 1, &old_srv);
-    context->CSGetUnorderedAccessViews(0, 1, &old_uav);
     context->CSGetConstantBuffers(0, 1, &old_cb);
+    D3D11WriteBindingsScope write_bindings(context);
     ID3D11UnorderedAccessView* null_uav{};
-    context->CSSetUnorderedAccessViews(0, 1, &null_uav, nullptr);
     context->CSSetShader(pass->shader.Get(), nullptr, 0);
     context->CSSetShaderResources(0, 1, pass->srv.GetAddressOf());
     context->CSSetUnorderedAccessViews(0, 1, pass->uav.GetAddressOf(), nullptr);
@@ -134,7 +133,6 @@ std::shared_ptr<CropMotion11> create_crop_motion11(ID3D11DeviceContext* context,
     context->Dispatch((output_width + 7) / 8, (output_height + 7) / 8, 1);
     context->CSSetUnorderedAccessViews(0, 1, &null_uav, nullptr);
     context->CSSetShaderResources(0, 1, old_srv.GetAddressOf());
-    context->CSSetUnorderedAccessViews(0, 1, old_uav.GetAddressOf(), nullptr);
     context->CSSetConstantBuffers(0, 1, old_cb.GetAddressOf());
     context->CSSetShader(old_shader.Get(), classes.data(), count);
     for (UINT i = 0; i < count; ++i) if (classes[i]) classes[i]->Release();

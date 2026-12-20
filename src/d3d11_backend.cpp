@@ -78,6 +78,7 @@ struct PrivateFeatureKey {
     std::uint32_t perf_quality{};
     std::uint32_t create_flags{};
     std::array<std::uint32_t, 6U> presets{};
+    bool packed_motion{};
 };
 
 struct FeatureState {
@@ -377,7 +378,7 @@ void release_resource_set(ResourceSet& resources) noexcept {
         left.output_height == right.output_height &&
         left.perf_quality == right.perf_quality &&
         left.create_flags == right.create_flags &&
-        left.presets == right.presets;
+        left.presets == right.presets && left.packed_motion == right.packed_motion;
 }
 
 [[nodiscard]] PrivateFeatureKey make_private_key(
@@ -473,7 +474,9 @@ void restore_create_parameters(
     const NgxHandle* const game_handle,
     const NgxParameters* const parameters,
     const CropGeometry& crop,
+    const PrivateFeatureKey& key,
     const bool preserve_history_on_move,
+    ID3D11Resource* const packed_motion,
     NgxHandle*& private_handle,
     bool& force_reset
 ) noexcept {
@@ -482,14 +485,6 @@ void restore_create_parameters(
     if (context == nullptr || game_handle == nullptr || parameters == nullptr) {
         return false;
     }
-
-    const PrivateFeatureKey key = [&]() noexcept {
-        std::lock_guard lock(features_mutex);
-        const auto* const state = find_feature_state_locked(game_handle);
-        return state == nullptr
-            ? PrivateFeatureKey{}
-            : make_private_key(state->feature, parameters, crop);
-    }();
 
     D3D11CreateFeatureFn create_feature{};
     D3D11ReleaseFeatureFn release_feature{};
@@ -557,6 +552,16 @@ void restore_create_parameters(
     mutable_parameters->Set("DLSS.Output.Subrect.Base.Y", 0U);
     mutable_parameters->Set("DLSS.Enable.Output.Subrects", 0);
 
+    ID3D11Resource* original_motion{};
+    std::uint32_t motion_x{}, motion_y{};
+    if (packed_motion) {
+        original_motion = get_resource(parameters, "MotionVectors");
+        motion_x = read_ui(parameters, "DLSS.Input.MV.Subrect.Base.X");
+        motion_y = read_ui(parameters, "DLSS.Input.MV.Subrect.Base.Y");
+        mutable_parameters->Set("MotionVectors", packed_motion);
+        mutable_parameters->Set("DLSS.Input.MV.Subrect.Base.X", 0U);
+        mutable_parameters->Set("DLSS.Input.MV.Subrect.Base.Y", 0U);
+    }
     NgxHandle* created{};
     const auto result = create_feature(
         context,
@@ -565,6 +570,11 @@ void restore_create_parameters(
         &created
     );
 
+    if (packed_motion) {
+        mutable_parameters->Set("MotionVectors", original_motion);
+        mutable_parameters->Set("DLSS.Input.MV.Subrect.Base.X", motion_x);
+        mutable_parameters->Set("DLSS.Input.MV.Subrect.Base.Y", motion_y);
+    }
     restore_create_parameters(mutable_parameters, saved);
 
     if (!ngx_succeeded(result) || created == nullptr) {
@@ -944,24 +954,6 @@ extern "C" D3D11Evaluation* prepare_d3d11_private(
         return nullptr;
     }
 
-    NgxHandle* private_handle{};
-    bool force_reset{};
-    if (!ensure_private_feature(
-            context,
-            game_handle,
-            parameters,
-            reconstruction,
-            uses_coordinated_center(settings),
-            private_handle,
-            force_reset
-        )) {
-        diagnostic_note_state(
-            DiagnosticApi::d3d11,
-            DiagnosticState::prepare_rejected
-        );
-        return nullptr;
-    }
-
     auto* const evaluation = new (std::nothrow) D3D11Evaluation{};
     if (evaluation == nullptr) {
         diagnostic_note_state(
@@ -993,7 +985,6 @@ extern "C" D3D11Evaluation* prepare_d3d11_private(
     }
     release(device);
 
-    evaluation->private_handle = private_handle;
     evaluation->game_handle = game_handle;
     evaluation->original_output = output_resource;
     evaluation->original_output->AddRef();
@@ -1044,12 +1035,71 @@ extern "C" D3D11Evaluation* prepare_d3d11_private(
     evaluation->crop = crop;
     evaluation->settings = effective_settings;
 
+    PrivateFeatureKey key{}, history_key{};
+    CropGeometry previous{};
+    bool has_history{};
+    {
+        std::lock_guard lock(features_mutex);
+        if (const auto* state = find_feature_state_locked(game_handle)) {
+            key = make_private_key(state->feature, parameters, reconstruction);
+            history_key = state->private_key;
+            previous = state->history_crop;
+            has_history = state->has_private_key && state->has_history_crop;
+        }
+    }
+    const bool motion_vectors_low_res = (key.create_flags & dlss_feature_flag_mv_low_res) != 0U;
+    key.packed_motion = effective_settings.fix_motion_blur && key.feature == 1U && motion_vectors_low_res;
+    const auto motion_crop_x = motion_vectors_low_res ? crop.input_base_x : crop.output_base_x - output_x;
+    const auto motion_crop_y = motion_vectors_low_res ? crop.input_base_y : crop.output_base_y - output_y;
+    const auto motion_x = std::uint64_t{evaluation->motion_x} + motion_crop_x;
+    const auto motion_y = std::uint64_t{evaluation->motion_y} + motion_crop_y;
+    const bool resize_motion = !motion_vectors_low_res &&
+        (reconstruction.output_width != crop.output_width || reconstruction.output_height != crop.output_height);
+    const bool preserve_history_on_move = uses_coordinated_center(settings);
+    const bool moved = preserve_history_on_move && has_history && !same_crop(previous, crop);
+    CropMotionOffset offset{};
+    bool correct_motion{};
+    if (moved && !gaze_reset && evaluation->reset == 0 && same_private_key(history_key, key)) {
+        float scale_x = 1.0F, scale_y = 1.0F;
+        parameters->Get("MV.Scale.X", &scale_x);
+        parameters->Get("MV.Scale.Y", &scale_y);
+        correct_motion = crop_motion_offset(previous, crop, motion_vectors_low_res, scale_x, scale_y, offset);
+        if (!correct_motion) offset = {};
+    }
+    if ((key.packed_motion || resize_motion || correct_motion) && motion_x <= UINT32_MAX && motion_y <= UINT32_MAX) {
+        auto* const motion = get_resource(parameters, "MotionVectors");
+        evaluation->corrected_motion = create_crop_motion11(context, motion,
+            static_cast<std::uint32_t>(motion_x), static_cast<std::uint32_t>(motion_y),
+            motion_vectors_low_res ? crop.input_width : crop.output_width,
+            motion_vectors_low_res ? crop.input_height : crop.output_height, offset,
+            motion_vectors_low_res ? crop.input_width : reconstruction.output_width,
+            motion_vectors_low_res ? crop.input_height : reconstruction.output_height);
+        if (evaluation->corrected_motion) {
+            evaluation->original_motion = motion;
+            motion->AddRef();
+        }
+    }
+    auto* const prepared_motion = crop_motion_resource(evaluation->corrected_motion);
+    if (resize_motion && !prepared_motion) {
+        // A history reset cannot repair an incorrectly sized vector field.
+        finish_d3d11(context, parameters, evaluation, 0xBAD00005U);
+        return nullptr;
+    }
+    key.packed_motion = key.packed_motion && prepared_motion;
+    NgxHandle* private_handle{};
+    bool force_reset{};
+    if (!ensure_private_feature(context, game_handle, parameters, reconstruction, key,
+            preserve_history_on_move, key.packed_motion ? prepared_motion : nullptr, private_handle, force_reset)) {
+        destroy_evaluation(evaluation);
+        diagnostic_note_state(DiagnosticApi::d3d11, DiagnosticState::prepare_rejected);
+        return nullptr;
+    }
+    evaluation->private_handle = private_handle;
+
     auto* const mutable_parameters = const_cast<NgxParameters*>(parameters);
 
-    // Evaluate the private feature with the exact contract it was created for.
-    // The input resources remain the game's full-sized resources, but the input
-    // bases select only the centered crop. The output is a packed private texture
-    // and therefore always starts at (0, 0).
+    // Color and depth use subrects of the game's textures. The private output
+    // and any prepared motion texture start at (0, 0).
     mutable_parameters->Set(
         "Output",
         static_cast<ID3D11Resource*>(evaluation->private_output)
@@ -1083,78 +1133,15 @@ extern "C" D3D11Evaluation* prepare_d3d11_private(
         evaluation->depth_y + crop.input_base_y
     );
 
-    // Motion vectors can be either render-resolution or output-resolution.
-    // Preserve the coordinate space selected when the game created DLSS.
-    const auto create_flags = read_integer_bits(
-        parameters,
-        "DLSS.Feature.Create.Flags"
-    );
-    const bool motion_vectors_low_res =
-        (create_flags & dlss_feature_flag_mv_low_res) != 0U;
-    const auto motion_crop_x = motion_vectors_low_res
-        ? crop.input_base_x
-        : crop.output_base_x - output_x;
-    const auto motion_crop_y = motion_vectors_low_res
-        ? crop.input_base_y
-        : crop.output_base_y - output_y;
-    mutable_parameters->Set(
-        "DLSS.Input.MV.Subrect.Base.X",
-        evaluation->motion_x + motion_crop_x
-    );
-    mutable_parameters->Set(
-        "DLSS.Input.MV.Subrect.Base.Y",
-        evaluation->motion_y + motion_crop_y
-    );
-
+    if (prepared_motion) mutable_parameters->Set("MotionVectors", prepared_motion);
+    mutable_parameters->Set("DLSS.Input.MV.Subrect.Base.X", prepared_motion ? 0U : static_cast<std::uint32_t>(motion_x));
+    mutable_parameters->Set("DLSS.Input.MV.Subrect.Base.Y", prepared_motion ? 0U : static_cast<std::uint32_t>(motion_y));
     mutable_parameters->Set("DLSS.Output.Subrect.Base.X", 0U);
     mutable_parameters->Set("DLSS.Output.Subrect.Base.Y", 0U);
     mutable_parameters->Set("DLSS.Enable.Output.Subrects", 0);
-    const bool resize_motion = !motion_vectors_low_res &&
-        (reconstruction.output_width != crop.output_width || reconstruction.output_height != crop.output_height);
-    CropMotionOffset offset{};
-    bool correct_motion{};
-    if (!force_reset && !gaze_reset && evaluation->reset == 0 && uses_coordinated_center(settings)) {
-        CropGeometry previous{};
-        bool has_history{};
-        {
-            std::lock_guard lock(features_mutex);
-            if (const auto* state = find_feature_state_locked(game_handle)) {
-                previous = state->history_crop;
-                has_history = state->has_history_crop;
-            }
-        }
-        if (!has_history) force_reset = true;
-        else if (!same_crop(previous, crop)) {
-            float scale_x = 1.0F, scale_y = 1.0F;
-            parameters->Get("MV.Scale.X", &scale_x);
-            parameters->Get("MV.Scale.Y", &scale_y);
-            correct_motion = crop_motion_offset(previous, crop, motion_vectors_low_res, scale_x, scale_y, offset);
-            if (!correct_motion) { force_reset = true; offset = {}; }
-        }
-    }
-    if (resize_motion || correct_motion) {
-        ID3D11Resource* motion{};
-        parameters->Get("MotionVectors", &motion);
-        evaluation->corrected_motion = create_crop_motion11(context, motion,
-            evaluation->motion_x + motion_crop_x, evaluation->motion_y + motion_crop_y,
-            motion_vectors_low_res ? crop.input_width : crop.output_width,
-            motion_vectors_low_res ? crop.input_height : crop.output_height, offset,
-            motion_vectors_low_res ? crop.input_width : reconstruction.output_width,
-            motion_vectors_low_res ? crop.input_height : reconstruction.output_height);
-        if (evaluation->corrected_motion) {
-            evaluation->original_motion = motion;
-            motion->AddRef();
-            mutable_parameters->Set("MotionVectors", crop_motion_resource(evaluation->corrected_motion));
-            mutable_parameters->Set("DLSS.Input.MV.Subrect.Base.X", 0U);
-            mutable_parameters->Set("DLSS.Input.MV.Subrect.Base.Y", 0U);
-        } else if (resize_motion) {
-            // Restore all game parameters before falling back; a reset alone
-            // cannot repair an incorrectly sized vector field.
-            finish_d3d11(context, parameters, evaluation, 0xBAD00005U);
-            return nullptr;
-        } else force_reset = true;
-    }
-    if (force_reset || gaze_reset || evaluation->reset != 0) {
+    const bool motion_reset = preserve_history_on_move &&
+        (!has_history || (moved && (!correct_motion || !prepared_motion)));
+    if (force_reset || motion_reset || gaze_reset || evaluation->reset != 0) {
         mutable_parameters->Set("Reset", 1);
     }
 

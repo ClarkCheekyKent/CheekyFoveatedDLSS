@@ -185,7 +185,7 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         values[fact::dx11] = 1;
         require(!on(rows::upscaling(), "D3D12LowerHook"), "DX12 options are left out in DX11 games");
         values[fact::sr] = 1;
-        require(!on(rows::upscaling(), "FixMotionBlur"), "DX11 DLSS has no motion blur workaround");
+        require(on(rows::upscaling(), "FixMotionBlur"), "DX11 DLSS shows the motion blur workaround in Advanced");
         values[fact::d3d12_dlss] = 1;
         require(on(rows::upscaling(), "FixMotionBlur") && on(rows::upscaling(), "D3D12LowerHook"),
             "DX12 DLSS shows both controls with DX11 headset submission");

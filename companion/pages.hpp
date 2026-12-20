@@ -191,7 +191,6 @@ inline bool peripheral_sr(V v) { return peripheral_dlss(v) && sr_preset(v); }
 inline bool peripheral_rr(V v) { return peripheral_dlss(v) && rr_preset(v); }
 inline bool not_dx11(V v) { return !is_on(v, fact::dx11); }
 inline bool lower_dlss_hook(V v) { return is_on(v, fact::d3d12_dlss) || (not_dx11(v) && !is_on(v, fact::vulkan_dlss)); }
-inline bool sr_motion_blur(V v) { return sr_preset(v) && (lower_dlss_hook(v) || is_on(v, fact::vulkan_dlss)); }
 inline bool manual_multiplier(V v) { return !is_on(v, "FgAutoMultiplier"); }
 inline bool quad_fg(V v) { return is_on(v, fact::quad_fg); }
 inline bool not_quad_fg(V v) { return !quad_fg(v); }
@@ -257,7 +256,7 @@ inline bool fixed_aligned(V v) { return fixed(v) && (afw(v) || (stereo_alignment
 inline bool fixed_manual(V v) { return fixed(v) && by_hand(v); }
 inline bool stereo_offset(V v) { return fixed(v) && by_hand(v); }
 inline bool uevr_dx11(V v) { return is_on(v, fact::uevr) && is_on(v, fact::dx11); }
-inline bool upscaling_advanced(V v) { return afw(v) || (is_on(v, fact::game_dlss) && (sr_motion_blur(v) || lower_dlss_hook(v))); }
+inline bool upscaling_advanced(V v) { return afw(v) || (is_on(v, fact::game_dlss) && (sr_preset(v) || lower_dlss_hook(v))); }
 inline bool quad_by_hand(V v) { return quad(v) && is_on(v, "ManualQuadViewAssignment"); }
 inline bool quad_automatic(V v) { return quad(v) && !is_on(v, "ManualQuadViewAssignment"); }
 inline bool eyes_by_hand(V v) { return !quad(v) && is_on(v, "ManualStereoMapping"); }
@@ -328,7 +327,7 @@ inline const std::vector<Row>& upscaling() {
         in("@upscaling_advanced", slider("AfwWarpMargin", L"AFW margin per edge", 0, .25F, .01F, Unit::percent,
             L"Under UEVR's AFW the area covers both eyes. This adds room on each edge for the eye AFW warps from the other. Share of the whole image; more costs more GPU work.", shown::afw)),
         in("@upscaling_advanced", needs_game(toggle("D3D12QuadComposeWait", L"Wait for quad-view composition", L"DX12 quad views only. Turn it off to let the game continue while the four views are merged.", shown::not_dx11))),
-        in("@upscaling_advanced", needs_game(toggle("FixMotionBlur", L"Fix motion-vector blur", L"Reduces smearing in DX12 and Vulkan DLSS with input-resolution motion vectors.", shown::sr_motion_blur))),
+        in("@upscaling_advanced", needs_game(toggle("FixMotionBlur", L"Fix motion-vector blur", L"Reduces smearing in DLSS with input-resolution motion vectors.", shown::sr_preset))),
         in("@upscaling_advanced", needs_game(toggle("D3D12LowerHook", L"Lower DLSS hook", L"Chooses where Cheeky catches DX12 DLSS calls. If Cheeky can't find DLSS, turn this off and restart the game.", shown::lower_dlss_hook))),
     };
     return rows;
