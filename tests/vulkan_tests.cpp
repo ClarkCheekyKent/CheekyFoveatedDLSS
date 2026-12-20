@@ -31,6 +31,8 @@ unsigned nr_evaluations{},peripheral_evaluations{};
 std::array<const NgxHandle*,max_nr_passes> nr_handles{};
 std::array<unsigned,max_nr_passes> nr_styles{};
 unsigned nr_attempted{},fail_nr_pass{};
+unsigned rr_center_calls{},rr_periphery_calls{},rr_game_calls{};
+bool fail_rr_periphery{};
 void* previous_nr_output{};
 VulkanNgxResource* original_motion{};
 VkBuffer motion_readback{};
@@ -40,7 +42,7 @@ bool expect_packed_creation{};
 int expected_history_reset{-1};
 template<class T> T load(const char* name){return reinterpret_cast<T>(api.gdpa(api.device,name));}
 NgxResult create(VkCommandBuffer,unsigned feature,NgxParameters* p,NgxHandle** out) {
-    require((feature==1 || feature==18) && get_ui(p,"Width") && get_ui(p,"OutWidth"),"private create contract");
+    require((feature==1 || feature==13 || feature==18) && get_ui(p,"Width") && get_ui(p,"OutWidth"),"private create contract");
     if (feature == 1 && get_ui(p,"PerfQualityValue") != 5U && expect_packed_creation) {
         void* motion{};
         require(ngx_succeeded(p->Get("MotionVectors",&motion)) && motion && motion!=original_motion,
@@ -83,6 +85,21 @@ NgxResult evaluate(VkCommandBuffer cmd,const NgxHandle* handle,const NgxParamete
         copy.imageOffset={static_cast<int>(x),static_cast<int>(y),0};copy.imageExtent={1,1,1};
         load<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(cmd,source.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,motion_readback,1,&copy);
         vulkan_barrier(api,cmd,source,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_IMAGE_LAYOUT_GENERAL);
+    }
+    if(feature.type==13) {
+        const unsigned x=get_ui(p,"DLSS.Input.DiffuseAlbedo.Subrect.Base.X");
+        void* matrix{};
+        require(ngx_succeeded(p->Get("ViewToClipMatrix",&matrix)) && matrix,"Vulkan RR projection parameter");
+        if(feature.quality==5) {
+            require(x==0 && *static_cast<const float*>(matrix)==1.F,"peripheral RR must retain the full guide and projection");
+            ++rr_periphery_calls;
+            if(fail_rr_periphery)return 0xBAD00001U;
+        }else if(feature.quality==1 && x==0) {
+            ++rr_game_calls;
+        }else {
+            require(x>0 && *static_cast<const float*>(matrix)>1.F,"center RR must crop its guide and projection together");
+            ++rr_center_calls;
+        }
     }
     const VkClearColorValue color{{nr||peripheral?1.0F:0, nr?0.0F:1,0,1}};
     load<PFN_vkCmdClearColorImage>("vkCmdClearColorImage")(cmd,image.image,VK_IMAGE_LAYOUT_GENERAL,&color,1,&image.range);
@@ -184,7 +201,8 @@ void calibration_test(VkCommandBuffer cmd,VkQueue queue,PFN_vkGetDeviceProcAddr 
 int run_vulkan_tests(bool real, bool integration) {
     SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOGPFAULTERRORBOX);
     std::setvbuf(stdout,nullptr,_IONBF,0);
-    const unsigned input_size=real?512U:64U,output_size=real?512U:128U;
+    const bool real_rr=real && GetEnvironmentVariableW(L"CHEEKY_VULKAN_TEST_RR",nullptr,0)>0;
+    const unsigned input_size=real_rr?1024U:real?512U:64U,output_size=real?input_size:128U;
     try {
         std::puts(real?"Starting real NVIDIA Vulkan model test":"Starting native Vulkan pixel tests");
         wchar_t bootstrap_path[32768]{};
@@ -441,6 +459,106 @@ int run_vulkan_tests(bool real, bool integration) {
             vulkan_release_view(456);
             reinterpret_cast<PFN_vkFreeCommandBuffers>(observed(device,"vkFreeCommandBuffers"))(device,pool,static_cast<unsigned>(rotation.size()),rotation.data());
             std::puts("PASS mono view: border present across 32 frames using 16 command buffers; history reset after bypass");
+        }
+        if(!integration) {
+            // Exercise RR through the same recording observer and output as SR.
+            if(!real || real_rr) {
+                VulkanImage albedo,normals;
+                require(albedo.create(api,input_size,input_size,VK_FORMAT_R32G32B32A32_SFLOAT) &&
+                    normals.create(api,input_size,input_size,VK_FORMAT_R32G32B32A32_SFLOAT),"RR guides");
+                auto rr_parameters=p;
+                rr_parameters.Set("DLSS.Input.DiffuseAlbedo",static_cast<void*>(&albedo.ngx));
+                rr_parameters.Set("DLSS.Input.SpecularAlbedo",static_cast<void*>(&albedo.ngx));
+                rr_parameters.Set("GBuffer.Normals",static_cast<void*>(&normals.ngx));
+                rr_parameters.Set("CreationNodeMask",1U);rr_parameters.Set("VisibilityNodeMask",1U);
+                rr_parameters.Set("DLSS.Roughness.Mode",1U);
+                rr_parameters.Set("DLSS.Enable.Output.Subrects",0U);
+                rr_parameters.Set("DLSS.Denoise.Mode",1U);
+                rr_parameters.Set("DLSS.Use.HW.Depth",0U);
+                std::array<float,16> matrix{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+                rr_parameters.Set("WorldToViewMatrix",static_cast<void*>(matrix.data()));
+                rr_parameters.Set("ViewToClipMatrix",static_cast<void*>(matrix.data()));
+                Settings rr_settings;
+                rr_settings.nr_enabled=false;rr_settings.peripheral_dlaa_enabled=false;rr_settings.auto_stereo_alignment=false;
+                rr_settings.width=rr_settings.height=real?.75F:.5F;rr_settings.x_offset=rr_settings.height_offset=0;
+                rr_settings.rr_center_preset=rr_settings.rr_peripheral_preset=real?0U:4U;
+                auto rr_callbacks=callbacks;
+                if(real)rr_callbacks.create1=reinterpret_cast<VulkanNgxCreate1>(GetProcAddress(core,"NVSDK_NGX_VULKAN_CreateFeature1"));
+                FakeFeature game_rr{13,1};
+                const auto active=vulkan_backend_status().active;
+                for(unsigned frame=0;frame<(real?1U:3U);++frame) {
+                    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+                    begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+                    require(reinterpret_cast<PFN_vkBeginCommandBuffer>(observed(device,"vkBeginCommandBuffer"))(cmd,&begin)==VK_SUCCESS,"begin RR command");
+                    const auto barrier=reinterpret_cast<PFN_vkCmdPipelineBarrier>(observed(device,"vkCmdPipelineBarrier"));
+                    for(const auto* resource:{&color,&depth,&motion,&output,&albedo,&normals}) {
+                        const auto& image=resource->ngx.resource.image;
+                        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                        b.image=image.image;b.subresourceRange=image.range;
+                        b.oldLayout=VK_IMAGE_LAYOUT_UNDEFINED;b.newLayout=VK_IMAGE_LAYOUT_GENERAL;
+                        b.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
+                        b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+                        barrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,nullptr,0,nullptr,1,&b);
+                        const VkClearColorValue fill{{resource==&albedo?.4F:resource==&depth?.5F:resource==&color?.25F:0.F,0.F,resource==&normals?1.F:0.F,1.F}};
+                        load<PFN_vkCmdClearColorImage>("vkCmdClearColorImage")(cmd,image.image,VK_IMAGE_LAYOUT_GENERAL,&fill,1,&image.range);
+                        if(resource==&albedo || resource==&normals) {
+                            b.oldLayout=VK_IMAGE_LAYOUT_GENERAL;b.newLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                            b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+                            barrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,nullptr,0,nullptr,1,&b);
+                        }
+                    }
+                    rr_parameters.Set("GBuffer.Normals",frame==1?nullptr:static_cast<void*>(&normals.ngx));
+                    NgxHandle* native_rr{};
+                    if(real) {
+                        const auto created=rr_callbacks.create1?rr_callbacks.create1(device,cmd,13,&rr_parameters,&native_rr):
+                            real_sr.create(cmd,13,&rr_parameters,&native_rr);
+                        std::printf("Native full-frame NVIDIA RR create: 0x%08X\n",created);
+                        require(ngx_succeeded(created) && native_rr,"native NVIDIA RR baseline setup");
+                    }
+                    const auto saved_parameters=rr_parameters.values;
+                    DlssFrameContract contract{};
+                    require(read_ngx_frame_contract(&rr_parameters,789,13,contract),"RR frame decode");
+                    fail_rr_periphery=frame==2;
+                    NgxResult result{};
+                    const auto handled=evaluate_vulkan_backend(cmd,&rr_parameters,contract,rr_settings,rr_callbacks,result,
+                        real?nullptr:reinterpret_cast<NgxHandle*>(&game_rr));
+                    const auto status=vulkan_backend_status();
+                    if(!handled)std::printf("RR bypass: %s | result=0x%08X | periphery=0x%08X\n",status.reason,result,status.peripheral_result);
+                    require(handled && ngx_succeeded(result),"Vulkan RR must succeed or fall back to game RR");
+                    require(rr_parameters.values==saved_parameters && matrix[0]==1.F,"RR must preserve the game's parameters and projection");
+                    require(status.active==active+1 && status.reconstruction_feature==13,"only the fully denoised center and periphery may replace game RR");
+                    const auto& image=output.ngx.resource.image;
+                    vulkan_barrier(api,cmd,image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                    VkBufferImageCopy copy{};
+                    copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={output_size,output_size,1};
+                    load<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(cmd,image.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,readback,1,&copy);
+                    require(load<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(cmd)==VK_SUCCESS,"end RR command");
+                    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+                    submit.commandBufferCount=1;submit.pCommandBuffers=&cmd;
+                    require(reinterpret_cast<PFN_vkQueueSubmit>(observed(device,"vkQueueSubmit"))(queue,1,&submit,VK_NULL_HANDLE)==VK_SUCCESS &&
+                        load<PFN_vkQueueWaitIdle>("vkQueueWaitIdle")(queue)==VK_SUCCESS,"complete RR work");
+                    float* pixels{};
+                    require(api.MapMemory(device,memory,0,bi.size,0,reinterpret_cast<void**>(&pixels))==VK_SUCCESS,"map RR readback");
+                    const auto middle=(output_size/2*output_size+output_size/2)*4;
+                    if(real) {
+                        const auto count=output_size*output_size*4U;
+                        require(std::all_of(pixels,pixels+count,[](float value){return std::isfinite(value);}) && pixels[middle]>.01F,
+                            "real RR must produce finite visible color");
+                    }else {
+                        require(pixels[middle]<.01F && pixels[middle+1]>.99F && pixels[1]>.99F &&
+                            (frame==0?pixels[0]>.99F:pixels[0]<.01F),"RR center/periphery or native fallback pixels are incorrect");
+                    }
+                    api.UnmapMemory(device,memory);
+                    if(native_rr)real_sr.release(native_rr);
+                }
+                if(!real)require(rr_center_calls==2 && rr_periphery_calls==2 && rr_game_calls==2,
+                    "Vulkan RR must fall back exactly once for missing guides or failed periphery");
+                fail_rr_periphery=false;
+                vulkan_release_view(789);
+                require(reinterpret_cast<PFN_vkResetCommandBuffer>(observed(device,"vkResetCommandBuffer"))(cmd,0)==VK_SUCCESS,"retire RR recording");
+                albedo.destroy(api);normals.destroy(api);
+                std::puts("PASS Vulkan RR guide crop, separate denoised periphery and game fallback");
+            }
         }
         if (!real) {
             calibration_test(cmd,queue,observed,VK_FORMAT_R32G32B32A32_SFLOAT,false,false);

@@ -24,14 +24,19 @@ std::array<Route,8> routes{};
 std::mutex hooks_mutex,features_mutex;
 using Scope=VulkanNgxScope;
 thread_local bool inside_cached_sr{};
-struct GameFeature {unsigned type{},width{},height{},out_width{},out_height{},flags{},quality{};};
+struct GameFeature {
+    unsigned type{},width{},height{},out_width{},out_height{},flags{},quality{},roughness{},hardware_depth{};
+    unsigned creation_node{},visibility_node{};
+};
 std::unordered_map<const NgxHandle*,GameFeature> features;
 void created(const NgxHandle* handle,unsigned type,const NgxParameters* p) {
     if(!handle || !p)return;
     std::lock_guard lock(features_mutex);
     features[handle]={type,get_ui(p,"Width"),get_ui(p,"Height"),get_ui(p,"OutWidth"),get_ui(p,"OutHeight"),
-        get_ngx_integer_bits(p,"DLSS.Feature.Create.Flags"),get_ngx_integer_bits(p,"PerfQualityValue")};
-    if(type==1)register_stereo_view(reinterpret_cast<std::uintptr_t>(handle));
+        get_ngx_integer_bits(p,"DLSS.Feature.Create.Flags"),get_ngx_integer_bits(p,"PerfQualityValue"),
+        get_ngx_integer_bits(p,"DLSS.Roughness.Mode"),get_ngx_integer_bits(p,"DLSS.Use.HW.Depth"),
+        get_ui(p,"CreationNodeMask"),get_ui(p,"VisibilityNodeMask")};
+    if(type==1 || type==13)register_stereo_view(reinterpret_cast<std::uintptr_t>(handle));
 }
 template<unsigned I> NgxResult create(VkCommandBuffer cmd,unsigned type,NgxParameters* p,NgxHandle** out) {
     Scope scope;const auto result=routes[I].callbacks.create(cmd,type,p,out);
@@ -53,10 +58,10 @@ template<unsigned I> NgxResult evaluate(VkCommandBuffer cmd,const NgxHandle* han
     } source_scope(route.cached);
     if (route.sr && (route.cached || !source_scope.previous))
         diagnostic_note_vulkan_dlss_source(route.cached);
-    if(vulkan_ngx_private_depth==1 && p && route.callbacks.create && route.callbacks.release) {
+    if(vulkan_ngx_private_depth==1 && p && (route.callbacks.create || route.callbacks.create1) && route.callbacks.release) {
         GameFeature feature{};
         {std::lock_guard lock(features_mutex);const auto it=features.find(handle);if(it!=features.end())feature=it->second;}
-        if(feature.type==1) {
+        if(feature.type==1 || feature.type==13) {
             if(const auto api=vulkan_command_device(cmd))vulkan_runtime_frame(api->device);
             NgxParameterOverlay parameters(p);
             // Creation-time dimensions can be absent from per-frame parameter maps.
@@ -69,6 +74,12 @@ template<unsigned I> NgxResult evaluate(VkCommandBuffer cmd,const NgxHandle* han
             unsigned value{};
             if(!try_get_ngx_integer_bits(p,"DLSS.Feature.Create.Flags",value))parameters.Set("DLSS.Feature.Create.Flags",feature.flags);
             if(!try_get_ngx_integer_bits(p,"PerfQualityValue",value))parameters.Set("PerfQualityValue",feature.quality);
+            if(feature.type==13) {
+                if(!try_get_ngx_integer_bits(p,"DLSS.Roughness.Mode",value))parameters.Set("DLSS.Roughness.Mode",feature.roughness);
+                if(!try_get_ngx_integer_bits(p,"DLSS.Use.HW.Depth",value))parameters.Set("DLSS.Use.HW.Depth",feature.hardware_depth);
+                if(feature.creation_node && !get_ui(p,"CreationNodeMask"))parameters.Set("CreationNodeMask",feature.creation_node);
+                if(feature.visibility_node && !get_ui(p,"VisibilityNodeMask"))parameters.Set("VisibilityNodeMask",feature.visibility_node);
+            }
             DlssFrameContract frame{};NgxResult result{};
             if(read_ngx_frame_contract(&parameters,reinterpret_cast<std::uintptr_t>(handle),feature.type,frame)) {
                 const auto settings=current_settings();

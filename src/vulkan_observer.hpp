@@ -10,7 +10,7 @@ std::shared_ptr<VulkanDeviceApi> vulkan_command_device(VkCommandBuffer) noexcept
 bool vulkan_image_layout(VkCommandBuffer, const VulkanImageInfo&, VkImageLayout&) noexcept;
 enum class VulkanGpuPass { game_sr, foveated_sr, nr_before, nr_after, count };
 struct VulkanTimingWorkload {
-    unsigned input_width{},input_height{},output_width{},output_height{},quality{},flags{};
+    unsigned input_width{},input_height{},output_width{},output_height{},quality{},flags{},feature_id{};
     bool operator==(const VulkanTimingWorkload&) const = default;
 };
 struct VulkanGpuSample {

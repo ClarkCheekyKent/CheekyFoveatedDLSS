@@ -218,11 +218,12 @@ inline Group vulkan(Json s) {
     g.add("DLSS calls", count(api, "evaluations"));
     g.add("Foveated SR calls", count(api, "active"));
     g.counts("Left alone / failed", api, {"passthrough", "failed"});
-    g.time("Game SR GPU time", api, "game_sr_ms");
-    g.time("Foveated SR GPU time", api, "foveated_sr_ms");
+    const bool rr = number(api, "reconstruction_feature") == 13;
+    g.time(rr ? "Game RR GPU time" : "Game SR GPU time", api, "game_sr_ms");
+    g.time(rr ? "Foveated RR GPU time" : "Foveated SR GPU time", api, "foveated_sr_ms");
     g.time("Focus area GPU time", api, "sr_focus_ms");
-    if (number(api, "sr_periphery_ms") > 0) g.time("Periphery DLAA GPU time", api, "sr_periphery_ms");
-    g.add("SR GPU time saved", vulkan_sr_savings(api));
+    if (number(api, "sr_periphery_ms") > 0) g.time(rr ? "Periphery RR GPU time" : "Periphery DLAA GPU time", api, "sr_periphery_ms");
+    g.add(rr ? "RR GPU time saved" : "SR GPU time saved", vulkan_sr_savings(api));
     g.time("NR GPU time before upscaling", api, "nr_before_ms");
     g.time("NR GPU time after upscaling", api, "nr_after_ms");
     return g;
@@ -590,14 +591,14 @@ inline std::vector<Stat> upscaling_stats(std::string_view snapshot) {
     if (const auto api = vulkan_game_dlss(snapshot); !api.empty()) {
         const auto settings = json_member(snapshot, "settings");
         std::vector<Stat> out{{"Game renders at", size(api, "input_width", "input_height")}, {"Upscaled to", size(api, "output_width", "output_height")}};
-        const bool foveated = flag(settings, "Enabled");
+        const bool foveated = flag(settings, "Enabled"), rr = number(api, "reconstruction_feature") == 13;
         const auto gpu_ms = number(api, foveated ? "foveated_sr_ms" : "game_sr_ms");
         if (gpu_ms > 0) out.push_back({"GPU time per call", ms(gpu_ms)});
         if (foveated) {
             if (const auto focus = number(api, "sr_focus_ms"); focus > 0) out.push_back({"  Focus area", ms(focus)});
-            if (const auto periphery = number(api, "sr_periphery_ms"); flag(settings, "PeripheralDlaa") && periphery > 0)
-                out.push_back({"  Periphery DLAA", ms(periphery)});
-            if (flag(api, "sr_comparable")) out.push_back({"SR GPU time saved", vulkan_sr_savings(api)});
+            if (const auto periphery = number(api, "sr_periphery_ms"); (rr || flag(settings, "PeripheralDlaa")) && periphery > 0)
+                out.push_back({rr ? "  Periphery RR" : "  Periphery DLAA", ms(periphery)});
+            if (flag(api, "sr_comparable")) out.push_back({rr ? "RR GPU time saved" : "SR GPU time saved", vulkan_sr_savings(api)});
         }
         return out;
     }

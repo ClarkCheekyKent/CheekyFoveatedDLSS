@@ -6,7 +6,7 @@ namespace cheeky::foveated_dlss {
 struct VulkanBackendStatus {
     std::uint64_t calls{}, active{}, passthrough{}, failed{}, allocations{};
     unsigned input_width{},input_height{},output_width{},output_height{};
-    unsigned last_result{};
+    unsigned last_result{},reconstruction_feature{};
     std::uint64_t peripheral_active{},nr_active{};
     unsigned peripheral_result{},nr_result{};
     NrProcessingOrder nr_order{NrProcessingOrder::after_upscaling};
