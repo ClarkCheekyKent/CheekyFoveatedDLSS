@@ -73,12 +73,16 @@ struct NrUniversalSettings {
 struct NrLayoutSettings {
     unsigned packing{1}, vertical{}, half_periphery{1}, warp{1};
     bool residual{true};
-    bool game_warp{}, game_residual{}, disable_eye_tracking{};
+    bool game_warp{true}, game_residual{false}, disable_eye_tracking{true};
     float core{.10f}, curve{.5f}, warp_crop{}; // Legacy runtimes still read curve and crop.
     float warp_distance{.45f}, warp_feather{.50f}, warp_strength{.65f};
 };
 
 struct Settings {
+    static constexpr float default_width = 0.45F;
+    static constexpr float default_height = 0.35F;
+    static constexpr float default_transition_width = 0.08F;
+
     struct FrameGeneration {
         bool enabled{false};
         std::uint32_t multiplier{2}; // Total presentations per real frame: 2, 3 or 4.
@@ -87,11 +91,11 @@ struct Settings {
         bool foveated{true};
         bool match_sr_region{true}; // Copy SR size and effective per-eye placement when enabled.
         bool show_border{false}; // Blue FG debug outline, drawn after FG into OpenXR output.
-        std::uint32_t resolution_percent{100},peripheral_percent{50};
-        std::uint32_t center_method{}; // Combined method ID; see fg_methods.hpp.
-        std::uint32_t peripheral_method{1};
-        CheekyFgOpticalSettings optical;
-        float width{0.55F}, height{0.45F}, x{}, y{}, feather{0.04F}; // Same defaults as SR.
+        std::uint32_t resolution_percent{100}, peripheral_percent{50};
+        std::uint32_t center_method{cheeky_fg_optical_flow};
+        std::uint32_t peripheral_method{cheeky_fg_optical_fast};
+        CheekyFgOpticalSettings optical{.center_percent = 50, .peripheral_percent = 25};
+        float width{default_width}, height{default_height}, x{}, y{}, feather{default_transition_width};
         std::uint32_t queue_priority{2}; // 1 separate HIGH (optical flow only); 2 shared game queue. Legacy 0 maps to shared.
         std::uint32_t release_point{3}; // 0 FG submission, 1 preparation, 2 completion, 3 generated XR submission, 4 4ms post-submit, 5 never held, 6 first generated XR submission, 7 second generated XR submission, 8 color capture GPU completion.
         std::uint32_t target_refresh_hz{}; // 0 automatic; manual headset refresh override, 30..360 Hz.
@@ -127,8 +131,8 @@ struct Settings {
     bool afw_nr_coverage{}; // NR uses its own gaze allocation without replacing SR coverage diagnostics.
     FoveationMask afw_mask{}, afw_nr_mask{};
     std::uint32_t peripheral_dlaa_preset{5U};
-    float width{0.55F};
-    float height{0.45F};
+    float width{default_width};
+    float height{default_height};
     float x_offset{0.0F};
     float height_offset{0.0F};
     bool auto_stereo_alignment{true};
@@ -145,9 +149,9 @@ struct Settings {
     std::uint64_t eye_calibration_learned_signature{};
     float aligned_height_offset{0.0F};
     float roundness{0.0F};
-    float transition_width{0.04F};
+    float transition_width{default_transition_width};
     bool alignment_border_enabled{false};
-    FoveationCenterMode center_mode{FoveationCenterMode::fixed};
+    FoveationCenterMode center_mode{FoveationCenterMode::openxr_gaze};
     std::uint32_t simulation_pattern{};
     bool show_next_jump_target{true};
     // Per-evaluation preview geometry; never persisted.
@@ -165,7 +169,7 @@ struct Settings {
     bool independent_openxr_gaze{false};
     float gaze_fallback_fixed_offset{0.0F};
     bool preview_gaze_fallback{}; // Session-only calibration control.
-    float gaze_smoothing_ms{20.0F};
+    float gaze_smoothing_ms{0.0F};
     // Shorter gaze loss (a blink) keeps the last gaze without a DLSS history reset.
     float gaze_hold_ms{400.0F};
     std::uint32_t gaze_quantization_pixels{8U};

@@ -125,8 +125,11 @@ void settings_tests(const std::filesystem::path& root) {
             set_named_setting(fg,"FgShowBorder","false") && !fg.fg.show_border &&
             !set_named_setting(fg,"FgShowBorder","invalid"),
             "FG match-SR and blue-border options parse independently");
-        require(fg.fg.release_point==3&&fg.fg.resolution_percent==100&&
-            fg.fg.peripheral_percent==50&&fg.fg.peripheral_method==1,"FG uses the tested generated-submission/fresh-only and quality defaults");
+        require(fg.fg.release_point == 3 && fg.fg.resolution_percent == 100 && fg.fg.peripheral_percent == 50 &&
+            fg.fg.center_method == cheeky_fg_optical_flow && fg.fg.peripheral_method == cheeky_fg_optical_fast &&
+            fg.fg.optical.center_preset == 1 && fg.fg.optical.center_percent == 50 &&
+            fg.fg.optical.peripheral_preset == 2 && fg.fg.optical.peripheral_percent == 25,
+            "FG starts with separately tuned center and peripheral optical flow");
         require(set_named_setting(fg,"FgWaitForCompletion","false")&&fg.fg.release_point==0&&set_named_setting(fg,"FgWaitForCompletion","true")&&
             fg.fg.release_point==2&&!set_named_setting(fg,"FgWaitForCompletion","invalid"),
             "Legacy completion checkbox still selects both policies and validates boolean values");
@@ -151,8 +154,8 @@ void settings_tests(const std::filesystem::path& root) {
         require(fg.fg.direct_xr_output==0,"Direct XR experiment defaults off");
         for(const auto key:{"FgLatencyDiagnostics","FgDirectXrOutput"})
             require(!set_named_setting(fg,key,"2")&&!set_named_setting(fg,key,"-1")&&set_named_setting(fg,key,"1"),"Transport dropdown bounds validate");
-        require(fg.fg.center_method==0&&set_named_setting(fg,"FgCenterMethod","1")&&set_named_setting(fg,"FgCenterMethod","2")&&
-            set_named_setting(fg,"FgCenterMethod","3")&&!set_named_setting(fg,"FgCenterMethod","-1"),"Center FG defaults to DLSS and validates shader methods");
+        require(set_named_setting(fg,"FgCenterMethod","1")&&set_named_setting(fg,"FgCenterMethod","2")&&
+            set_named_setting(fg,"FgCenterMethod","3")&&!set_named_setting(fg,"FgCenterMethod","-1"),"Center FG validates shader methods");
         require(set_named_setting(fg,"FgCenterMethod","5")&&set_named_setting(fg,"FgPeripheralMethod","5")&&
             set_named_setting(fg,"FgOpticalCenterPreset","0")&&set_named_setting(fg,"FgOpticalPeripheralPreset","2")&&
             set_named_setting(fg,"FgOpticalCenterPercent","75")&&set_named_setting(fg,"FgOpticalPeripheralPercent","25")&&
@@ -187,7 +190,10 @@ void settings_tests(const std::filesystem::path& root) {
             "FG settings survive restart");
         require(reset_settings_group(restored,"sr") && restored.fg.enabled&&restored.fg.dlssg_preset==2,"SR reset must preserve FG and its DLSS-G preset");
         require(reset_settings_group(restored,"fg") && !restored.fg.enabled&&restored.fg.release_point==3&&
-            !restored.fg.automatic_multiplier&&restored.fg.multiplier==2&&restored.fg.dlssg_preset==3&&restored.fg.center_method==0&&restored.fg.peripheral_percent==50&&restored.fg.peripheral_method==1&&restored.fg.queue_priority==2,
+            !restored.fg.automatic_multiplier && restored.fg.multiplier == 2 && restored.fg.dlssg_preset == 3 &&
+            restored.fg.center_method == cheeky_fg_optical_flow && restored.fg.peripheral_method == cheeky_fg_optical_fast &&
+            restored.fg.peripheral_percent == 50 && restored.fg.optical.center_percent == 50 &&
+            restored.fg.optical.peripheral_percent == 25 && restored.fg.queue_priority == 2,
             "FG reset restores the tested preset and opt-out");
         {std::ofstream out(path);out<<"[CheekyFoveatedDLSS]\nWidth=0.4\n";}
         restored=fg;
@@ -695,7 +701,7 @@ int main(int argc, char** argv) {
             require(control_fn(&control)&&control.enabled&&control.configuration==before_release_configuration,
                 "Switching release modes preserves an enabled FG pipeline and its temporal configuration");
             const auto color_fn=reinterpret_cast<CheekyFgColorOptionsFn>(GetProcAddress(runtime,"CheekyFG_GetColorOptionsV1"));
-            command("1\n930\nset\nFgCenterMethod=7\nFgOpticalRgbInput=true\nFgOpticalFullEye=true\nFgOpticalCenterValidation=1\nFgOpticalPeripheralValidation=2");
+            command("1\n930\nset\nFgCenterMethod=6\nFgOpticalRgbInput=true\nFgOpticalFullEye=true\nFgOpticalCenterValidation=1\nFgOpticalPeripheralValidation=2");
             CheekyFgColorOptionsV1 color_options;
             require(color_fn&&color_fn(&color_options)&&color_options.eyes[0].optical.center_validation==1&&
                 color_options.eyes[1].optical.peripheral_validation==1&&control_fn(&control)&&control.configuration!=before_release_configuration,
@@ -709,7 +715,7 @@ int main(int argc, char** argv) {
             require(control_fn(&control)&&control.configuration==optical_configuration&&color_fn(&color_options)&&
                 color_options.eyes[0].optical.center_validation==1&&color_options.eyes[1].optical.peripheral_validation==1,
                 "Retired validation keys cannot leave image agreement validation");
-            command("1\n932\nset\nFgCenterMethod=0\nFgOpticalRgbInput=false\nFgOpticalFullEye=false\nFgOpticalCenterValidation=0\nFgOpticalPeripheralValidation=0");
+            command("1\n932\nset\nFgCenterMethod=7\nFgOpticalRgbInput=false\nFgOpticalFullEye=false\nFgOpticalCenterValidation=0\nFgOpticalPeripheralValidation=0");
             require(control_fn(&control)&&control.configuration==before_release_configuration,"Restoring optical defaults restores the original configuration");
             const auto rate_fn=reinterpret_cast<CheekyFgRateOptionsFn>(GetProcAddress(runtime,"CheekyFG_GetRateOptionsV1"));
             CheekyFgRateOptions rate;
@@ -1089,19 +1095,23 @@ int main(int argc, char** argv) {
                 field(received,"NrProcessingOrder") == 0 && std::abs(field(received,"NrWorkingScale")-0.37)<0.0001,
                 "Invalid order command must reject the whole transaction");
         }
-        command("1\n40\nset\nNrProcessingOrder=1\nNrIntensity=0.4\nGazeSmoothingMs=60");
+        command("1\n40\nset\nNrProcessingOrder=1\nNrIntensity=0.4\nNrGameWarp=false\nNrDisableEyeTracking=false\nGazeSmoothingMs=60");
         command("1\n41\ndefaults_nr");
         require(std::abs(field(received,"Width")-0.65)<0.0001 && field(received,"NrIntensity")==1 && field(received,"NrProcessingOrder")==0 && field(received,"GazeSmoothingMs")==60,
             "NR reset preserves SR and gaze");
+        require(received.find("\"NrGameWarp\":true") != received.npos && received.find("\"NrDisableEyeTracking\":true") != received.npos &&
+            received.find("\"NrGameResidual\":false") != received.npos, "NR reset restores a fixed warp with native detail off");
         command("1\n42\nset\nNrIntensity=0.4\nNrProcessingOrder=1");
         command("1\n43\ndefaults_gaze");
-        require(std::abs(field(received,"Width")-0.65)<0.0001 && std::abs(field(received,"NrIntensity")-0.4)<0.0001 && field(received,"GazeSmoothingMs")==20,
+        require(std::abs(field(received,"Width")-0.65)<0.0001 && std::abs(field(received,"NrIntensity")-0.4)<0.0001 &&
+            field(received,"CenterMode") == 1 && field(received,"GazeSmoothingMs") == 0,
             "Gaze reset preserves SR and NR");
         require(field(received,"NrProcessingOrder")==1, "Gaze reset changed NR order");
         require(received.find("\"EyeCalibrationContinuous\":false") != received.npos,
             "Gaze defaults must restore continuous calibration validation");
         command("1\n44\ndefaults_sr");
-        require(std::abs(field(received,"Width")-0.55)<0.0001 && std::abs(field(received,"NrIntensity")-0.4)<0.0001,
+        require(std::abs(field(received,"Width")-0.45)<0.0001 && std::abs(field(received,"Height")-0.35)<0.0001 &&
+            std::abs(field(received,"TransitionWidth")-0.08)<0.0001 && std::abs(field(received,"NrIntensity")-0.4)<0.0001,
             "SR reset preserves NR");
         require(field(received,"NrProcessingOrder")==1, "SR reset changed NR order");
         const auto reset_revision = field(received,"revision");

@@ -220,15 +220,15 @@ inline bool universal(V v) { return value_of(v, "NrProcessingOrder") == 2; }
 inline bool layouts(V v) { return universal(v) && !quad(v); }
 inline bool packed(V v) { return layouts(v) && value_of(v,"NrPacking") != 0; }
 inline bool four_tiles(V v) { return layouts(v) && value_of(v,"NrPacking") == 2; }
-inline bool game_nr(V v) { return !universal(v) && !quad(v); }
+inline bool game_nr_layouts(V v) { return !universal(v) && !quad(v) && !is_on(v, fact::vulkan_dlss); }
 inline bool residual(V v) { return is_on(v, universal(v) ? "NrResidual" : "NrGameResidual"); }
 inline bool warpable(V v) { return layouts(v) && !four_tiles(v); }
 inline bool warped(V v) {
-    return (warpable(v) && is_on(v,"NrWarp")) || (game_nr(v) && is_on(v,"NrGameWarp"));
+    return (warpable(v) && is_on(v,"NrWarp")) || (game_nr_layouts(v) && is_on(v,"NrGameWarp"));
 }
 inline bool detail_useful(V v) { return warped(v) || four_tiles(v) || value_of(v, "NrWorkingScale") < 1.0; }
 inline bool preserve_detail_available(V v) { return layouts(v) && detail_useful(v); }
-inline bool game_detail_available(V v) { return game_nr(v) && detail_useful(v); }
+inline bool game_detail_available(V v) { return game_nr_layouts(v) && detail_useful(v); }
 inline bool whole_eye_residual(V v) {
     return (preserve_detail_available(v) || game_detail_available(v)) && residual(v) && !four_tiles(v) && !warped(v) && !is_on(v, "NrFoveated");
 }
@@ -439,7 +439,7 @@ inline const std::vector<Row>& dlss5() {
         toggle("NrDisableEyeTracking", L"Disable eye tracking for DLSS-NR", L"Keeps the DLSS-NR area fixed while the other features can still follow your eyes.",
             [](shown::V v){ return value_of(v, "CenterMode") == 1; }),
         choice("NrWarp", L"Area mode", choices::spatial, L"Warp compresses the image around the focus area. Set Focus area follows in the Headset tab to use eye tracking.", shown::warpable),
-        choice("NrGameWarp", L"Area mode", choices::spatial, L"Warp compresses the image around the focus area before DLSS-NR. Eye tracking uses the Headset settings.", shown::game_nr),
+        choice("NrGameWarp", L"Area mode", choices::spatial, L"Warp compresses the image around the focus area before DLSS-NR. Eye tracking uses the Headset settings.", shown::game_nr_layouts),
         slider("NrWarpCore", L"Focus area", 0, .60F, .01F, Unit::percent,
             L"Width and height of the unwarped center. At 0%, compression begins at gaze. A smaller focus area improves performance.", shown::warped),
         slider("NrWarpDistance", L"Warp distance", 0, 1, .05F, Unit::percent,
@@ -474,7 +474,7 @@ inline const std::vector<Row>& headset() {
     using namespace parts;
     constexpr auto minimum = cheeky::fov_crop::minimum_retained;
     static const std::vector<Row> rows{
-        choice("CenterMode", L"Focus area follows", choices::center_mode, L"Eye tracking needs a headset that has it. Without a signal the area returns to its fixed place.", shown::not_quad),
+        choice("CenterMode", L"Focus area follows", choices::center_mode, L"The focus follows your eyes when the headset supplies eye-tracking data. Otherwise it uses fixed placement.", shown::not_quad),
         choice("SimulationPattern", L"Simulated movement", choices::pattern, L"", shown::simulated),
         toggle("ShowNextJumpTarget", L"Show where it jumps next", L"", shown::simulated_jump),
         toggle("AutoStereoAlignment", L"Automatic stereo alignment", L"Lines the area up between both eyes.", shown::stereo_alignment),

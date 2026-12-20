@@ -418,7 +418,7 @@ void verify_transport(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn ge
         const D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT, 0};
         require(SUCCEEDED(device->CreateQuery(&desc, &completed)), "Backpressure completion query");
         for (unsigned order = 0; order < 2; ++order) {
-            const auto cmd = std::string("1\n30\nset\nNrEnabled=true\nNrFoveated=false\nNrProcessingOrder=") + std::to_string(order);
+            const auto cmd = std::string("1\n30\nset\nNrEnabled=true\nNrFoveated=false\nNrGameWarp=false\nNrProcessingOrder=") + std::to_string(order);
             require(command(attachment, cmd.c_str()), "Enable backpressure NR");
             // Warm and drain all slots before deliberately holding the queue.
             for (unsigned i = 0; i < 6; ++i) {
@@ -492,7 +492,7 @@ void verify_transport(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn ge
     }
     for (unsigned mode = 0; mode < 4; ++mode) {
         const auto order = mode % 2;
-        const auto cmd = std::string("1\n21\nset\nNrEnabled=true\nNrFoveated=") + (mode >= 2 ? "true" : "false") +
+        const auto cmd = std::string("1\n21\nset\nNrEnabled=true\nNrGameWarp=false\nNrFoveated=") + (mode >= 2 ? "true" : "false") +
             "\nNrWidth=0.5\nNrHeight=0.5\nNrProcessingOrder=" + std::to_string(order);
         require(command(attachment, cmd.c_str()), "Enable NR through private transport");
         bool nr_active{};

@@ -51,7 +51,7 @@ available. [Choose a VR setup](USAGE.md#companion-app)
 ### First launch
 
 1. Enable DLSS in the game's graphics settings and open Cheeky's controls.
-2. Start with the defaults and **Foveation center → Fixed**. Fixed placement still uses automatic stereo alignment and calibration in VR.
+2. **Headset → Focus area follows** starts at **Eye tracking**. The focus follows your eyes when the headset supplies eye-tracking data. Otherwise it uses fixed placement with automatic stereo alignment.
 3. Enable the red alignment border. Verify it overlaps 100%, it should appear as one rectangle. If it does not in **Diagnostics → Eye calibration**, check for **Active** and correctly placed regions in both eyes. Turn the border off afterward.
 4. Adjust fovea width/height, height offset and transition width to taste. Sliders apply on release.
 

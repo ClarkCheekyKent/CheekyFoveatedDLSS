@@ -180,22 +180,19 @@ for Pimax eye tracking, its existing PVR session; see
 
 ## Experimental OpenXR DLSS Frame Generation
 
-Cheeky shares its DLSS-FG processing and OpenXR presenter across OpenXR games
+Cheeky shares its Frame Gen processing and OpenXR presenter across OpenXR games
 and UEVR. Run the matching `CheekyCompanionSetup.exe`, restart the game, and use a
-**D3D11 or D3D12 OpenXR stereo** session with native DLSS depth and motion-vector guides.
-In F8, open **DLSS-FG** and enable **DLSS Frame Generation (2x)**. FG is off by
-default and does not require the Cheeky UEVR plugin or its Lua script.
+**D3D11 or D3D12 OpenXR stereo** session. In F8, open **Frame Gen** and enable
+**Frame generation**, which starts off. The default methods use optical flow from the eye images.
+DLSS-G and other guide-based methods read the game's DLSS depth or motion vectors.
 
-For **ACC in DX11 through OpenComposite**, keep the game in DX11 and enable its
-DLSS upscaler. FG automatically uses Cheeky's private DX12 transport while
-enabled, including when foveated SR is off. Full-eye depth and motion guides
-are captured independently of the SR crop. The OpenXR session remains D3D11;
-shared textures and GPU fences carry scene captures and generated output
-between APIs. Install the matching Cheeky Companion release. The direct-XR
-output experiment uses compact intermediates on D3D11. This path has GPU
-integration coverage; ACC and headset compatibility still require game testing.
+For **ACC in DX11 through OpenComposite**, default optical-flow FG runs in DX11.
+Selecting DLSS-G makes FG use Cheeky's private DX12 transport while the OpenXR
+session stays in DX11. Shared textures and GPU fences carry captures and generated
+output between APIs. The game must have DLSS on to supply guides, which Cheeky
+captures independently of the SR crop.
 
-The OpenXR layer matches guide pairs at `xrEndFrame`. Each native frame
+When FG uses game DLSS guides, the OpenXR layer matches the pair at `xrEndFrame`. Each native frame
 must supply exactly two submitted eye evaluations. Missing, partial or ambiguous guide intervals retain native
 presentation and recover on a later complete stereo frame. Keep **Release game
 rendering** at **After all generated frames submitted** (the default) for serialized
@@ -210,10 +207,9 @@ measured unique output FPS and GPU timings use the shared presenter diagnostics.
 The presenter never resubmits unchanged frames. Content age is measured at
 OpenXR submission, not at physical display or as GPU rendering cost.
 
-This path requires the same NVIDIA DLSS-G capability as UEVR. Vulkan,
-OpenVR, LibOVR, alternate-eye rendering and flat-screen FG presentation are not
-supported. A game that supplies a different guide layout may remain on native
-frames; actual NVIDIA inference and headset pacing need game testing.
+DLSS-G requires the same NVIDIA capability as UEVR. FG presentation is limited
+to supported DirectX OpenXR sessions with both eyes submitted each frame.
+A game that supplies a different guide layout may remain on native frames.
 
 ## Loader behavior and current limits
 

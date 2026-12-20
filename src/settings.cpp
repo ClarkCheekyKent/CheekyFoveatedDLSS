@@ -38,8 +38,8 @@ std::atomic<std::uint32_t> rr_center_preset{}, rr_peripheral_preset{};
 std::atomic<std::uint32_t> center_supersampling_bits{0x3F800000U};
 std::atomic<std::uint32_t> afw_warp_margin_bits{0x3D4CCCCDU};
 std::atomic<std::uint32_t> peripheral_dlaa_preset{5U};
-std::atomic<std::uint32_t> width_bits{0x3F0CCCCDU};
-std::atomic<std::uint32_t> height_bits{0x3EE66666U};
+std::atomic<std::uint32_t> width_bits{std::bit_cast<std::uint32_t>(Settings{}.width)};
+std::atomic<std::uint32_t> height_bits{std::bit_cast<std::uint32_t>(Settings{}.height)};
 std::atomic<std::uint32_t> x_offset_bits{0U};
 std::atomic<std::uint32_t> height_offset_bits{0xBEE66666U};
 std::atomic<bool> auto_stereo_alignment{true};
@@ -52,9 +52,9 @@ std::uint64_t learned_signature{};
 std::atomic<std::uint64_t> learning_revision{};
 std::atomic<std::uint32_t> aligned_height_offset_bits{};
 std::atomic<std::uint32_t> roundness_bits{};
-std::atomic<std::uint32_t> transition_bits{0x3D23D70AU};
+std::atomic<std::uint32_t> transition_bits{std::bit_cast<std::uint32_t>(Settings{}.transition_width)};
 std::atomic<bool> alignment_border_enabled{false};
-std::atomic<std::uint32_t> center_mode{};
+std::atomic<std::uint32_t> center_mode{static_cast<std::uint32_t>(Settings{}.center_mode)};
 std::atomic<bool> manual_stereo_mapping{false};
 std::atomic<bool> manual_stereo_right_first{false};
 std::atomic<bool> quad_manual_assignment{false},quad_show_numbers{false};
@@ -91,7 +91,7 @@ std::atomic<bool> independent_openxr_gaze{false};
 
 std::atomic<std::uint32_t> simulation_pattern{};
 std::atomic<bool> show_next_jump_target{true};
-std::atomic<std::uint32_t> gaze_smoothing_ms_bits{0x41A00000U};
+std::atomic<std::uint32_t> gaze_smoothing_ms_bits{std::bit_cast<std::uint32_t>(Settings{}.gaze_smoothing_ms)};
 std::atomic<std::uint32_t> gaze_fallback_fixed_offset_bits{};
 std::atomic<std::uint32_t> performance_overlay_mode{}, performance_overlay_size_bits{std::bit_cast<std::uint32_t>(22.0F)},
     performance_overlay_height_bits{std::bit_cast<std::uint32_t>(-22.0F)}, performance_overlay_side_bits{};
@@ -413,17 +413,19 @@ void update_settings(const Settings& settings) noexcept {
     fov_crop = settings.fov_crop;
     for (auto* retained : {&fov_crop.horizontal, &fov_crop.vertical, &fov_crop.up, &fov_crop.down, &fov_crop.outer, &fov_crop.inner})
         *retained = bounded(*retained, cheeky::fov_crop::minimum_retained, 1.F, 1.F);
-    fg_settings.width = bounded(fg_settings.width, 0.2F, 1.0F, 0.55F);
-    fg_settings.height = bounded(fg_settings.height, 0.2F, 1.0F, 0.45F);
+    fg_settings.width = bounded(fg_settings.width, 0.2F, 1.0F, Settings::FrameGeneration{}.width);
+    fg_settings.height = bounded(fg_settings.height, 0.2F, 1.0F, Settings::FrameGeneration{}.height);
     fg_settings.x = bounded(fg_settings.x, -0.5F, 0.5F, 0.0F);
     fg_settings.y = bounded(fg_settings.y, -1.0F, 1.0F, 0.0F);
-    fg_settings.feather = bounded(fg_settings.feather, 0.0F, 0.3F, 0.04F);
+    fg_settings.feather = bounded(fg_settings.feather, 0.0F, 0.3F, Settings::FrameGeneration{}.feather);
     auto fg_percent=[](std::uint32_t n) {return n==25||n==50||n==75||n==100?n:100u;};
     fg_settings.resolution_percent=fg_percent(fg_settings.resolution_percent);
     fg_settings.peripheral_percent=fg_percent(fg_settings.peripheral_percent);
-    if(!cheeky_fg_periphery_valid(fg_settings.peripheral_method))fg_settings.peripheral_method=1;
+    if (!cheeky_fg_periphery_valid(fg_settings.peripheral_method))
+        fg_settings.peripheral_method = Settings::FrameGeneration{}.peripheral_method;
     fg_settings.queue_priority=fg_settings.queue_priority==1u?1u:2u;
-    if(!cheeky_fg_center_valid(fg_settings.center_method))fg_settings.center_method=0;
+    if (!cheeky_fg_center_valid(fg_settings.center_method))
+        fg_settings.center_method = Settings::FrameGeneration{}.center_method;
     fg_settings.optical.center_preset=std::min(fg_settings.optical.center_preset,2u);
     fg_settings.optical.peripheral_preset=std::min(fg_settings.optical.peripheral_preset,2u);
     fg_settings.optical.center_percent=fg_percent(fg_settings.optical.center_percent);

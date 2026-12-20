@@ -33,7 +33,7 @@ once. See [Games with UEVR](../USAGE.md#games-with-uevr).
 
 ## First-use check
 
-Use **Fixed** as the center and turn on **Automatic stereo alignment**, both on the **Headset** page. Turn on the red border on the **Upscaling** page to check both eyes. Eye calibration on the **Headset** page should become **Active**, and both regions stay aligned through loading screens and menus. For AFW, see below.
+On the **Headset** page, **Focus area follows** defaults to **Eye tracking**. The focus follows your eyes when the headset supplies eye-tracking data and uses fixed placement otherwise. Turn on the red border on the **Upscaling** page to check both eyes. Eye calibration on the **Headset** page should become **Active**, and both regions stay aligned through loading screens and menus. For AFW, see below.
 
 Eye calibration offers Auto, Standard corners, Timing tolerant corners, Full crop search
 and Manual. Manual assumes full-eye images with matching XR coordinates; use the red

@@ -24,16 +24,16 @@ The main controls and their defaults are:
 | Peripheral DLSS | On | Enables the auxiliary DLSS pass for the area outside the fovea. |
 | Peripheral preset | E (Fastest) | Selects E, K, L, or M for the peripheral DLSS pass. |
 | Periphery scale | `0.75` | Sets peripheral processing to 20%-100% of the game DLSS input width and height; 75% is the default. |
-| Fovea width / height | `0.55` / `0.45` | Sets the normalized size of the DLSS-processed region. |
+| Fovea width / height | `0.45` / `0.35` | Sets the normalized size of the DLSS-processed region. |
 | Automatic stereo alignment | On | Uses OpenXR or usable Streamline projection data to align each eye without manual X adjustment. |
 | Stereo X offset | `0.00` | Manual horizontal placement; shown when two views are detected, Fixed is selected, and automatic alignment is off. |
 | Height offset | `0.00` | Moves the region up (negative) or down (positive) in Fixed mode. |
 | Fallback Fixed Offset | `0.00` | Moves the tracking-loss position in a gaze mode. Use **Preview fallback** to see the region with a red border while you adjust it. |
 | Roundness | `0.00` | Blends the region shape from rectangular (`0`) to elliptical (`1`). This does not affect performance. |
-| Transition width | `0.040` | Feathers the edge of the region. |
+| Transition width | `0.08` | Feathers the edge of the region. |
 | Show 5 px red alignment border | Off | Displays the processed region while calibrating the fovea. |
-| Foveation center | Fixed | Selects fixed placement, runtime gaze (OpenXR / OpenVR / LibOVR), or simulated gaze. |
-| Gaze smoothing | `20 ms` | Sets the time constant for gaze motion. |
+| Focus area follows | Eye tracking | Follows gaze when the headset supplies eye-tracking data and uses fixed placement otherwise. |
+| Gaze smoothing | `0 ms` | Controls how much Cheeky smooths gaze motion. |
 | Hold gaze on signal loss | `400 ms` | Keeps the last gaze through blinks and short dropouts before returning to fixed placement. |
 | Crop origin quantization | `8 px` | Snaps motion to render-pixel increments. |
 
@@ -210,6 +210,7 @@ The required NVIDIA and Streamline runtimes are **not distributed with this proj
 Additional notes:
 
 - DLSS-NR is off by default.
+- In-game DLSS-NR defaults to **Warp around Gaze** where supported, with eye tracking disabled for DLSS-NR. The fixed warp uses a 10% focus area, 45% distance, 65% strength, and 50% transition. It runs at 100% working scale with one model pass and Preserve native detail off. Vulkan in-game DLSS-NR uses a focus area.
 - **DLSS-NR preset**, above **Rendering order**, selects Default, Preset A (Original), or Preset B (Faster) for all model passes. NR 310.9.16 includes both models and defaults to B; NR 310.8 only includes A. Preset B requires NR 310.9.16 or newer. Changing the preset recreates the model features and resets their history.
 - **Style** selects Standard, Natural or Cinematic independently of the model preset.
 - **Intensity** controls the model edit from 0 (none) to 1 (full). Values above 1 from older settings files normalize to 1. **Local tone** and **Local structure** remain 0–2; compare their endpoints in a stationary scene to judge the effect.
@@ -474,8 +475,10 @@ The FG center and periphery select a vector source and reconstruction method
 independently. Sources are **DLSS-G**, **DLSS Vectors**, **Optiflow**, and
 **Optiflow + Depth**; the periphery also offers **Previous frame**.
 Shader reconstruction offers **Simple Warping**, **Bidirectional Interpolation**,
-**Confidence-Guided Interpolation**, and its **Fast** variant. DLSS-G remains
-the default center source.
+**Confidence-Guided Interpolation**, and its **Fast** variant. The center defaults
+to **Optiflow / Confidence-guided** at 100% scale with Medium flow at 50%
+resolution. The periphery defaults to **Optiflow / Confidence-guided, fast** at
+50% scale with Fast flow at 25% resolution.
 
 Optical estimation always uses 8-bit color inputs for both regions. Bright input
 values are compressed with a shared RGB scale to preserve hue; generated color

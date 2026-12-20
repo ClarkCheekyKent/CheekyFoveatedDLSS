@@ -318,11 +318,17 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         cheeky::foveated_dlss::drop_hidden_settings(saved);
         const bool debug = cheeky::foveated_dlss::debug_controls;
         require((saved.fg.release_point == 5) == debug && (saved.nr_motion_scale_x_multiplier == 2) == debug && !saved.d3d11_use_d3d12_transport && saved.width == .3F &&
-            (saved.center_mode == cheeky::foveated_dlss::FoveationCenterMode::fixed) != debug, "Saved values without a control are not used");
+            (saved.center_mode == Settings{}.center_mode) != debug, "Saved values without a control are not used");
         saved.performance_overlay = 2;
         require(cheeky::foveated_dlss::reset_settings_group(saved, "overlay") && !saved.performance_overlay && saved.width == .3F, "The overlay has a reset of its own");
     }
     Settings dlss_settings;
+    {
+        auto vulkan = settings_values(dlss_settings);
+        vulkan[fact::vulkan_dlss] = 1;
+        require(shown::warped(settings_values(dlss_settings)) && !shown::warped(vulkan) && shown::nr_own_region(vulkan),
+            "Vulkan game NR shows its focus controls even when in-game warp is saved");
+    }
     dlss_settings.fg.center_method = cheeky_fg_dlss;
     dlss_settings.fg.peripheral_method = cheeky_fg_optical_depth;
     auto left = without_game_dlss(settings_values(dlss_settings));

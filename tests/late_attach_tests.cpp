@@ -316,7 +316,7 @@ void verify_nr_reset_isolation(void (*command)(const char*), bool lower_hook) {
         require(f.sl_options(&f.viewport,&f.options) == 0, "Restore supported viewport options");
         f.complete_sl_metadata = true;
     }
-    command("1\n90\nset\nEnabled=false\nNrEnabled=true\nNrProcessingOrder=0\nNrFoveated=true\nAutoStereoAlignment=true\nCenterMode=0\nWidth=0.5\nHeight=0.5\nXOffset=0\nHeightOffset=-1\nAlignmentBorder=false\nNrAlignmentBorder=false");
+    command("1\n90\nset\nEnabled=false\nNrEnabled=true\nNrProcessingOrder=0\nNrFoveated=true\nNrGameWarp=false\nAutoStereoAlignment=true\nCenterMode=0\nWidth=0.5\nHeight=0.5\nXOffset=0\nHeightOffset=-1\nAlignmentBorder=false\nNrAlignmentBorder=false");
     HMODULE nr{};
     const auto evaluate = [&](unsigned host_reset) {
         f.params.Set("Reset", host_reset);
@@ -512,7 +512,7 @@ void verify_nr_reset_isolation(void (*command)(const char*), bool lower_hook) {
         f.finish_gpu();float* data{};check(readback->Map(0,nullptr,reinterpret_cast<void**>(&data)),"NR jitter readback");
         const std::array<float,2> value{data[0],data[1]};readback->Unmap(0,nullptr);return value;
     };
-    command("1\n96\nset\nEnabled=false\nNrEnabled=true\nNrFoveated=false\nNrWorkingScale=1\nNrProcessingOrder=1\nNrMotionScaleXMultiplier=-2");
+    command("1\n96\nset\nEnabled=false\nNrEnabled=true\nNrFoveated=false\nNrGameWarp=false\nNrWorkingScale=1\nNrProcessingOrder=1\nNrMotionScaleXMultiplier=-2");
     f.params.Set("Jitter.Offset.X",0.F);f.params.Set("Jitter.Offset.Y",0.F);evaluate(1);
     f.params.Set("Jitter.Offset.X",0.25F);f.params.Set("Jitter.Offset.Y",-0.375F);evaluate(0);
     auto jitter_motion=read_motion();
@@ -1324,7 +1324,7 @@ void verify_afw_gaze_history(CheekyUEVRSnapshotFn get, void (*command)(const cha
     command("1\n235\nset\nEnabled=true"); evaluate();
     require(afw_history.size() == 2 && afw_history[0].reset && afw_history[1].reset, "Native fallback invalidates both skipped private histories");
     evaluate(); require(!afw_history[0].reset && !afw_history[1].reset, "Native-to-private transition resets only once");
-    command("1\n237\nset\nNrEnabled=true\nNrProcessingOrder=0\nNrFoveated=true\nNrUseSrFoveation=false\nNrWidth=0.2\nNrHeight=0.3\nNrWorkingScale=0.5");
+    command("1\n237\nset\nNrEnabled=true\nNrProcessingOrder=0\nNrFoveated=true\nNrDisableEyeTracking=false\nNrUseSrFoveation=false\nNrWidth=0.2\nNrHeight=0.3\nNrWorkingScale=0.5");
     evaluate(); evaluate();
     require(snapshot(get).find("\"afw_fresh_sample\":true") != std::string::npos &&
         snapshot(get).find("\"nr\":\"Active\"") != std::string::npos, "Independent foveated NR consumes bilateral gaze through the real hook");
@@ -1419,7 +1419,7 @@ void verify_afw_nr(CheekyUEVRSnapshotFn get, void (*command)(const char*)) {
         require(f.params.values == original, "NR restores all game parameters after AFW processing");
         require(afw_contract_ok && afw_order_ok, "NR never changes the contract visible to the AFW core");
     };
-    command("1\n241\nset\nEnabled=true\nPeripheralDlaa=true\nNrEnabled=true\nNrProcessingOrder=0\nNrFoveated=true\nNrUseSrFoveation=false\nNrWidth=0.3\nNrHeight=0.4\nNrWorkingScale=1\nCenterMode=0");
+    command("1\n241\nset\nEnabled=true\nPeripheralDlaa=true\nNrEnabled=true\nNrProcessingOrder=0\nNrFoveated=true\nNrGameWarp=false\nNrUseSrFoveation=false\nNrWidth=0.3\nNrHeight=0.4\nNrWorkingScale=1\nCenterMode=0");
     evaluate();
     require(evaluation_order == "ASSN" && nr_reset == 1, "After NR follows AFW preparation, periphery and center exactly once");
     const auto first_nr_creates = creates();
