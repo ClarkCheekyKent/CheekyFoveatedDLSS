@@ -5,6 +5,7 @@
 #include "nvidia_files.hpp"
 #include "snapshot.hpp"
 #include "uevr_scan.hpp"
+#include "vulkan_profile.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -20,6 +21,7 @@ struct Update {
     Values values;
     std::string message; // Why something failed.
     bool failed{};
+    VulkanProfile vulkan_profile{VulkanProfile::ready};
     std::array<FoundFile, nvidia_file_count> files; // NVIDIA's, for that game. For frame generation only the shared one.
     std::uint64_t edits{}; // Edits included in values.
     std::vector<std::pair<std::wstring, std::wstring>> replaced; // Launchers, and the games that took their place.
@@ -116,6 +118,7 @@ private:
                     replaced.emplace_back(game.executable, name);
                 }
                 if (const auto count = next.replaced.size(); count != replaced.size()) { next.replaced = replaced; next.games = list_games(kept); }
+                next.vulkan_profile = sync_vulkan_profile();
                 kept.clear();
                 for (const auto& game : next.games) kept.push_back(game.executable);
                 const auto selected = std::find_if(next.games.begin(), next.games.end(), [&](const Game& game) { return game.executable == next.executable; });

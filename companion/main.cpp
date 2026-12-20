@@ -99,6 +99,7 @@ struct App : View {
     std::vector<Game> games;
     std::wstring selected;
     bool loaded{}, prefer_openxr{};
+    VulkanProfile vulkan_profile{VulkanProfile::ready};
     std::array<std::shared_ptr<Download>, nvidia_file_count> downloads; // While a file is on its way.
     std::array<std::wstring, nvidia_file_count> download_errors;
     std::array<bool, nvidia_file_count> just_downloaded{}; // Until the page or the game is left.
@@ -262,6 +263,7 @@ void toggle_game(const Game& game) {
     const bool changed = game.awaiting_openxr() ? set_store_game_enabled(game.executable, !game.enabled)
         : set_opted_in(game.executable, !game.enabled);
     if (!changed) { fail("Could not change this game"); return; }
+    app.vulkan_profile = sync_vulkan_profile();
     for (auto& entry : app.games) if (entry.executable == game.executable) entry.enabled = !game.enabled;
     app.worker->refresh();
     app.redraw();
@@ -289,6 +291,7 @@ void set_layer(bool on) {
     read_layer();
     if (app.windows_layer == LayerState::missing) { app.go(Page::diagnostics); return; }
     if (!set_layer_off(!on)) { fail("Could not change the OpenXR layer"); return; }
+    app.vulkan_profile = sync_vulkan_profile();
     read_layer();
     app.layer_busy = true;
     app.redraw();
@@ -301,6 +304,7 @@ void set_layer(bool on) {
 void layer_result(DWORD result) {
     app.layer_busy = false;
     read_layer();
+    app.vulkan_profile = sync_vulkan_profile();
     app.checked_at = 0;
     check_setup();
     app.redraw();
@@ -326,6 +330,7 @@ void include_game(const std::filesystem::path& chosen) {
     if (!set_opted_in(name, true)) { fail("Could not add this program"); return; }
     set_removed(name, false);
     remember_path(path);
+    app.vulkan_profile = sync_vulkan_profile();
     const auto listed = std::find_if(app.games.begin(), app.games.end(), [&](const Game& game) { return game.executable == name; });
     if (listed == app.games.end()) {
         app.games.push_back({name, display_name(name), true, 0, path, uevr_profile(name)});
@@ -340,6 +345,7 @@ void include_game(const std::filesystem::path& chosen) {
 }
 void forget_game(const std::wstring& executable) {
     if (!remove_game(executable)) { fail("Could not remove this game"); return; }
+    app.vulkan_profile = sync_vulkan_profile();
     std::size_t at = 0;
     while (at < app.games.size() && app.games[at].executable != executable) ++at;
     if (at < app.games.size()) app.games.erase(app.games.begin() + at);
@@ -408,6 +414,7 @@ void include_picker_games(const std::set<std::size_t>& selected) {
     bool done = true;
     for (const auto index : selected)
         if (index < app.picker.games.size()) done = include_installed(app.picker.games[index]) && done;
+    app.vulkan_profile = sync_vulkan_profile();
     if (done) app.picker.cancel(app);
     else MessageBoxW(app.window, L"Companion could not add one or more of the selected games.", L"Add games", MB_ICONWARNING);
 }
@@ -429,6 +436,7 @@ void browse_game() {
         const auto profiles = scan_uevr(uevr_root());
         const auto* uevr = find_store_uevr(resolved, profiles);
         if (!add_store_game(resolved, uevr ? uevr->profile : std::filesystem::path{})) { fail("Could not use this program"); return; }
+        app.vulkan_profile = sync_vulkan_profile();
         app.worker->refresh();
         return;
     }
@@ -476,6 +484,7 @@ void launch_game(const std::wstring& executable) {
     app.redraw();
     std::thread([executable, window = app.window] {
         const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        sync_vulkan_profile();
         auto problem = std::make_unique<std::wstring>(launch(executable));
         if (SUCCEEDED(initialized)) CoUninitialize();
         if (PostMessageW(window, launch_message, 0, reinterpret_cast<LPARAM>(problem.get()))) problem.release();
@@ -1277,7 +1286,19 @@ float draw_problems(float x, float y, float width) {
         return y + 66;
     }
     const auto& all = app.checked->problems;
-    if (std::none_of(all.begin(), all.end(), [](const Problem& problem) { return !problem.harmless; })) {
+    const auto* game = current_game();
+    const bool vulkan_profile_problem = game && game->enabled && !game->native_vr && game->uevr.empty() &&
+        app.vulkan_profile != VulkanProfile::ready;
+    if (vulkan_profile_problem) {
+        const auto* message = app.vulkan_profile == VulkanProfile::other_configuration
+            ? L"Another tool manages the Vulkan loader settings. Cheeky's per-game Vulkan activation is paused."
+            : L"Companion could not update the Vulkan loader profile for enabled games.";
+        const auto height = canvas.measure_height(message, t::detail, room);
+        app.panel({x, y, width, height + 24});
+        canvas.text(message, t::detail, {x + 20, y + 12, room, height + 2}, t::warning, Align::leading, true);
+        y += height + 34;
+    }
+    if (!vulkan_profile_problem && std::none_of(all.begin(), all.end(), [](const Problem& problem) { return !problem.harmless; })) {
         app.panel({x, y, width, 48}, t::live_surface);
         canvas.text(L"No problems found", t::strong, {x + 20, y, room, 48}, t::live);
         y += 58;
@@ -2246,6 +2267,7 @@ void receive_update() {
     Update update;
     if (!app.worker->take(update)) return;
     app.games = std::move(update.games);
+    app.vulkan_profile = update.vulkan_profile;
     read_layer(); // Other tools can change it too.
     for (const auto& game : app.games) if (game.pid) {
         if (game.executable == app.launching || (!game.store_target.empty() && store_selection(game.store_target) == app.launching)) app.launching.clear();
