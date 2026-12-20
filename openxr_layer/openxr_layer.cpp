@@ -632,7 +632,6 @@ struct SessionState {
         bool optics_valid{}, visible{};
     } crop_overlay;
     cheeky::fov_crop::Settings fov_crop;
-    bool fov_crop_supported{};
     Microsoft::WRL::ComPtr<ID3D12Resource> cursor_upload;
     bool cursor_ready{}, cursor_failed{}, cursor_controller_drag{};
     struct LocatedProjection {
@@ -786,7 +785,6 @@ void note_runtime_queue_counters_locked(SessionState& session) noexcept {
 }
 struct InstanceState {
     cheeky::fov_crop::Settings fov_crop;
-    bool fov_crop_d3d{};
     bool quad_capture_enabled{};
     bool quad_capture_prefer_quad{};
     bool quad_output_extension{};
@@ -2938,16 +2936,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
 
     InstanceState state{};
     state.instance = *instance;
-    bool other_graphics{};
-    for (uint32_t i = 0; i < info->enabledExtensionCount; ++i) {
-        const auto* name = info->enabledExtensionNames[i];
-        state.fov_crop_d3d |= std::strcmp(name, XR_KHR_D3D11_ENABLE_EXTENSION_NAME) == 0 ||
-            std::strcmp(name, XR_KHR_D3D12_ENABLE_EXTENSION_NAME) == 0;
-        other_graphics |= std::strcmp(name, "XR_KHR_vulkan_enable") == 0 || std::strcmp(name, "XR_KHR_vulkan_enable2") == 0 ||
-            std::strcmp(name, "XR_KHR_opengl_enable") == 0 || std::strcmp(name, "XR_KHR_opengl_es_enable") == 0;
-    }
-    state.fov_crop_d3d &= !other_graphics;
-    if (state.fov_crop_d3d) state.fov_crop = headset_crop::read_profile();
+    if (headset_crop::startup_size_supported(*info, quad_capture_executable(L"AC2-Win64-Shipping.exe")))
+        state.fov_crop = headset_crop::read_profile();
     state.quad_capture_enabled = quad_requested;
     state.quad_capture_prefer_quad = quad_requested&&prefer_quad_host;
     state.quad_output_extension = quad_output_extension || downstream_api >= XR_MAKE_VERSION(1,1,0);
@@ -3294,11 +3284,13 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
     // graphics_queue stays the game's queue: captures and the layer's own
     // work keep using it. The runtime's queue follows it through the handoff.
     session_state.runtime_order = order;
-    if (instance_state->fov_crop_d3d && (session_state.graphics_api == 11 || session_state.graphics_api == 12)) {
-        session_state.fov_crop_supported = headset_crop::mutable_stereo(instance_state->dispatch, instance, info->systemId);
-        if (session_state.fov_crop_supported) session_state.fov_crop = instance_state->fov_crop;
-        if (cheeky::fov_crop::enabled(instance_state->fov_crop))
-            log_startup("FOV-CROP runtime=%s mutable_stereo=%u\n", instance_state->runtime_name.c_str(), unsigned(session_state.fov_crop_supported));
+    if (session_state.graphics_api == 11 || session_state.graphics_api == 12) {
+        if (cheeky::fov_crop::enabled(instance_state->fov_crop) &&
+            headset_crop::mutable_stereo(instance_state->dispatch, instance, info->systemId))
+            session_state.fov_crop = instance_state->fov_crop;
+        log_startup("FOV-CROP runtime=%s graphics_api=D3D%u requested=%u active=%u\n", instance_state->runtime_name.c_str(),
+            session_state.graphics_api, unsigned(cheeky::fov_crop::enabled(instance_state->fov_crop)),
+            unsigned(cheeky::fov_crop::enabled(session_state.fov_crop)));
     }
     session_state.generation = next_session_generation.fetch_add(
         1U, std::memory_order_relaxed

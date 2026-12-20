@@ -2,6 +2,22 @@
 namespace headset_crop {
 using namespace cheeky::fov_crop;
 
+bool startup_size_supported(const XrInstanceCreateInfo& info, bool acc_process) noexcept {
+    bool d3d11{}, d3d12{}, other_graphics{};
+    for (uint32_t i = 0; i < info.enabledExtensionCount; ++i) {
+        const auto* name = info.enabledExtensionNames[i];
+        d3d11 |= std::strcmp(name, XR_KHR_D3D11_ENABLE_EXTENSION_NAME) == 0;
+        d3d12 |= std::strcmp(name, XR_KHR_D3D12_ENABLE_EXTENSION_NAME) == 0;
+        other_graphics |= std::strcmp(name, "XR_KHR_vulkan_enable") == 0 || std::strcmp(name, "XR_KHR_vulkan_enable2") == 0 ||
+            std::strcmp(name, "XR_KHR_opengl_enable") == 0 || std::strcmp(name, "XR_KHR_opengl_es_enable") == 0;
+    }
+    // OpenComposite caches stereo sizes before creating even its temporary
+    // session. ACC renders on D3D11 despite OpenComposite enabling other APIs.
+    const bool acc_opencomposite = acc_process && d3d11 &&
+        std::strcmp(info.applicationInfo.applicationName, "OpenComposite_AC2-Win64-Shipping") == 0;
+    return ((d3d11 || d3d12) && !other_graphics) || acc_opencomposite;
+}
+
 Settings read_profile() noexcept {
     try {
         const auto executable = cheeky::layer_host::module_path(nullptr);
@@ -43,7 +59,7 @@ bool mutable_stereo(const Dispatch& dispatch, XrInstance instance, XrSystemId sy
 }
 
 bool compatible(const SessionState& state) {
-    return state.fov_crop_supported && !state.quad_output && state.view_space &&
+    return (state.graphics_api == 11 || state.graphics_api == 12) && !state.quad_output && state.view_space &&
         state.view_configuration == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
 }
 

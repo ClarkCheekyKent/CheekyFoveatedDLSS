@@ -1243,13 +1243,13 @@ void diagnostic_lifetime_test() {
 
 void fov_crop_validation() {
     using namespace cheeky::fov_crop;
-    const XrFovf original[]{{-.98F, .68F, .85F, -.71F}, {-.61F, .96F, .81F, -.69F}};
+    static constexpr XrFovf original[]{{-.98F, .68F, .85F, -.71F}, {-.61F, .96F, .81F, -.69F}};
     const auto session = h<XrSession>(667);
     const auto instance = h<XrInstance>(668);
     auto& owner = sessions[session];
     owner.instance = instance;
     owner.running = true;
-    owner.fov_crop_supported = true;
+    owner.graphics_api = 11;
     owner.view_space = h<XrSpace>(672);
     owner.view_configuration = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
     auto& xr = instances[instance];
@@ -1268,12 +1268,71 @@ void fov_crop_validation() {
         return cheeky_xrEnumerateViewConfigurationViews(instance, system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &count, recommended);
     };
     check(enumerate(1) == XR_SUCCESS && recommended[0].recommendedImageRectWidth == 2000, "Default crop keeps the recommended dimensions");
-    Settings preferences{.advanced = true, .up = .8F, .down = .6F, .outer = .7F, .inner = .9F};
-    xr.fov_crop = owner.fov_crop = preferences;
+    const Settings preferences{.advanced = true, .up = .8F, .down = .6F, .outer = .7F, .inner = .9F};
+    const char* extensions[]{XR_KHR_D3D11_ENABLE_EXTENSION_NAME, XR_KHR_D3D12_ENABLE_EXTENSION_NAME,
+        "XR_KHR_vulkan_enable", "XR_KHR_opengl_enable"};
+    XrInstanceCreateInfo opencomposite{XR_TYPE_INSTANCE_CREATE_INFO};
+    std::strcpy(opencomposite.applicationInfo.applicationName, "OpenComposite_AC2-Win64-Shipping");
+    opencomposite.enabledExtensionCount = unsigned(std::size(extensions));
+    opencomposite.enabledExtensionNames = extensions;
+    check(!headset_crop::startup_size_supported(opencomposite, false),
+        "A mixed-API app outside the ACC executable keeps runtime recommendations");
+    xr.fov_crop = headset_crop::startup_size_supported(opencomposite, true) ? preferences : Settings{};
     check(enumerate(2) == XR_SUCCESS && recommended[0].recommendedImageRectWidth == 2000, "Fixed-FOV compositors keep the original recommendations");
     check(enumerate(1) == XR_SUCCESS && recommended[0].recommendedImageRectWidth == 1600 &&
         recommended[0].recommendedImageRectHeight == 1260 && recommended[1].recommendedImageRectWidth == 1600 &&
-        recommended[1].maxImageRectWidth == 4096, "Recommended sizes follow the retained area in both eyes");
+        recommended[1].maxImageRectWidth == 4096, "OpenComposite caches cropped recommendations for both eyes before binding a graphics API");
+
+    xr.dispatch.create_session = session_create;
+    xr.dispatch.create_reference_space = [](XrSession, const XrReferenceSpaceCreateInfo*, XrSpace* space) -> XrResult {
+        *space = h<XrSpace>(673);
+        return XR_SUCCESS;
+    };
+    xr.dispatch.destroy_session = [](XrSession) -> XrResult { return XR_SUCCESS; };
+    xr.dispatch.locate_views = [](XrSession, const XrViewLocateInfo*, XrViewState* state, uint32_t capacity,
+        uint32_t* count, XrView* views) -> XrResult {
+        *count = 2;
+        state->viewStateFlags = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
+        for (unsigned eye = 0; eye < std::min(capacity, *count); ++eye)
+            views[eye] = {XR_TYPE_VIEW, nullptr, {{0, 0, 0, 1}, {float(eye) * .06F, 0, 0}}, original[eye]};
+        return XR_SUCCESS;
+    };
+    const XrGraphicsBindingD3D11KHR d3d11{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR};
+    const XrBaseInStructure vulkan{XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR};
+    const auto check_binding = [&](const void* binding, XrSystemId system, PreviewStatus preview, bool active) {
+        const XrSessionCreateInfo create{XR_TYPE_SESSION_CREATE_INFO, binding, 0, system};
+        XrSession bound{};
+        check(cheeky_xrCreateSession(instance, &create, &bound) == XR_SUCCESS, "OpenComposite session created");
+        auto& state = sessions.at(bound);
+        state.running = true;
+        state.view_configuration = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+        const XrFrameEndInfo frame{XR_TYPE_FRAME_END_INFO, nullptr, 1, XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 1};
+        auto preview_dispatch = xr.dispatch;
+        preview_dispatch.locate_views = nullptr;
+        headset_crop::update(state, preview_dispatch, &frame);
+        check(headset_crop::CheekyFovCrop_GetPreviewStatusV1() == preview,
+            "Live preview availability follows the bound API even when the projection cannot change");
+        check(enabled(state.fov_crop) == active, "Restart crop follows the bound API and the runtime's mutable stereo support");
+        const XrViewLocateInfo locate_info{XR_TYPE_VIEW_LOCATE_INFO, nullptr, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 1, state.view_space};
+        XrViewState view_state{XR_TYPE_VIEW_STATE};
+        XrView located[2]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+        uint32_t located_count{};
+        check(cheeky_xrLocateViews(bound, &locate_info, &view_state, 2, &located_count, located) == XR_SUCCESS && located_count == 2,
+            "OpenComposite can locate both stereo projections");
+        for (unsigned eye = 0; eye < located_count; ++eye) {
+            const auto expected = active ? sub_fov(original[eye], bounds(preferences, eye)) : original[eye];
+            const auto& actual = located[eye].fov;
+            check(actual.angleLeft == expected.angleLeft && actual.angleRight == expected.angleRight &&
+                actual.angleUp == expected.angleUp && actual.angleDown == expected.angleDown,
+                "OpenComposite receives the matching per-eye projection for the cached sizes");
+        }
+        check(cheeky_xrDestroySession(bound) == XR_SUCCESS, "OpenComposite can replace its temporary session");
+    };
+    check_binding(&d3d11, 1, PreviewStatus::waiting, true);
+    check_binding(&d3d11, 1, PreviewStatus::waiting, true);
+    check_binding(&d3d11, 2, PreviewStatus::available, false);
+    check_binding(&vulkan, 1, PreviewStatus::incompatible, false);
+    owner.fov_crop = preferences;
     const auto left = bounds(preferences, 0), right = bounds(preferences, 1);
     check(std::abs(left.left - .15F) < 1e-6F && std::abs(right.left - .05F) < 1e-6F, "Outer and inner edges mirror between eyes");
     check(bounds(Settings{.horizontal = .8F, .vertical = .6F}, 0) == bounds(Settings{.horizontal = .8F, .vertical = .6F}, 1),
