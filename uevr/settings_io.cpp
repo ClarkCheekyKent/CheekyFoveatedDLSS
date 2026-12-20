@@ -34,6 +34,7 @@ template<class T> auto number(T n) {
     else return n;
 }
 constexpr auto settings_header = "[CheekyFoveatedDLSS]\nSchemaVersion=1\n";
+constexpr std::string_view motion_blur_default_key = "MotionBlurDefaultOn";
 std::string_view trim(std::string_view s) {
     const auto a = s.find_first_not_of(" \t\r\n");
     if (a == s.npos) return {};
@@ -176,7 +177,7 @@ bool read_settings_file(const std::filesystem::path& path, Settings& s, std::str
     candidate.independent_openxr_gaze = false;
     candidate.gaze_fallback_fixed_offset = Settings{}.gaze_fallback_fixed_offset;
     candidate.preview_gaze_fallback = false;
-    candidate.fix_motion_blur = false; // Compatibility copies are always opt-in.
+    candidate.fix_motion_blur = Settings{}.fix_motion_blur;
     // Older files predate this additive key and use After, even when loaded
     // over a currently configured Before setting. Commit only after validation.
     candidate.nr_processing_order = NrProcessingOrder::after_upscaling;
@@ -193,6 +194,7 @@ bool read_settings_overrides(const std::filesystem::path& path, Settings& s, std
     auto candidate = s;
     SettingsEdits parsed;
     std::string line; bool section = false, explicit_release_point = false, legacy_swap = false;
+    bool motion_blur_default_on = false;
     while (std::getline(in, line)) {
         const auto text = trim(line);
         if (text.empty() || text.front() == ';' || text.front() == '#') continue;
@@ -204,6 +206,10 @@ bool read_settings_overrides(const std::filesystem::path& path, Settings& s, std
         if (key == "FgReleasePoint") explicit_release_point = true;
         if (key == "SchemaVersion") {
             if (value != "1") { error = "Unsupported settings schema"; return false; }
+            continue;
+        }
+        if (key == motion_blur_default_key) {
+            motion_blur_default_on = value == "1";
             continue;
         }
         if (key == "InvertStereoXOffset") {
@@ -228,13 +234,19 @@ bool read_settings_overrides(const std::filesystem::path& path, Settings& s, std
     }
     if (in.bad()) { error = "Settings read failed"; return false; }
     if (legacy_swap) candidate.manual_stereo_right_first = true;
+    // Older profiles wrote false even when the user had never changed the
+    // toggle. Apply the new default to those files and honor later opt-outs.
+    if (!motion_blur_default_on && !candidate.fix_motion_blur) {
+        candidate.fix_motion_blur = s.fix_motion_blur;
+        parsed.erase("FixMotionBlur");
+    }
     if (edits) *edits = std::move(parsed);
     s = candidate; error.clear(); return true;
 }
 static bool write_settings_text(const std::filesystem::path& path, std::string_view text, std::string& error) {
     auto temporary = path; temporary += L".tmp";
     { std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-      out << text; out.flush();
+      out << text << motion_blur_default_key << "=1\n"; out.flush();
       if (!out) { error = "Cannot write settings file"; return false; } }
     if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         error = "Cannot replace settings file"; return false;

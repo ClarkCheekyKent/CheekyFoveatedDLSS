@@ -39,7 +39,7 @@ struct Status {
     bool lists_dlss{}; // An older Cheeky does not.
     Values settings;
     Seen ray_reconstruction{}, dx11{}, hdr{};
-    bool vulkan_dlss{};
+    bool d3d12_dlss{}, vulkan_dlss{};
     bool quad{}, quad_fg{}, full_crop{}; // As in pages.hpp, namespace fact.
     std::string quad_session, quad_state, calibration;
     std::vector<QuadView> views;
@@ -92,6 +92,7 @@ inline Status read_status(std::string_view snapshot, bool details = false) {
     status.dlss5 = json_text(json_member(snapshot, "nr"));
     const auto game_dlss = json_member(snapshot, "game_dlss");
     status.game_dlss = json_text(json_member(game_dlss, "state"));
+    status.d3d12_dlss = json_member(game_dlss, "d3d12") == "true";
     status.vulkan_dlss = json_member(game_dlss, "vulkan") == "true";
     const auto files = json_member(game_dlss, "files");
     status.lists_dlss = !files.empty();

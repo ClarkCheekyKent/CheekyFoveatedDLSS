@@ -244,8 +244,8 @@ void settings_tests(const std::filesystem::path& root) {
         "Gaze compatibility must be opt-in");
     for (const auto key : {"ManualStereoMapping", "ManualStereoRightFirst", "IndependentOpenXRGaze"})
         require(set_named_setting(s, key, "true"), "Parse gaze compatibility option");
-    require(!s.fix_motion_blur, "Motion blur compatibility is opt-in");
-    require(set_named_setting(s, "FixMotionBlur", "true") && s.fix_motion_blur, "Enable motion blur fix");
+    require(s.fix_motion_blur, "Motion blur compatibility is enabled by default");
+    require(set_named_setting(s, "FixMotionBlur", "false") && !s.fix_motion_blur, "Disable motion blur fix");
     require(!set_named_setting(s, "FixMotionBlur", "invalid"), "Reject malformed motion blur setting");
     s.center_preset = s.peripheral_dlaa_preset = 10U;
     require(set_named_setting(s, "D3D12LowerHook", "false") && !s.d3d12_lower_hook, "Select higher hook");
@@ -286,8 +286,8 @@ void settings_tests(const std::filesystem::path& root) {
     std::string error; const auto path = root / "roundtrip.ini";
     require(write_settings_file(path, s, error), "Write settings");
     Settings r; require(read_settings_file(path, r, error), "Read settings");
-    require(r.fix_motion_blur && r.center_preset == 10U && r.peripheral_dlaa_preset == 10U,
-        "Preset J and motion blur fix survive settings roundtrip");
+    require(!r.fix_motion_blur && r.center_preset == 10U && r.peripheral_dlaa_preset == 10U,
+        "Preset J and a saved motion blur opt-out survive settings roundtrip");
     require(r.nr_passes == 3U && !r.nr_extra_passes[0].same_as_pass1 && r.nr_extra_passes[0].intensity == .5F &&
         r.nr_extra_passes[1].same_as_pass1 && r.nr_extra_passes[1].style == 1U,
         "NR pass settings survive settings roundtrip");
@@ -298,11 +298,11 @@ void settings_tests(const std::filesystem::path& root) {
         !reset_gaze.manual_stereo_right_first && !reset_gaze.independent_openxr_gaze,
         "Gaze reset restores opt-outs");
     update_settings(r);
-    require(current_settings().fix_motion_blur && current_settings().center_preset == 10U &&
-        current_settings().peripheral_dlaa_preset == 10U, "Runtime accepts J and motion blur fix");
+    require(!current_settings().fix_motion_blur && current_settings().center_preset == 10U &&
+        current_settings().peripheral_dlaa_preset == 10U, "Runtime accepts J and a motion blur opt-out");
     auto reset_sr = r;
-    require(reset_settings_group(reset_sr, "sr") && !reset_sr.fix_motion_blur,
-        "SR reset disables compatibility copies");
+    require(reset_settings_group(reset_sr, "sr") && reset_sr.fix_motion_blur,
+        "SR reset restores motion blur compatibility");
     require(serialize_settings(r) == serialize_settings(s), "Roundtrip all persisted fields");
     require(r.eye_calibration_method == EyeCalibrationMethod::full && r.eye_calibration_learned_method == 2 &&
         r.eye_calibration_learned_signature == 0xfedcba9876543210ULL && r.eye_calibration_learned_sessions == 2,
@@ -325,12 +325,16 @@ void settings_tests(const std::filesystem::path& root) {
         require(!read_settings_file(path, r, error) && serialize_settings(r) == before,
             "Invalid NR order file was not rejected atomically");
     }
-    { std::ofstream out(path); out << "[CheekyFoveatedDLSS]\nSchemaVersion=1\nAfwDepthCoverage=1\nGazeJumpResetRatio=0.125\nNrWorkingScale=0.37\n"; }
+    { std::ofstream out(path); out << "[CheekyFoveatedDLSS]\nSchemaVersion=1\nFixMotionBlur=0\nAfwDepthCoverage=1\nGazeJumpResetRatio=0.125\nNrWorkingScale=0.37\n"; }
     require(read_settings_file(path, r, error) && r.nr_processing_order == NrProcessingOrder::after_upscaling &&
         r.nr_working_scale == 0.37f, "Missing NR order must default to After");
     require(r.nr_style == 0U, "Legacy settings must restore Standard style");
     require(r.d3d12_lower_hook, "Legacy settings default to lower hook even over a higher-hook draft");
-    require(!r.fix_motion_blur, "Legacy settings cannot inherit compatibility copies");
+    require(r.fix_motion_blur, "Legacy settings adopt the new motion blur default");
+    SettingsEdits edits;
+    require(write_settings_overrides(path, {{"FixMotionBlur", "false"}}, error) &&
+        read_settings_overrides(path, r, error, &edits) && !r.fix_motion_blur && edits.at("FixMotionBlur") == "false",
+        "A motion blur opt-out also persists in a store draft");
     require(!r.manual_stereo_mapping && !r.manual_stereo_right_first && !r.independent_openxr_gaze,
         "Files without gaze opt-ins cannot inherit previously enabled compatibility modes");
     require(serialize_settings(r).find("AfwDepthCoverage") == std::string::npos,

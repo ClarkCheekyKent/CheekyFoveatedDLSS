@@ -33,7 +33,7 @@ cheeky::fov_crop::Settings fov_crop;
 std::atomic<bool> peripheral_dlaa_enabled{true};
 std::atomic<std::uint32_t> peripheral_dlaa_scale_bits{0x3F400000U};
 std::atomic<std::uint32_t> center_preset{};
-std::atomic<bool> fix_motion_blur{};
+std::atomic<bool> fix_motion_blur{Settings{}.fix_motion_blur};
 std::atomic<std::uint32_t> rr_center_preset{}, rr_peripheral_preset{};
 std::atomic<std::uint32_t> center_supersampling_bits{0x3F800000U};
 std::atomic<std::uint32_t> afw_warp_margin_bits{0x3D4CCCCDU};

@@ -418,7 +418,7 @@ calibration-setting change; continuous mode continues verifying markers.
 
 ### DLSS hook path (D3D12)
 
-**Use lower DLSS hook (DX12)** is enabled by default. Cheeky processes DLSS at the feature runtime, leaving upstream core and Streamline calls intact. Turn it off to use the higher call (the previous outermost-interception path). The control is under **Compatibility** on the Companion app's **Upscaling** page or the F8 menu.
+**Lower DLSS hook** is enabled by default for DX12. Cheeky processes DLSS at the feature runtime, leaving upstream core and Streamline calls intact. Turn it off to use the higher call. Open **Advanced** at the bottom of **Upscaling** in Companion or the F8 menu.
 
 The saved setting is `D3D12LowerHook=true` (`false` selects higher). Restart the game after changing it; the active path remains unchanged until restart so existing feature handles and histories keep their owner. The runtime snapshot reports `d3d12_lower_hook_active` and `d3d12_hook_restart_required`. If the lower runtime cannot be identified or hooked, its path leaves game DLSS unchanged; it does not automatically switch to higher processing.
 

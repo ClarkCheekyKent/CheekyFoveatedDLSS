@@ -68,7 +68,7 @@ Start with defaults, then compare native and foveated DLSS timings in the perfor
 ## Troubleshooting
 1. Use latest DLSS files using DLSS Swapper
 2. Make sure no overrides are set in NVidia Profile Inspector, NVidia App, or DLSS Swapper
-3. Some games smear with certain center presets (for example, Preset K in Mortal Shell 2). Try another preset, including J, or enable **Fix motion-vector blur** beneath the center preset selector. This opt-in workaround copies only the center motion vectors to a zero-offset GPU texture. It fixed Preset K blur in AC Rally testing. It applies to DX12 and Vulkan NGX DLSS-SR with input-resolution motion vectors, including UEVR's DX12 lower hook. It adds GPU work, so leave it off in games that already look clear.
+3. **Fix motion-vector blur** is on by default for DX12 and Vulkan DLSS Super Resolution with input-resolution motion vectors. It copies the center motion vectors to a zero-offset texture and can reduce smearing with presets such as K. Open **Advanced** at the bottom of **Upscaling** to turn it off per game. If a preset still smears, try another one such as J.
 4. UEVR AFW supports DX12 SR and NR with fixed or gaze-driven coverage using the public AFW UEVR build. The focus area covers both eyes automatically; its AFW margin is on the Upscaling page. See the [AFW setup and compatibility notes](uevr/README.md#afw).
 5. Eye Tracking: You can use https://github.com/maluoi/openxr-explorer to verify eye tracking works
 

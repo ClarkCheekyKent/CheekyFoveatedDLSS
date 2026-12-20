@@ -25,9 +25,10 @@ namespace fact {
 inline constexpr char live[] = "@live", // The game answers.
     fov_crop_preview_status[] = "@fov_crop_preview_status",
     native_vr[] = "@native_vr",
+    game_dlss[] = "@game_dlss",
     sr[] = "@sr", rr[] = "@rr", // The presets that apply; both if the game has not shown which it uses.
     dx11[] = "@dx11", hdr[] = "@hdr", // Seen now or the last time. Absent: no, or not known.
-    vulkan_dlss[] = "@vulkan_dlss",
+    d3d12_dlss[] = "@d3d12_dlss", vulkan_dlss[] = "@vulkan_dlss",
     uevr[] = "@uevr", // UEVR makes it a VR game.
     afw[] = "@afw", // As above, and UEVR's AFW rendering is on, or may be when the game does not run.
     quad[] = "@quad", // The running game draws separate center views.
@@ -189,7 +190,8 @@ inline bool peripheral_dlss(V v) { return is_on(v, "PeripheralDlaa"); }
 inline bool peripheral_sr(V v) { return peripheral_dlss(v) && sr_preset(v); }
 inline bool peripheral_rr(V v) { return peripheral_dlss(v) && rr_preset(v); }
 inline bool not_dx11(V v) { return !is_on(v, fact::dx11); }
-inline bool sr_motion_blur(V v) { return sr_preset(v) && (not_dx11(v) || is_on(v, fact::vulkan_dlss)); }
+inline bool lower_dlss_hook(V v) { return is_on(v, fact::d3d12_dlss) || (not_dx11(v) && !is_on(v, fact::vulkan_dlss)); }
+inline bool sr_motion_blur(V v) { return sr_preset(v) && (lower_dlss_hook(v) || is_on(v, fact::vulkan_dlss)); }
 inline bool manual_multiplier(V v) { return !is_on(v, "FgAutoMultiplier"); }
 inline bool quad_fg(V v) { return is_on(v, fact::quad_fg); }
 inline bool not_quad_fg(V v) { return !quad_fg(v); }
@@ -255,6 +257,7 @@ inline bool fixed_aligned(V v) { return fixed(v) && (afw(v) || (stereo_alignment
 inline bool fixed_manual(V v) { return fixed(v) && by_hand(v); }
 inline bool stereo_offset(V v) { return fixed(v) && by_hand(v); }
 inline bool uevr_dx11(V v) { return is_on(v, fact::uevr) && is_on(v, fact::dx11); }
+inline bool upscaling_advanced(V v) { return afw(v) || (is_on(v, fact::game_dlss) && (sr_motion_blur(v) || lower_dlss_hook(v))); }
 inline bool quad_by_hand(V v) { return quad(v) && is_on(v, "ManualQuadViewAssignment"); }
 inline bool quad_automatic(V v) { return quad(v) && !is_on(v, "ManualQuadViewAssignment"); }
 inline bool eyes_by_hand(V v) { return !quad(v) && is_on(v, "ManualStereoMapping"); }
@@ -309,7 +312,6 @@ inline const std::vector<Row>& upscaling() {
         heading(L"Quality"),
         needs_game(when(shown::quad, note(L"This game draws separate views for the center. The center settings apply to those, and the periphery settings to the two outer views."))),
         needs_game(choice("CenterPreset", L"Center preset", choices::center_preset, L"", shown::sr_preset)),
-        needs_game(toggle("FixMotionBlur", L"Fix motion-vector blur", L"For DX12 and Vulkan DLSS with input-resolution motion vectors. Try it if a preset smears in motion.", shown::sr_motion_blur)),
         needs_game(choice("RrCenterPreset", L"Center preset, Ray Reconstruction", choices::rr_preset, L"", shown::rr_preset)),
         needs_game(slider("CenterSupersampling", L"Center supersampling", 1, 2, .05F, Unit::times, L"Sharper center, more GPU work.")),
         needs_game(toggle("PeripheralDlaa", L"Peripheral DLSS", L"Runs DLSS on the area around the center too.")),
@@ -322,12 +324,12 @@ inline const std::vector<Row>& upscaling() {
         slider("TransitionWidth", L"Soft edge", 0, .3F, .005F, Unit::percent, L"", shown::not_quad),
         slider("Roundness", L"Roundness", 0, 1, .05F, Unit::percent, L"Looks only; no effect on speed.", shown::not_quad),
         with_view(needs_game(toggle("AlignmentBorder", L"Show red border", L"Outlines the focus area in the headset.", shown::not_quad))),
-        when(shown::afw, fold("@focus_advanced", L"Advanced")),
-        in("@focus_advanced", slider("AfwWarpMargin", L"AFW margin per edge", 0, .25F, .01F, Unit::percent,
+        when(shown::upscaling_advanced, fold("@upscaling_advanced", L"Advanced")),
+        in("@upscaling_advanced", slider("AfwWarpMargin", L"AFW margin per edge", 0, .25F, .01F, Unit::percent,
             L"Under UEVR's AFW the area covers both eyes. This adds room on each edge for the eye AFW warps from the other. Share of the whole image; more costs more GPU work.", shown::afw)),
-        heading(L"Compatibility"),
-        needs_game(toggle("D3D12LowerHook", L"Lower DLSS hook", L"DX12 only. Where Cheeky catches the game's DLSS calls. Turn it off if DLSS is not found. Restart the game after changing it.", shown::not_dx11)),
-        needs_game(toggle("D3D12QuadComposeWait", L"Wait for quad-view composition", L"DX12 quad views only. Off: the game goes on before the four views are merged.", shown::not_dx11)),
+        in("@upscaling_advanced", needs_game(toggle("D3D12QuadComposeWait", L"Wait for quad-view composition", L"DX12 quad views only. Turn it off to let the game continue while the four views are merged.", shown::not_dx11))),
+        in("@upscaling_advanced", needs_game(toggle("FixMotionBlur", L"Fix motion-vector blur", L"Reduces smearing in DX12 and Vulkan DLSS with input-resolution motion vectors.", shown::sr_motion_blur))),
+        in("@upscaling_advanced", needs_game(toggle("D3D12LowerHook", L"Lower DLSS hook", L"Chooses where Cheeky catches DX12 DLSS calls. If Cheeky can't find DLSS, turn this off and restart the game.", shown::lower_dlss_hook))),
     };
     return rows;
 }

@@ -228,7 +228,7 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
         if(!reset && !crop_motion_offset(view.feature->previous,crop,c.motion_vectors_low_res,c.motion_vector_scale_x,c.motion_vector_scale_y,offset))reset=true;
         if(reset)offset={};
         // Reuse the crop conversion to supply zero-origin motion vectors for
-        // the opt-in workaround, even while the crop stays in place.
+        // the workaround, even while the crop stays in place.
         const bool convert_motion=pack_motion || offset.x!=0.0F || offset.y!=0.0F ||
             motion_width!=mv.rectangle.width || motion_height!=mv.rectangle.height;
         if(convert_motion && (!slot->motion.create(*a,motion_width,motion_height,VK_FORMAT_R32G32_SFLOAT) ||

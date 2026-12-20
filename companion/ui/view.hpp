@@ -114,6 +114,7 @@ struct View {
     void update_shown(const GameFacts& facts) {
         game_dlss = !facts.no_dlss || facts.show_all;
         shown = game_dlss ? values : without_game_dlss(values);
+        shown[fact::game_dlss] = game_dlss;
         const bool native = status.native_vr || facts.native_vr;
         shown[fact::native_vr] = native;
         if (native) {
@@ -127,6 +128,7 @@ struct View {
         shown[fact::sr] = rr != Seen::yes;
         shown[fact::rr] = rr == Seen::yes || (rr == Seen::unknown && facts.ray_reconstruction_file);
         shown[fact::dx11] = facts.dx11 == Seen::yes;
+        shown[fact::d3d12_dlss] = status.d3d12_dlss;
         shown[fact::vulkan_dlss] = status.vulkan_dlss;
         shown[fact::hdr] = facts.hdr == Seen::yes;
         shown[fact::uevr] = facts.uevr || status.uevr;

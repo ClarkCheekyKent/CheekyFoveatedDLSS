@@ -172,15 +172,27 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         require(!is_shown(outline, area, true), "Hide the outline for native quad views");
         require(on(rows::frame_gen(), "FgReleasePoint") == cheeky::foveated_dlss::debug_controls, "Debug-only settings need a debug build");
         values[fact::sr] = 1;
+        values[fact::game_dlss] = 1;
         require(on(rows::upscaling(), "CenterPreset") && !on(rows::upscaling(), "RrCenterPreset"), "Only the presets in use are offered");
+        require(is_on(values, "FixMotionBlur") && on(rows::upscaling(), "@upscaling_advanced") &&
+            !on(rows::upscaling(), "FixMotionBlur") && !on(rows::upscaling(), "D3D12LowerHook"),
+            "Motion blur defaults to on and both controls start collapsed under Advanced");
+        values["@upscaling_advanced"] = 1;
+        require(on(rows::upscaling(), "FixMotionBlur") && on(rows::upscaling(), "D3D12LowerHook"),
+            "Opening Advanced shows both DX12 toggles");
         values[fact::sr] = 0; values[fact::rr] = 1;
         require(!on(rows::upscaling(), "CenterPreset") && on(rows::upscaling(), "RrCenterPreset") && on(rows::upscaling(), "D3D12LowerHook"), "Ray Reconstruction has its own");
         values[fact::dx11] = 1;
         require(!on(rows::upscaling(), "D3D12LowerHook"), "DX12 options are left out in DX11 games");
         values[fact::sr] = 1;
         require(!on(rows::upscaling(), "FixMotionBlur"), "DX11 DLSS has no motion blur workaround");
+        values[fact::d3d12_dlss] = 1;
+        require(on(rows::upscaling(), "FixMotionBlur") && on(rows::upscaling(), "D3D12LowerHook"),
+            "DX12 DLSS shows both controls with DX11 headset submission");
+        values[fact::d3d12_dlss] = 0;
         values[fact::vulkan_dlss] = 1;
-        require(on(rows::upscaling(), "FixMotionBlur"), "Vulkan DLSS shows the workaround with DX11 headset submission");
+        require(on(rows::upscaling(), "FixMotionBlur") && !on(rows::upscaling(), "D3D12LowerHook"),
+            "Vulkan DLSS shows the workaround with DX11 headset submission and hides the DX12 hook");
         values[fact::sr] = 0;
         require(!on(rows::upscaling(), "FixMotionBlur"), "Ray Reconstruction has no motion blur workaround");
         values["NrProcessingOrder"] = 2;
@@ -192,12 +204,14 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         values["@look"] = 1;
         require(on(rows::dlss5(), "NrAutomaticMask") && !on(rows::dlss5(), "NrPaperWhiteScale"), "An open fold shows its rows");
         require(!on(rows::headset(), "@view1") && on(rows::headset(), "AutoStereoAlignment"), "Views are for games that draw them");
-        require(!on(rows::upscaling(), "@focus_advanced") && !on(rows::dlss5(), "D3D11D3D12Transport"), "AFW and the transport are for UEVR games");
+        values["@upscaling_advanced"] = 0;
+        values[fact::game_dlss] = 0;
+        require(!on(rows::upscaling(), "@upscaling_advanced") && !on(rows::dlss5(), "D3D11D3D12Transport"), "AFW and the transport are for UEVR games");
         values[fact::uevr] = values[fact::afw] = 1; values["AutoStereoAlignment"] = 0;
         bool afw_choice{};
         for (const auto& row : rows::headset()) afw_choice |= row.key && std::string_view(row.key) == "AfwManualCoverage";
-        require(on(rows::upscaling(), "@focus_advanced") && !on(rows::upscaling(), "AfwWarpMargin"), "The AFW margin starts folded away");
-        values["@focus_advanced"] = 1;
+        require(on(rows::upscaling(), "@upscaling_advanced") && !on(rows::upscaling(), "AfwWarpMargin"), "The AFW margin starts folded away");
+        values["@upscaling_advanced"] = 1;
         require(on(rows::dlss5(), "D3D11D3D12Transport") && on(rows::upscaling(), "AfwWarpMargin") && !afw_choice &&
             on(rows::headset(), "AlignedHeightOffset") && !on(rows::headset(), "XOffset") && !on(rows::headset(), "HeightOffset") &&
             !on(rows::headset(), "AutoStereoAlignment"), "AFW covers both eyes; its margin sits with the focus area");
