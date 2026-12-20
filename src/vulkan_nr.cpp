@@ -25,7 +25,7 @@ void VulkanNrPipelines::destroy(const VulkanDeviceApi& a) {
     guides.destroy(a);for(auto* group:{&copy,&encode,&decode,&border})for(auto& p:*group)p.destroy(a);
 }
 void VulkanNrSlot::destroy(const VulkanDeviceApi& a) {
-    feature.reset();for(auto* image:{&processed,&original,&proxy,&neural,&motion,&depth})image->destroy(a);
+    features={};for(auto* image:{&processed,&original,&proxy,&neural,&intermediate,&motion,&depth})image->destroy(a);
     for(auto* dispatch:{&copy_dispatch,&encode_dispatch,&decode_dispatch,&guide_dispatch,&border_dispatch})dispatch->destroy(a);
 }
 namespace {
@@ -59,32 +59,48 @@ bool vulkan_nr(const VulkanDeviceApi& a,VkCommandBuffer cmd,const DlssFrameContr
         !slot.border_dispatch.create(a,pipelines.border[index],sizeof(CodecConstants)) ||
         !slot.guide_dispatch.create(a,pipelines.guides,sizeof(NrGuideConstants))) {history.valid=false;return false;}
     if(before && (!slot.processed.create(a,size.width,size.height,format) || !slot.copy_dispatch.create(a,pipelines.copy[index],24)))return false;
+    const unsigned pass_count=std::clamp(settings.nr_passes,1U,max_nr_passes);
+    if(pass_count>1 && !slot.intermediate.create(a,w,h,VK_FORMAT_R16G16B16A16_SFLOAT)) {
+        history.valid=false;
+        return false;
+    }
     const VulkanFeatureKey key{w,h,w,h,c.create_flags,0U,settings.nr_preset};
-    auto signature=nr_settings_signature(settings,region);
+    std::array<Settings,max_nr_passes> passes;
+    std::uint64_t signature=pass_count;
+    for(unsigned pass=0;pass<pass_count;++pass) {
+        passes[pass]=nr_pass_settings(settings,pass);
+        signature=(signature*1099511628211ULL)^nr_settings_signature(passes[pass],region);
+    }
     // Guide domains and the temporal color domain also participate in reset.
     for(unsigned v:{c.render_width,c.render_height,c.output_width,c.output_height,c.create_flags,c.mv_base_x,c.mv_base_y,
             c.depth_base_x,c.depth_base_y,color_x,color_y}) {signature^=v;signature*=1099511628211ULL;}
     const auto generation=requested_nr_reset_generation.load(std::memory_order_relaxed);
-    const bool changed=!history.feature || !(history.feature->key==key) || history.signature!=signature || history.generation!=generation;
-    bool ready=callbacks.evaluate && callbacks.release && (callbacks.create || callbacks.create1);
+    const bool callbacks_ready=callbacks.evaluate && callbacks.release && (callbacks.create || callbacks.create1);
+    const bool changed=!history.features[0] || !(history.features[0]->key==key) ||
+        history.signature!=signature || history.generation!=generation;
     if(changed) {
         history.valid=false;history.failed=false;
-        auto feature=std::make_shared<VulkanFeature>();feature->key=key;
-        slot.feature=feature;history.feature=feature;history.signature=signature;history.generation=generation;
-        feature->parameters=&feature->local_parameters;
-        if(callbacks.allocate_parameters) {
-            feature->parameters=nullptr;feature->destroy_parameters=callbacks.destroy_parameters;
-            result=callbacks.allocate_parameters(&feature->parameters);
-            ready=ready && ngx_succeeded(result) && feature->parameters;
+        history.features={};history.signature=signature;history.generation=generation;
+        for(unsigned pass=0;pass<pass_count && !history.failed;++pass) {
+            auto feature=std::make_shared<VulkanFeature>();feature->key=key;
+            // Retain everything this recording references, even on a later failure.
+            slot.features[pass]=feature;history.features[pass]=feature;
+            feature->parameters=&feature->local_parameters;
+            bool ready=callbacks_ready;
+            if(ready && callbacks.allocate_parameters) {
+                feature->parameters=nullptr;feature->destroy_parameters=callbacks.destroy_parameters;
+                result=callbacks.allocate_parameters(&feature->parameters);
+                ready=ngx_succeeded(result) && feature->parameters;
+            }
+            if(ready) {
+                nr_dimensions(*feature->parameters,w,h,passes[pass],c.create_flags);
+                result=vulkan_create_feature(a,cmd,18,*feature->parameters,*feature,callbacks);
+            }
+            history.failed=!ready || !ngx_succeeded(result) || !feature->handle;
         }
-        if(ready) {
-            nr_dimensions(*feature->parameters,w,h,settings,c.create_flags);
-            result=vulkan_create_feature(a,cmd,18,*feature->parameters,*feature,callbacks);
-        }
-        history.failed=!ready || !ngx_succeeded(result) || !feature->handle;
     }
-    slot.feature=history.feature;
-    ready=ready && !history.failed && history.feature->handle;
+    slot.features=history.features;
+    const bool ready=callbacks_ready && !history.failed;
     if(!ready && !settings.nr_alignment_border_enabled)return false;
     if(before) {
         vulkan_prepare_image(a,cmd,slot.processed);
@@ -92,7 +108,6 @@ bool vulkan_nr(const VulkanDeviceApi& a,VkCommandBuffer cmd,const DlssFrameContr
         slot.copy_dispatch.record(a,cmd,pipelines.copy[index],std::span(&color.resource.image.view,1),slot.processed.ngx.resource.image.view,
             constants,sizeof(constants),(size.width+15)/16,(size.height+15)/16);
         vulkan_barrier(a,cmd,slot.processed.ngx.resource.image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL);
-        slot.produced=true;
     }
     auto& target=before?slot.processed.ngx:color;
     CodecConstants codec{{region.width,region.height},{region.width,region.height},{color_x+region.base_x,color_y+region.base_y},{w,h},
@@ -126,20 +141,29 @@ bool vulkan_nr(const VulkanDeviceApi& a,VkCommandBuffer cmd,const DlssFrameContr
         slot.encode_dispatch.record(a,cmd,pipelines.encode[index],encode_inputs,encode_outputs,&codec,sizeof(codec),
             (std::max(region.width,w)+15)/16,(std::max(region.height,h)+15)/16);
         for(auto* image:{&slot.original,&slot.proxy,&slot.motion,&slot.depth})vulkan_barrier(a,cmd,image->ngx.resource.image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL);
-        auto& p=*history.feature->parameters;nr_dimensions(p,w,h,settings,c.create_flags);
-        p.Set("DLSSNR.Color",static_cast<void*>(&slot.proxy.ngx));p.Set("DLSSNR.Output",static_cast<void*>(&slot.neural.ngx));
-        p.Set("DLSSNR.MVec",static_cast<void*>(&slot.motion.ngx));p.Set("DLSSNR.Depth",static_cast<void*>(&slot.depth.ngx));
-        for(const auto* name:{"DLSSNR.ColorSubrectBaseX","DLSSNR.ColorSubrectBaseY","DLSSNR.OutputSubrectBaseX","DLSSNR.OutputSubrectBaseY",
-            "DLSSNR.MVecSubrectBaseX","DLSSNR.MVecSubrectBaseY","DLSSNR.DepthSubrectBaseX","DLSSNR.DepthSubrectBaseY"})p.Set(name,0U);
-        for(const auto* name:{"DLSSNR.ColorSubrectWidth","DLSSNR.OutputSubrectWidth","DLSSNR.MVecSubrectWidth","DLSSNR.DepthSubrectWidth"})p.Set(name,w);
-        for(const auto* name:{"DLSSNR.ColorSubrectHeight","DLSSNR.OutputSubrectHeight","DLSSNR.MVecSubrectHeight","DLSSNR.DepthSubrectHeight"})p.Set(name,h);
-        p.Set("DLSSNR.MVecScaleX",float(w));p.Set("DLSSNR.MVecScaleY",float(h));p.Set("DLSSNR.Reset",reset?1U:0U);
-        p.Set("DLSSNR.DepthInverted",settings.nr_depth_convention==1?0U:settings.nr_depth_convention==2?1U:c.depth_inverted?1U:0U);
+        if(pass_count>1)vulkan_prepare_image(a,cmd,slot.intermediate);
+        auto* input=&slot.proxy;
         VulkanNgxScope private_call;
-        result=callbacks.evaluate(cmd,history.feature->handle,&p,nullptr);
-        success=ngx_succeeded(result);history.valid=success;
+        for(unsigned pass=0;pass<pass_count;++pass) {
+            auto& output=((pass_count-1-pass)&1U)?slot.intermediate:slot.neural;
+            const auto& feature=*slot.features[pass];
+            auto& p=*feature.parameters;nr_dimensions(p,w,h,passes[pass],c.create_flags);
+            p.Set("DLSSNR.Color",static_cast<void*>(&input->ngx));p.Set("DLSSNR.Output",static_cast<void*>(&output.ngx));
+            p.Set("DLSSNR.MVec",static_cast<void*>(&slot.motion.ngx));p.Set("DLSSNR.Depth",static_cast<void*>(&slot.depth.ngx));
+            for(const auto* name:{"DLSSNR.ColorSubrectBaseX","DLSSNR.ColorSubrectBaseY","DLSSNR.OutputSubrectBaseX","DLSSNR.OutputSubrectBaseY",
+                "DLSSNR.MVecSubrectBaseX","DLSSNR.MVecSubrectBaseY","DLSSNR.DepthSubrectBaseX","DLSSNR.DepthSubrectBaseY"})p.Set(name,0U);
+            for(const auto* name:{"DLSSNR.ColorSubrectWidth","DLSSNR.OutputSubrectWidth","DLSSNR.MVecSubrectWidth","DLSSNR.DepthSubrectWidth"})p.Set(name,w);
+            for(const auto* name:{"DLSSNR.ColorSubrectHeight","DLSSNR.OutputSubrectHeight","DLSSNR.MVecSubrectHeight","DLSSNR.DepthSubrectHeight"})p.Set(name,h);
+            p.Set("DLSSNR.MVecScaleX",float(w));p.Set("DLSSNR.MVecScaleY",float(h));p.Set("DLSSNR.Reset",reset?1U:0U);
+            p.Set("DLSSNR.DepthInverted",settings.nr_depth_convention==1?0U:settings.nr_depth_convention==2?1U:c.depth_inverted?1U:0U);
+            result=callbacks.evaluate(cmd,feature.handle,&p,nullptr);
+            success=ngx_succeeded(result);
+            if(!success)break;
+            vulkan_barrier(a,cmd,output.ngx.resource.image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL);
+            input=&output;
+        }
+        history.valid=success;
         if(success) {
-            vulkan_barrier(a,cmd,slot.neural.ngx.resource.image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL);
             codec.source_base[0]=(before?0U:color_x)+region.base_x;codec.source_base[1]=(before?0U:color_y)+region.base_y;
             const VkImageView inputs[]={slot.original.ngx.resource.image.view,slot.proxy.ngx.resource.image.view,slot.neural.ngx.resource.image.view};
             const VkImageView outputs[]={target.resource.image.view,slot.proxy.ngx.resource.image.view};
@@ -153,6 +177,9 @@ bool vulkan_nr(const VulkanDeviceApi& a,VkCommandBuffer cmd,const DlssFrameContr
         const VkImageView outputs[]={target.resource.image.view,slot.proxy.ngx.resource.image.view};
         slot.border_dispatch.record(a,cmd,pipelines.border[index],inputs,outputs,&codec,sizeof(codec),(region.width+15)/16,(region.height+15)/16);
     }
+    // Decode only a complete chain. A failed model may have written scratch
+    // images, but the game keeps its color unless it requested the border preview.
+    slot.produced=before && (success || settings.nr_alignment_border_enabled);
     vulkan_barrier(a,cmd,target.resource.image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL);
     return success;
 }

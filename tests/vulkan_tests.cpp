@@ -28,6 +28,10 @@ VulkanDeviceApi api;
 unsigned creations{},releases{},evaluations{};
 struct FakeFeature {unsigned type{},quality{};};
 unsigned nr_evaluations{},peripheral_evaluations{};
+std::array<const NgxHandle*,max_nr_passes> nr_handles{};
+std::array<unsigned,max_nr_passes> nr_styles{};
+unsigned nr_attempted{},fail_nr_pass{};
+void* previous_nr_output{};
 VulkanNgxResource* original_motion{};
 VkBuffer motion_readback{};
 VkDeviceSize motion_readback_offset{};
@@ -53,6 +57,18 @@ NgxResult evaluate(VkCommandBuffer cmd,const NgxHandle* handle,const NgxParamete
     const auto& image=static_cast<VulkanNgxResource*>(value)->resource.image;
     require(image.width==get_ui(p,"OutWidth") && image.height==get_ui(p,"OutHeight"),"private output extent");
     const bool nr=feature.type==18,peripheral=feature.quality==5;
+    if(nr) {
+        void* input{};
+        require(ngx_succeeded(p->Get("DLSSNR.Color",&input)) && input && input!=value,"NR must use distinct input and output images");
+        require(nr_attempted<nr_handles.size(),"unexpected additional NR pass");
+        if(nr_attempted)require(input==previous_nr_output,"an NR pass must read its predecessor's output");
+        for(unsigned pass=0;pass<nr_attempted;++pass)
+            require(nr_handles[pass]!=handle,"each NR pass must have an independent history handle");
+        nr_handles[nr_attempted]=handle;
+        nr_styles[nr_attempted]=get_ui(p,"DLSSNR.Style");
+        previous_nr_output=value;
+        if(++nr_attempted==fail_nr_pass)return 0xBAD00001U;
+    }
     if(expected_history_reset>=0 && !nr && !peripheral)
         require(get_ui(p,"Reset")==static_cast<unsigned>(expected_history_reset),"private history must reset after a bypass and stay warm on consecutive frames");
     if(inspect_motion && !nr && !peripheral) {
@@ -268,7 +284,7 @@ int run_vulkan_tests(bool real, bool integration) {
             require(command && snapshot,"host test exports");
             require(command("1\n1\nset\nEnabled=true\nNrEnabled=false\nPeripheralDlaa=false\nAutoStereoAlignment=false\nCenterMode=0\nWidth=0.5\nHeight=0.5\nAlignmentBorder=true\n"),"fixed SR settings");
         }
-        for(unsigned frame=0;frame<(integration?6U:9U);++frame) {
+        for(unsigned frame=0;frame<(integration?6U:real?9U:10U);++frame) {
             std::printf("Vulkan frame %u recording\n",frame);
             VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
             require(reinterpret_cast<PFN_vkBeginCommandBuffer>(observed(device,"vkBeginCommandBuffer"))(cmd,&begin)==VK_SUCCESS,"begin command");
@@ -291,8 +307,17 @@ int run_vulkan_tests(bool real, bool integration) {
             expected_history_reset=!real && frame>=5 && frame<=7?(frame==6?0:1):-1;
             if(frame==4){settings.peripheral_dlaa_enabled=true;settings.alignment_border_enabled=false;}
             if(frame==6){settings.peripheral_dlaa_enabled=false;settings.nr_enabled=true;settings.nr_width=settings.nr_height=.5F;settings.nr_transition_width=0;}
-            if(frame==7)settings.nr_processing_order=NrProcessingOrder::before_upscaling;
-            if(frame==8){settings.enabled=real;settings.nr_processing_order=NrProcessingOrder::after_upscaling;}
+            if(frame==6) {
+                settings.nr_passes=2;
+                settings.nr_extra_passes[0].same_as_pass1=false;
+                settings.nr_extra_passes[0].style=1;
+                settings.nr_extra_passes[1].same_as_pass1=false;
+                settings.nr_extra_passes[1].style=2;
+            }
+            if(frame==7){settings.nr_passes=3;settings.nr_processing_order=NrProcessingOrder::before_upscaling;}
+            if(frame==8){settings.nr_passes=1;settings.enabled=real;settings.nr_processing_order=NrProcessingOrder::after_upscaling;}
+            nr_attempted=0;previous_nr_output=nullptr;fail_nr_pass=0;
+            if(frame==9){settings.nr_passes=3;fail_nr_pass=2;}
             NgxResult result{};
             if(integration) {
                 if(!integrated_feature)require(ngx_succeeded(real_sr.create(cmd,1,&p,&integrated_feature)),"game Vulkan feature creation");
@@ -306,6 +331,14 @@ int run_vulkan_tests(bool real, bool integration) {
                 if(vk.find(expected)==vk.npos)std::puts(status);
                 require(vk.find(expected)!=vk.npos,"native Vulkan SR hook did not process the frame");
             }else require(evaluate_vulkan_backend(cmd,&p,contract,settings,callbacks,result,real?nullptr:reinterpret_cast<NgxHandle*>(&game_feature),nullptr,&nr_callbacks),vulkan_backend_status().reason);
+            if(!real && frame>=6) {
+                const auto nr=vulkan_backend_status();
+                require(nr_attempted==(frame==9?2U:settings.nr_passes),"unexpected number of Vulkan NR passes");
+                require(nr.nr_running==(frame!=9),"a partial NR chain must be reported as inactive");
+                require(nr_styles[0]==settings.nr_style,"first NR pass must retain its own tuning");
+                if(nr_attempted>=2)require(nr_styles[1]==1,"second NR pass must use its own style");
+                if(nr_attempted==3)require(nr_styles[2]==2,"third NR pass must use its own style");
+            }
             require(p.values==original,"game parameter map changed");
             vulkan_barrier(api,cmd,output.ngx.resource.image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_ACCESS_MEMORY_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
             VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={output_size,output_size,1};
@@ -345,7 +378,7 @@ int run_vulkan_tests(bool real, bool integration) {
             if(frame==6 || frame==8)require(pixels[center]>.99F && pixels[center+1]<.01F,"post-SR NR output missing");
             else require(std::abs(pixels[center+1]-1)<.01F && pixels[center]<.01F,"center is not private DLSS output");
             if(frame==4 || frame==5)require(pixels[0]>.99F && pixels[1]>.99F,"peripheral DLAA output missing");
-            else if(frame==8)require(pixels[1]>.99F && pixels[0]<.01F,"NR-only path lost original game DLSS output");
+            else if(frame>=8)require(pixels[1]>.99F && pixels[0]<.01F,"NR-only path lost original game DLSS output");
             else require(std::abs(pixels[2]-1)<.01F && pixels[0]<.01F,"periphery is not source image");
             const unsigned border_x=frame<2?32:16;
             if(frame<4)require(pixels[(64*128+border_x)*4]>.99F,"alignment border missing");
@@ -364,7 +397,7 @@ int run_vulkan_tests(bool real, bool integration) {
             std::printf("PASS GPU timestamps (ms): game SR %.4f, foveated SR %.4f, NR before %.4f, NR after %.4f\n",
                 game.ms,sr.ms,before.ms,after.ms);
         }
-        if(!real)require(creations==8 && evaluations==11 && nr_evaluations==3 && peripheral_evaluations==2,"feature cache or pass count mismatch");
+        if(!real)require(creations==14 && evaluations==12 && nr_evaluations==7 && peripheral_evaluations==2,"feature cache or pass count mismatch");
         expect_packed_creation=false;expected_history_reset=-1;
         if(!real) {
             // Worker threads can retain more command recordings than there are
@@ -437,6 +470,6 @@ int run_vulkan_tests(bool real, bool integration) {
         reinterpret_cast<PFN_vkDestroyInstance>(gi(instance,"vkDestroyInstance"))(instance,nullptr);
         std::puts(integration?"PASS Vulkan layer/bootstrap, native SR interception, real inference, resize, immutable game parameters and teardown":
             real?"PASS real Vulkan SR, peripheral DLAA, pre/post NR, parameter preservation and resize":
-            "PASS native Vulkan SR, peripheral DLAA, pre/post NR, NR-only, parameter preservation, resize and feature lifetime");return 0;
+            "PASS native Vulkan SR, peripheral DLAA, multi-pass NR before/after SR, failed-chain fallback, resize and feature lifetime");return 0;
     }catch(const std::exception& error){std::fprintf(stderr,"FAIL Vulkan: %s\n",error.what());return 1;}
 }

@@ -31,7 +31,7 @@ struct Slot {
     VulkanDispatch composite_dispatch,motion_dispatch;
     std::array<VkImageView,3> game_views{};
     std::shared_ptr<Feature> feature;
-    void clear_bindings(const VulkanDeviceApi& a) {for(auto& view:game_views) {if(view)a.DestroyImageView(a.device,view,nullptr);view={};}feature.reset();peripheral.feature.reset();nr.feature.reset();}
+    void clear_bindings(const VulkanDeviceApi& a) {for(auto& view:game_views) {if(view)a.DestroyImageView(a.device,view,nullptr);view={};}feature.reset();peripheral.feature.reset();nr.features={};}
     void destroy(const VulkanDeviceApi& a) {clear_bindings(a);output.destroy(a);motion.destroy(a);composite_dispatch.destroy(a);motion_dispatch.destroy(a);peripheral.destroy(a);nr.destroy(a);}
 };
 struct View {
@@ -355,7 +355,7 @@ void vulkan_backend_release_device(VkDevice device) noexcept {
     std::lock_guard lock(mutex);
     // Device destruction is an explicit lifetime boundary; the application is
     // required to have completed its work before destroying the device.
-    const auto destroy=[](View& view){for(auto& slot:view.slots)slot.destroy(*view.api);view.feature.reset();view.peripheral.feature.reset();view.nr.feature.reset();};
+    const auto destroy=[](View& view){for(auto& slot:view.slots)slot.destroy(*view.api);view.feature.reset();view.peripheral.feature.reset();view.nr.features={};};
     for(auto it=views.begin();it!=views.end();) {if(it->second.api->device==device){destroy(it->second);it=views.erase(it);}else ++it;}
     for(auto it=retired.begin();it!=retired.end();) {if(it->api->device==device){destroy(*it);it=retired.erase(it);}else ++it;}
     auto p=pipelines.find(device);if(p!=pipelines.end()) {
