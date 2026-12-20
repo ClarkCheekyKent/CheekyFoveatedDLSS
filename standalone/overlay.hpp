@@ -3,6 +3,7 @@
 #include <cstdint>
 
 struct IDXGISwapChain;
+struct ID3D11Device;
 struct ID3D12CommandQueue;
 
 namespace cheeky::standalone {
@@ -17,6 +18,7 @@ struct OverlayRuntime {
 // Call immediately before the real Present, with the queue used to create THIS
 // swap chain. A guessed queue is unsafe; a null D3D12 queue disables the overlay.
 void overlay_present(IDXGISwapChain*, ID3D12CommandQueue*, const OverlayRuntime&) noexcept;
+void overlay_openxr_menu11(const void* session, ID3D11Device*, HWND, const OverlayRuntime&) noexcept;
 // Call before either ResizeBuffers entry point. GPU work is drained before
 // releasing backbuffers. On a GPU timeout resources remain alive and DXGI may
 // reject the resize; retrying later is safe.

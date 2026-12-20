@@ -15,7 +15,7 @@ void report_openxr_menu_diagnostic(const char* message) noexcept {
     if (report) report(message);
 }
 #include <Windows.h>
-#include <d3d11_1.h>
+#include <d3d11_4.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
@@ -105,6 +105,8 @@ struct Renderer {
     ComPtr<ID3D11DeviceContext> context11;
     ComPtr<ID3D11DeviceContext1> context11_state;
     ComPtr<ID3DDeviceContextState> isolated11;
+    ComPtr<ID3D11Multithread> headset_protection11;
+    const void* headset_session11{};
     ComPtr<ID3D12Device> device12;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12DescriptorHeap> rtv_heap, srv_heap;
@@ -167,6 +169,14 @@ struct ContextScope {
     ~ContextScope() { ImGui::SetCurrentContext(previous); }
 };
 
+struct D3D11ContextLock {
+    ID3D11Multithread* protection;
+    explicit D3D11ContextLock(ID3D11Multithread* value) : protection(value) {
+        if (protection) protection->Enter();
+    }
+    ~D3D11ContextLock() { if (protection) protection->Leave(); }
+};
+
 bool drain(Renderer& r) {
     if (!r.queue || !r.fence) return true;
     if (FAILED(r.device12->GetDeviceRemovedReason())) return true;
@@ -221,66 +231,24 @@ bool supported_surface(DXGI_COLOR_SPACE_TYPE space, DXGI_FORMAT format) {
     }
 }
 
-bool initialize(Renderer& r, IDXGISwapChain* swapchain, ID3D12CommandQueue* queue, const DXGI_SWAP_CHAIN_DESC& desc, ChainMetadata metadata) {
-    // Every early failure must replace the startup message. Otherwise resource
-    // failures look indistinguishable from a window that never gained focus.
-    set_status("Overlay initialization failed while creating graphics resources");
-    r.swapchain = swapchain; r.window = desc.OutputWindow;
-    r.color_space = metadata.color_space; r.chain_identity = metadata.identity;
-    cheeky_overlay_color_mode = shader_color_mode(r.color_space, desc.BufferDesc.Format);
-    r.width = desc.BufferDesc.Width; r.height = desc.BufferDesc.Height; r.format = desc.BufferDesc.Format;
-    if (FAILED(swapchain->GetDevice(IID_PPV_ARGS(&r.device11)))) {
-        r.dx12 = true;
-        if (!queue || queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT ||
-            FAILED(swapchain->GetDevice(IID_PPV_ARGS(&r.device12)))) {
-            set_status("D3D12 overlay waiting for the swap chain's direct command queue"); return false;
-        }
-        ComPtr<ID3D12Device> queue_device;
-        if (FAILED(queue->GetDevice(IID_PPV_ARGS(&queue_device))) || queue_device.Get() != r.device12.Get()) {
-            set_status("D3D12 overlay rejected a queue from another device"); return false;
-        }
-        ComPtr<IDXGISwapChain3> swapchain3;
-        if (FAILED(swapchain->QueryInterface(IID_PPV_ARGS(&swapchain3))) || !desc.BufferCount || desc.BufferCount > 16) return false;
-        r.queue = queue;
-        D3D12_DESCRIPTOR_HEAP_DESC heap{};
-        heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; heap.NumDescriptors = desc.BufferCount + 1;
-        if (FAILED(r.device12->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&r.rtv_heap)))) return false;
-        heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; heap.NumDescriptors = descriptor_count; heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-        if (FAILED(r.device12->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&r.srv_heap)))) return false;
-        r.rtv_stride = r.device12->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-        r.srv_stride = r.device12->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        r.frames.resize(desc.BufferCount); r.buffers.resize(desc.BufferCount);
-        auto handle = r.rtv_heap->GetCPUDescriptorHandleForHeapStart();
-        for (UINT index = 0; index < desc.BufferCount; ++index) {
-            if (FAILED(swapchain->GetBuffer(index, IID_PPV_ARGS(&r.buffers[index]))) ||
-                FAILED(r.device12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&r.frames[index].allocator)))) return false;
-            r.device12->CreateRenderTargetView(r.buffers[index].Get(), nullptr, handle);
-            handle.ptr += r.rtv_stride;
-        }
-        const auto backbuffer = r.buffers.front()->GetDesc();
-        r.framebuffer_width = static_cast<UINT>(backbuffer.Width); r.framebuffer_height = backbuffer.Height;
-        if (FAILED(r.device12->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, r.frames.front().allocator.Get(), nullptr, IID_PPV_ARGS(&r.command_list))) ||
-            FAILED(r.command_list->Close()) || FAILED(r.device12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&r.fence)))) return false;
-        r.fence_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (!r.fence_event) return false;
-    } else {
-        r.device11->GetImmediateContext(&r.context11);
-        ComPtr<ID3D11Texture2D> backbuffer;
-        if (FAILED(swapchain->GetBuffer(0, IID_PPV_ARGS(&backbuffer)))) return false;
-        D3D11_TEXTURE2D_DESC backbuffer_desc{}; backbuffer->GetDesc(&backbuffer_desc);
-        r.framebuffer_width = backbuffer_desc.Width; r.framebuffer_height = backbuffer_desc.Height;
-        ComPtr<ID3D11Device1> device1;
-        if (FAILED(r.device11.As(&device1)) || FAILED(r.context11.As(&r.context11_state))) {
-            set_status("Overlay needs D3D11.1 context-state isolation"); return false;
-        }
-        const auto feature = (std::min)(r.device11->GetFeatureLevel(), D3D_FEATURE_LEVEL_11_1);
-        const UINT flags = r.device11->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
-        if (FAILED(device1->CreateDeviceContextState(flags, &feature, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device), nullptr, &r.isolated11))) {
-            set_status("Unable to isolate the overlay from the D3D11 game pipeline"); return false;
-        }
+bool initialize_context11(Renderer& r) {
+    r.device11->GetImmediateContext(&r.context11);
+    ComPtr<ID3D11Device1> device1;
+    if (FAILED(r.device11.As(&device1)) || FAILED(r.context11.As(&r.context11_state))) {
+        set_status("Overlay needs D3D11.1 context-state isolation"); return false;
     }
+    const auto feature = (std::min)(r.device11->GetFeatureLevel(), D3D_FEATURE_LEVEL_11_1);
+    const UINT flags = r.device11->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
+    if (FAILED(device1->CreateDeviceContextState(flags, &feature, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device), nullptr, &r.isolated11))) {
+        set_status("Unable to isolate the overlay from the D3D11 game pipeline"); return false;
+    }
+    return true;
+}
+
+bool initialize_menu_backend(Renderer& r) {
+    ContextScope scope(nullptr);
     r.context = ImGui::CreateContext();
-    ContextScope scope(r.context);
+    ImGui::SetCurrentContext(r.context);
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr; io.LogFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NoMouseCursorChange;
@@ -325,8 +293,60 @@ bool initialize(Renderer& r, IDXGISwapChain* swapchain, ID3D12CommandQueue* queu
     static std::atomic_flag initialized{};
     if (!initialized.test_and_set(std::memory_order_relaxed))
         log_overlay_diagnostic("STARTUP milestone=overlay_initialized");
-    set_status("Menu ready (SDR, scRGB and HDR10)");
+    set_status(r.headset_session11 ? "OpenXR headset menu ready (D3D11)" : "Menu ready (SDR, scRGB and HDR10)");
     return true;
+}
+
+bool initialize(Renderer& r, IDXGISwapChain* swapchain, ID3D12CommandQueue* queue, const DXGI_SWAP_CHAIN_DESC& desc, ChainMetadata metadata) {
+    // Every early failure must replace the startup message. Otherwise resource
+    // failures look indistinguishable from a window that never gained focus.
+    set_status("Overlay initialization failed while creating graphics resources");
+    r.swapchain = swapchain; r.window = desc.OutputWindow;
+    r.color_space = metadata.color_space; r.chain_identity = metadata.identity;
+    cheeky_overlay_color_mode = shader_color_mode(r.color_space, desc.BufferDesc.Format);
+    r.width = desc.BufferDesc.Width; r.height = desc.BufferDesc.Height; r.format = desc.BufferDesc.Format;
+    if (FAILED(swapchain->GetDevice(IID_PPV_ARGS(&r.device11)))) {
+        r.dx12 = true;
+        if (!queue || queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT ||
+            FAILED(swapchain->GetDevice(IID_PPV_ARGS(&r.device12)))) {
+            set_status("D3D12 overlay waiting for the swap chain's direct command queue"); return false;
+        }
+        ComPtr<ID3D12Device> queue_device;
+        if (FAILED(queue->GetDevice(IID_PPV_ARGS(&queue_device))) || queue_device.Get() != r.device12.Get()) {
+            set_status("D3D12 overlay rejected a queue from another device"); return false;
+        }
+        ComPtr<IDXGISwapChain3> swapchain3;
+        if (FAILED(swapchain->QueryInterface(IID_PPV_ARGS(&swapchain3))) || !desc.BufferCount || desc.BufferCount > 16) return false;
+        r.queue = queue;
+        D3D12_DESCRIPTOR_HEAP_DESC heap{};
+        heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; heap.NumDescriptors = desc.BufferCount + 1;
+        if (FAILED(r.device12->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&r.rtv_heap)))) return false;
+        heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; heap.NumDescriptors = descriptor_count; heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        if (FAILED(r.device12->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&r.srv_heap)))) return false;
+        r.rtv_stride = r.device12->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        r.srv_stride = r.device12->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        r.frames.resize(desc.BufferCount); r.buffers.resize(desc.BufferCount);
+        auto handle = r.rtv_heap->GetCPUDescriptorHandleForHeapStart();
+        for (UINT index = 0; index < desc.BufferCount; ++index) {
+            if (FAILED(swapchain->GetBuffer(index, IID_PPV_ARGS(&r.buffers[index]))) ||
+                FAILED(r.device12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&r.frames[index].allocator)))) return false;
+            r.device12->CreateRenderTargetView(r.buffers[index].Get(), nullptr, handle);
+            handle.ptr += r.rtv_stride;
+        }
+        const auto backbuffer = r.buffers.front()->GetDesc();
+        r.framebuffer_width = static_cast<UINT>(backbuffer.Width); r.framebuffer_height = backbuffer.Height;
+        if (FAILED(r.device12->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, r.frames.front().allocator.Get(), nullptr, IID_PPV_ARGS(&r.command_list))) ||
+            FAILED(r.command_list->Close()) || FAILED(r.device12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&r.fence)))) return false;
+        r.fence_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!r.fence_event) return false;
+    } else {
+        ComPtr<ID3D11Texture2D> backbuffer;
+        if (FAILED(swapchain->GetBuffer(0, IID_PPV_ARGS(&backbuffer)))) return false;
+        D3D11_TEXTURE2D_DESC backbuffer_desc{}; backbuffer->GetDesc(&backbuffer_desc);
+        r.framebuffer_width = backbuffer_desc.Width; r.framebuffer_height = backbuffer_desc.Height;
+        if (!initialize_context11(r)) return false;
+    }
+    return initialize_menu_backend(r);
 }
 
 bool prepare_headset_texture(Renderer& r) {
@@ -357,8 +377,10 @@ bool prepare_headset_texture(Renderer& r) {
         texture.SampleDesc.Count = 1;
         texture.Usage = D3D11_USAGE_DEFAULT;
         texture.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(r.device11->CreateTexture2D(&texture, nullptr, &r.headset_texture11)) ||
-            FAILED(r.device11->CreateRenderTargetView(r.headset_texture11.Get(), nullptr, &r.headset_rtv11))) return false;
+        ComPtr<ID3D11Texture2D> target;
+        if (FAILED(r.device11->CreateTexture2D(&texture, nullptr, &target)) ||
+            FAILED(r.device11->CreateRenderTargetView(target.Get(), nullptr, &r.headset_rtv11))) return false;
+        r.headset_texture11 = std::move(target);
     }
     return true;
 }
@@ -572,8 +594,10 @@ void hide_headset(Renderer& r) {
 void render11(Renderer& r) {
     ComPtr<ID3D11Texture2D> buffer;
     ComPtr<ID3D11RenderTargetView> target;
-    if (FAILED(r.swapchain->GetBuffer(0, IID_PPV_ARGS(&buffer))) ||
-        FAILED(r.device11->CreateRenderTargetView(buffer.Get(), nullptr, &target))) return;
+    if (r.swapchain && (FAILED(r.swapchain->GetBuffer(0, IID_PPV_ARGS(&buffer))) ||
+        FAILED(r.device11->CreateRenderTargetView(buffer.Get(), nullptr, &target)))) return;
+    if (!target && !r.headset_rtv11) return;
+    D3D11ContextLock lock(r.headset_protection11.Get());
     // The stock backend clears HS/DS/CS without restoring them, and binding
     // our RTV can unbind a game's overlapping SRVs before its backup begins.
     // A separate context state preserves the complete game pipeline, including
@@ -587,19 +611,20 @@ void render11(Renderer& r) {
         }
     } restore{r.context11_state.Get(), {}};
     r.context11_state->SwapDeviceContextState(r.isolated11.Get(), &restore.previous);
-    auto* view = target.Get();
-    r.context11->OMSetRenderTargets(1, &view, nullptr);
-    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    if (target) {
+        auto* view = target.Get();
+        r.context11->OMSetRenderTargets(1, &view, nullptr);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    }
     if (r.headset_rtv11) {
         const float clear[]{0, 0, 0, 0};
         r.context11->ClearRenderTargetView(r.headset_rtv11.Get(), clear);
-        view = r.headset_rtv11.Get();
+        auto* view = r.headset_rtv11.Get();
         r.context11->OMSetRenderTargets(1, &view, nullptr);
         ImGui_ImplDX11_RenderDrawData(r.headset_draw ? r.headset_draw : ImGui::GetDrawData());
         r.context11->OMSetRenderTargets(0, nullptr, nullptr);
-        // Publish on the mirror render thread; the OpenXR thread must never
-        // issue work through the game's immediate context.
-        if (FAILED(r.xr_shared11.publish(r.context11.Get(), r.headset_texture11.Get())))
+        // Mirror-owned textures may need to cross devices for OpenXR.
+        if (r.swapchain && FAILED(r.xr_shared11.publish(r.context11.Get(), r.headset_texture11.Get())))
             set_status("OpenXR menu: shared D3D11 publish failed");
     }
 }
@@ -648,6 +673,99 @@ void render12(Renderer& r) {
     frame.fence_value = ++r.fence_value;
     if (FAILED(r.queue->Signal(r.fence.Get(), frame.fence_value))) r.poisoned = true;
     ++r.serial;
+}
+
+void draw_overlay(Renderer& r, State& global, const OverlayRuntime& runtime, ULONGLONG now) {
+    r.last_present = now;
+    if (r.poisoned) { set_status("Overlay GPU submission failed; waiting for swap-chain reset"); return; }
+    // ImGui's texture retirement uses NewFrame counts. Do not age its
+    // textures during skipped GPU submissions or its backend ring can
+    // retire an atlas still referenced by a queued frame.
+    if (r.dx12 && r.fence->GetCompletedValue() < r.frames[r.serial % r.frames.size()].fence_value) return;
+    r.input->enabled = true;
+    poll_overlay_hotkey(*r.input);
+    const bool menu_open = r.input->open.load();
+    global.cursor_open = menu_open; global.cursor_window = r.input->window;
+    global.cursor_controllers = r.input->headset_pointer.load();
+    global.cursor_raw = r.input->raw_pointer_mode.load();
+    global.desktop_activity = r.input->desktop_pointer_tick.load();
+    if (menu_open != r.menu_was_open) {
+        r.menu_was_open = menu_open;
+        set_status(menu_open ? "Menu opened" : "Menu closed");
+    }
+    cheeky_overlay_color_mode = shader_color_mode(r.color_space, r.format);
+    ContextScope scope(r.context);
+    const int desktop_events_begin = ImGui::GetCurrentContext()->InputEventsQueue.Size;
+    process_overlay_input(*r.input, r.vr_buttons | unsigned(r.xr_pointer_down));
+    if (!r.input->open) { release_headset_input(r); r.xr_pointer_down = false; r.xr_pointer_active = false; global.clear_xr_inputs(); hide_headset(r); ImGui::GetIO().ClearInputKeys(); ImGui::GetIO().ClearInputMouse(); return; }
+    release_cursor(*r.input);
+    ImGui::GetIO().MouseDrawCursor = true;
+    if (r.dx12) ImGui_ImplDX12_NewFrame(); else ImGui_ImplDX11_NewFrame();
+    ImGui_ImplWin32_NewFrame();
+    apply_desktop_pointer(*r.input, desktop_events_begin);
+    if (ImGui::GetIO().DisplaySize.x > 0 && ImGui::GetIO().DisplaySize.y > 0) {
+        global.cursor_u = r.input->raw_x / ImGui::GetIO().DisplaySize.x;
+        global.cursor_v = r.input->raw_y / ImGui::GetIO().DisplaySize.y;
+    }
+    set_overlay_framebuffer_scale(r.framebuffer_width, r.framebuffer_height);
+    const bool headset_ready = prepare_headset(r);
+    poll_headset_input(r, headset_ready, desktop_events_begin);
+    if (!r.input->headset_pointer) {
+        // Desktop-only menu input: drop OpenXR controller/hand pointer samples.
+        global.clear_xr_inputs();
+        if (r.xr_pointer_down) ImGui::GetIO().AddMouseButtonEvent(0, false);
+        r.xr_pointer_down = r.xr_pointer_active = false;
+    }
+    MenuPointer pointer;
+    if (global.pop_xr_input(pointer)) {
+        const bool active = headset_ready && controller_pointer_owns(pointer.active,
+            r.xr_pointer_down, pointer.down && !r.xr_pointer_down,
+            GetTickCount64(), r.input->desktop_pointer_tick.load(), r.input->desktop_button_down.load());
+        if (active) {
+            discard_desktop_pointer_events(desktop_events_begin);
+            r.xr_pointer_x = pointer.x;
+            r.xr_pointer_y = pointer.y;
+            ImGui::GetIO().AddFocusEvent(true); // XR focus is independent of desktop focus.
+            ImGui::GetIO().AddMousePosEvent(r.xr_pointer_x, r.xr_pointer_y);
+        }
+        if (r.xr_pointer_down != (active && pointer.down)) {
+            r.xr_pointer_down = active && pointer.down;
+            ImGui::GetIO().AddMouseButtonEvent(0, r.xr_pointer_down);
+        }
+        r.xr_pointer_active = active;
+    }
+    if (r.xr_pointer_active && r.xr_pointer_down)
+        ImGui::GetIO().AddMousePosEvent(r.xr_pointer_x, r.xr_pointer_y);
+    ImGui::NewFrame();
+    bool open=r.input->open.load();
+    r.menu.draw(runtime, *r.input, r.headset_session11 ? "OpenXR D3D11" : r.dx12 ? "D3D12" : "D3D11", open);
+    // Only the close button writes the atomic; concurrent menu-key input is preserved.
+    if(!open){r.input->open=false;restore_cursor(*r.input,true);}
+    const auto cursor_tick = global.live_cursor_tick.load();
+    const bool separate_cursor = r.xr_menu_owner && cursor_tick && GetTickCount64() - cursor_tick < 250;
+    if (separate_cursor) {
+        ImGui::GetIO().MouseDrawCursor = false;
+        draw_desktop_menu_cursor();
+    }
+    ImGui::Render();
+    r.headset_draw = r.headset_draw_data.prepare(ImGui::GetDrawData(), separate_cursor);
+    if (now - r.input_log_tick >= 1000) {
+        r.input_log_tick = now;
+        const auto& io = ImGui::GetIO();
+        char diagnostic[320]{};
+        std::snprintf(diagnostic, sizeof(diagnostic),
+            "Menu input v5: foreground=%d xr=%d down=%d mouse=%.0f,%.0f display=%.0f,%.0f hovered=%u active=%u queued=%u raw=%d",
+            foreground(r.input->window), r.xr_pointer_active, io.MouseDown[0], io.MousePos.x, io.MousePos.y,
+            io.DisplaySize.x, io.DisplaySize.y, ImGui::GetCurrentContext()->HoveredId,
+            ImGui::GetCurrentContext()->ActiveId, global.xr_input_count(), r.input->raw_pointer_mode.load());
+        report_openxr_menu_diagnostic(diagnostic);
+    }
+    if (r.dx12) render12(r); else render11(r);
+    if (GetModuleHandleW(L"CheekyOpenXRLayer.dll") && !r.vr_overlay &&
+        GetTickCount64() - global.xr_last_request > 3000)
+        set_status("OpenXR layer loaded; no headset-menu frame requests");
+    if (headset_ready && !r.poisoned && open) publish_headset(r);
+    if (!open) { release_headset_input(r); hide_headset(r); }
 }
 }
 
@@ -711,98 +829,71 @@ void overlay_present(IDXGISwapChain* swapchain, ID3D12CommandQueue* queue, const
             global.renderer = std::make_unique<Renderer>();
             if (!initialize(*global.renderer, swapchain, queue, desc, metadata)) { destroy_renderer(global.renderer); return; }
         }
-        auto& r = *global.renderer;
-        r.last_present = now;
-        if (r.poisoned) { set_status("Overlay GPU submission failed; waiting for swap-chain reset"); return; }
-        // ImGui's texture retirement uses NewFrame counts. Do not age its
-        // textures during skipped GPU submissions or its backend ring can
-        // retire an atlas still referenced by a queued frame.
-        if (r.dx12 && r.fence->GetCompletedValue() < r.frames[r.serial % r.frames.size()].fence_value) return;
-        r.input->enabled = true;
-        poll_overlay_hotkey(*r.input);
-        const bool menu_open = r.input->open.load();
-        global.cursor_open = menu_open; global.cursor_window = r.input->window;
-        global.cursor_controllers = r.input->headset_pointer.load();
-        global.cursor_raw = r.input->raw_pointer_mode.load();
-        global.desktop_activity = r.input->desktop_pointer_tick.load();
-        if (menu_open != r.menu_was_open) {
-            r.menu_was_open = menu_open;
-            set_status(menu_open ? "Menu opened" : "Menu closed");
-        }
-        cheeky_overlay_color_mode = shader_color_mode(color_space, r.format);
-        ContextScope scope(r.context);
-        const int desktop_events_begin = ImGui::GetCurrentContext()->InputEventsQueue.Size;
-        process_overlay_input(*r.input, r.vr_buttons | unsigned(r.xr_pointer_down));
-        if (!r.input->open) { release_headset_input(r); r.xr_pointer_down = false; r.xr_pointer_active = false; global.clear_xr_inputs(); hide_headset(r); ImGui::GetIO().ClearInputKeys(); ImGui::GetIO().ClearInputMouse(); return; }
-        release_cursor(*r.input);
-        ImGui::GetIO().MouseDrawCursor = true;
-        if (r.dx12) ImGui_ImplDX12_NewFrame(); else ImGui_ImplDX11_NewFrame();
-        ImGui_ImplWin32_NewFrame();
-        apply_desktop_pointer(*r.input, desktop_events_begin);
-        if (ImGui::GetIO().DisplaySize.x > 0 && ImGui::GetIO().DisplaySize.y > 0) {
-            global.cursor_u = r.input->raw_x / ImGui::GetIO().DisplaySize.x;
-            global.cursor_v = r.input->raw_y / ImGui::GetIO().DisplaySize.y;
-        }
-        set_overlay_framebuffer_scale(r.framebuffer_width, r.framebuffer_height);
-        const bool headset_ready = prepare_headset(r);
-        poll_headset_input(r, headset_ready, desktop_events_begin);
-        if (!r.input->headset_pointer) {
-            // Desktop-only menu input: drop OpenXR controller/hand pointer samples.
-            global.clear_xr_inputs();
-            if (r.xr_pointer_down) ImGui::GetIO().AddMouseButtonEvent(0, false);
-            r.xr_pointer_down = r.xr_pointer_active = false;
-        }
-        MenuPointer pointer;
-        if (global.pop_xr_input(pointer)) {
-            const bool active = headset_ready && controller_pointer_owns(pointer.active,
-                r.xr_pointer_down, pointer.down && !r.xr_pointer_down,
-                GetTickCount64(), r.input->desktop_pointer_tick.load(), r.input->desktop_button_down.load());
-            if (active) {
-                discard_desktop_pointer_events(desktop_events_begin);
-                r.xr_pointer_x = pointer.x;
-                r.xr_pointer_y = pointer.y;
-                ImGui::GetIO().AddFocusEvent(true); // XR focus is independent of desktop focus.
-                ImGui::GetIO().AddMousePosEvent(r.xr_pointer_x, r.xr_pointer_y);
-            }
-            if (r.xr_pointer_down != (active && pointer.down)) {
-                r.xr_pointer_down = active && pointer.down;
-                ImGui::GetIO().AddMouseButtonEvent(0, r.xr_pointer_down);
-            }
-            r.xr_pointer_active = active;
-        }
-        if (r.xr_pointer_active && r.xr_pointer_down)
-            ImGui::GetIO().AddMousePosEvent(r.xr_pointer_x, r.xr_pointer_y);
-        ImGui::NewFrame();
-        bool open=r.input->open.load();
-        r.menu.draw(runtime, *r.input, r.dx12 ? "D3D12" : "D3D11", open);
-        // Only the close button writes the atomic; concurrent menu-key input is preserved.
-        if(!open){r.input->open=false;restore_cursor(*r.input,true);}
-        const auto cursor_tick = global.live_cursor_tick.load();
-        const bool separate_cursor = r.xr_menu_owner && cursor_tick && GetTickCount64() - cursor_tick < 250;
-        if (separate_cursor) {
-            ImGui::GetIO().MouseDrawCursor = false;
-            draw_desktop_menu_cursor();
-        }
-        ImGui::Render();
-        r.headset_draw = r.headset_draw_data.prepare(ImGui::GetDrawData(), separate_cursor);
-        if (now - r.input_log_tick >= 1000) {
-            r.input_log_tick = now;
-            const auto& io = ImGui::GetIO();
-            char diagnostic[320]{};
-            std::snprintf(diagnostic, sizeof(diagnostic),
-                "Menu input v5: foreground=%d xr=%d down=%d mouse=%.0f,%.0f display=%.0f,%.0f hovered=%u active=%u queued=%u raw=%d",
-                foreground(r.input->window), r.xr_pointer_active, io.MouseDown[0], io.MousePos.x, io.MousePos.y,
-                io.DisplaySize.x, io.DisplaySize.y, ImGui::GetCurrentContext()->HoveredId,
-                ImGui::GetCurrentContext()->ActiveId, global.xr_input_count(), r.input->raw_pointer_mode.load());
-            report_openxr_menu_diagnostic(diagnostic);
-        }
-        if (r.dx12) render12(r); else render11(r);
-        if (GetModuleHandleW(L"CheekyOpenXRLayer.dll") && !r.vr_overlay &&
-            GetTickCount64() - global.xr_last_request > 3000)
-            set_status("OpenXR layer loaded; no headset-menu frame requests");
-        if (headset_ready && !r.poisoned && open) publish_headset(r);
-        if (!open) { release_headset_input(r); hide_headset(r); }
+        draw_overlay(*global.renderer, global, runtime, now);
     } catch (...) { set_status("Overlay exception contained; rendering skipped"); }
+}
+
+void overlay_openxr_menu11(const void* session, ID3D11Device* device, HWND window, const OverlayRuntime& runtime) noexcept {
+    try {
+        auto& global = state();
+        if (!device) {
+            std::lock_guard lock(global.mutex);
+            if (global.renderer && global.renderer->headset_session11) {
+                global.cursor_open = false;
+                global.cursor_window = nullptr;
+                global.clear_xr_inputs();
+                destroy_renderer(global.renderer);
+            }
+            return;
+        }
+        if (!session || !runtime.attachment || !runtime.snapshot || !runtime.command) return;
+        std::unique_lock lock(global.mutex, std::try_to_lock);
+        if (!lock.owns_lock() || (global.renderer && !global.renderer->headset_session11)) return;
+        auto* r = global.renderer.get();
+        if (r && r->headset_session11 == session && r->device11.Get() == device && IsWindow(r->window))
+            window = r->window;
+        if (!IsWindow(window)) window = GetForegroundWindow();
+        DWORD pid{};
+        RECT client{};
+        if (!window || !GetWindowThreadProcessId(window, &pid) || pid != GetCurrentProcessId() ||
+            !GetClientRect(window, &client) || client.right < 160 || client.bottom < 100) return;
+        if (r && (r->headset_session11 != session || r->window != window || r->device11.Get() != device)) {
+            destroy_renderer(global.renderer);
+            r = nullptr;
+        }
+        if (!r) {
+            if (device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) {
+                set_status("OpenXR headset menu needs a thread-safe D3D11 device");
+                return;
+            }
+            global.renderer = std::make_unique<Renderer>();
+            r = global.renderer.get();
+            r->headset_session11 = session;
+            r->xr_menu_owner = true;
+            r->device11 = device;
+            r->window = window;
+            r->format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            r->color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+            if (!initialize_context11(*r) || FAILED(r->context11.As(&r->headset_protection11))) {
+                destroy_renderer(global.renderer);
+                set_status("Unable to initialize the OpenXR D3D11 menu context");
+                return;
+            }
+            r->headset_protection11->SetMultithreadProtected(TRUE);
+            if (!initialize_menu_backend(*r)) {
+                destroy_renderer(global.renderer);
+                set_status("Unable to initialize the OpenXR D3D11 menu");
+                return;
+            }
+        }
+        if (r->framebuffer_width != UINT(client.right) || r->framebuffer_height != UINT(client.bottom)) {
+            r->framebuffer_width = client.right;
+            r->framebuffer_height = client.bottom;
+            r->headset_rtv11.Reset();
+            r->headset_texture11.Reset();
+        }
+        draw_overlay(*r, global, runtime, GetTickCount64());
+    } catch (...) { set_status("OpenXR D3D11 menu exception contained"); }
 }
 
 // Caller holds the renderer mutex. A busy try-acquire preserves the old menu.
@@ -876,6 +967,7 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyOpenXRMenuCopy11(
     auto* r = global.renderer.get();
     if (!r || r->dx12 || !r->context11 || !target ||
         source != r->headset_texture11.Get()) return false;
+    cheeky::standalone::D3D11ContextLock context_lock(r->headset_protection11.Get());
     r->context11->CopyResource(static_cast<ID3D11Texture2D*>(target),
         static_cast<ID3D11Texture2D*>(source));
     r->context11->Flush();
@@ -889,6 +981,7 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyOpenXRMenuExecute11(
     auto* r = global.renderer.get();
     if (!r || r->dx12 || !r->context11 || !command_list ||
         source != r->headset_texture11.Get()) return false;
+    cheeky::standalone::D3D11ContextLock context_lock(r->headset_protection11.Get());
     r->context11->ExecuteCommandList(static_cast<ID3D11CommandList*>(command_list), TRUE);
     r->context11->Flush();
     return true;

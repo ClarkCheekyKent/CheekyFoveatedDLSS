@@ -330,7 +330,7 @@ template<class T> bool load(HMODULE dll,const char* name,T& out) {
 }
 }
 
-bool start_host(std::uint32_t host,bool vulkan,const wchar_t* config_directory=nullptr) {
+bool start_host(std::uint32_t host,bool vulkan,const wchar_t* config_directory=nullptr,bool headset_menu11=false) {
     try {
         if (config_directory ? (host!=layer_host && host!=native_host) || !*config_directory : host!=static_cast<std::uint32_t>(CheekyRuntimeHost::standalone)) return false;
         HMODULE resident{};
@@ -392,7 +392,8 @@ bool start_host(std::uint32_t host,bool vulkan,const wchar_t* config_directory=n
         input.host=static_cast<CheekyRuntimeHost>(host);
         if (!cheeky::startup::status(log_host,"host_runtime_start","success",[&] { return start(&input); })) {
             log_host("Resident runtime refused startup; see its log"); return false; }
-        if (!vulkan && !cheeky::startup::status(log_host,"host_graphics_discovery","success",[] { return install_graphics_hooks(); })) {
+        if (!vulkan && !headset_menu11 &&
+            !cheeky::startup::status(log_host,"host_graphics_discovery","success",[] { return install_graphics_hooks(); })) {
             runtime_detach(attachment); attachment=0; log_host("Graphics hook discovery failed"); return false; }
         active_host=host; started=true;
         log_host("Host ready; waiting for game graphics. F8 opens settings.");
@@ -407,6 +408,15 @@ extern "C" __declspec(dllexport) bool CheekyHost_Start(std::uint32_t host) {retu
 extern "C" __declspec(dllexport) bool CheekyHost_StartWithConfig(std::uint32_t host,const wchar_t* config_directory) {
     return config_directory && start_host(host,false,config_directory);
 }
+extern "C" __declspec(dllexport) bool CheekyHost_StartOpenXRMenu11(std::uint32_t host, const wchar_t* config_directory) {
+    return host == layer_host && config_directory && start_host(host, false, config_directory, true);
+}
+extern "C" __declspec(dllexport) void __cdecl CheekyOpenXRMenuDraw11(
+    void* session, void* device, HWND window) noexcept {
+    if (!started || active_host != layer_host || !device) return;
+    const cheeky::standalone::OverlayRuntime api{attachment, runtime_command, runtime_snapshot, host_name(), runtime_watch};
+    cheeky::standalone::overlay_openxr_menu11(session, static_cast<ID3D11Device*>(device), window, api);
+}
 // The layer calls this for each submitted frame. A presented desktop window owns
 // the frame callback as usual; this stands in only while none is presenting.
 extern "C" __declspec(dllexport) void CheekyHost_OpenXRGraphics(std::uint32_t renderer,void* device,void* queue) {
@@ -418,6 +428,7 @@ extern "C" __declspec(dllexport) void CheekyHost_OpenXRGraphics(std::uint32_t re
             lock.lock();
             if (openxr_ticking) runtime_tick(attachment,renderer,nullptr,nullptr);
             openxr_ticking=false;
+            cheeky::standalone::overlay_openxr_menu11(nullptr, nullptr, nullptr, {});
             return;
         }
         // Held means the desktop window is presenting or resizing right now.

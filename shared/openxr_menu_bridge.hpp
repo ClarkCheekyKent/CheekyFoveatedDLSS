@@ -1,4 +1,5 @@
 #pragma once
+#include <Windows.h>
 #include <cstdint>
 
 // Process-local ABI between the standalone DXGI host and the OpenXR API layer.
@@ -26,6 +27,8 @@ using CheekyOpenXRMenuTryAcquire = std::int32_t(__cdecl*)(CheekyOpenXRMenuFrame*
 // On success returns an AddRef'd D3D11 texture and a keyed mutex held at key 1.
 // The consumer releases key 0 after copying, then releases both COM references.
 using CheekyOpenXRMenuShared11 = std::int32_t(__cdecl*)(void*, void*, void**, void**);
+// Render the menu from the OpenXR frame callback on its D3D11 device.
+using CheekyOpenXRMenuDraw11 = void(__cdecl*)(void*, void*, HWND);
 using CheekyOpenXRMenuPointer = void(__cdecl*)(float, float, bool, bool);
 using CheekyOpenXRMenuCopy11 = bool(__cdecl*)(void*, void*);
 using CheekyOpenXRMenuExecute11 = bool(__cdecl*)(void*, void*);

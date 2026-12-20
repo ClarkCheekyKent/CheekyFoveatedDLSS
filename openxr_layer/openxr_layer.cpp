@@ -576,6 +576,8 @@ struct SessionState {
     std::vector<InputSample> input_samples; // bounded, session-owned diagnostic throttle
     bool diagnostic_menu_visible{};
     CheekyVulkanMenuBinding vulkan_menu_binding;
+    bool headset_menu11{};
+    HWND headset_menu_window{};
     struct Menu {
         XrSwapchain swapchain{XR_NULL_HANDLE};
         std::uint32_t acquired_index{};
@@ -808,6 +810,8 @@ struct InstanceState {
     std::array<std::vector<XrActionSuggestedBinding>, 5> host_menu_profile_bindings;
     std::array<bool, 5> host_menu_profile_has_next{};
     bool menu_graphics_enabled{};
+    bool headset_menu11{};
+    HWND headset_menu_window{};
     XrAction gaze_action{XR_NULL_HANDLE};
     XrPath gaze_path{XR_NULL_PATH};
     XrPath gaze_profile{XR_NULL_PATH};
@@ -1826,6 +1830,10 @@ XrResult submit_menu_frame(const XrFrameEndInfo* info, const Dispatch& dispatch,
     const auto acquire = host ? reinterpret_cast<CheekyOpenXRMenuAcquire>(
         GetProcAddress(host, "CheekyOpenXRMenuAcquireFrame")) : nullptr;
     if (!acquire) return end(info);
+    if (state.headset_menu11) {
+        const auto draw = reinterpret_cast<CheekyOpenXRMenuDraw11>(GetProcAddress(host, "CheekyOpenXRMenuDraw11"));
+        if (draw) draw(state.session, state.graphics_device, state.headset_menu_window);
+    }
     const auto try_acquire = reinterpret_cast<CheekyOpenXRMenuTryAcquire>(
         GetProcAddress(host, "CheekyOpenXRMenuTryAcquireFrame"));
     CheekyOpenXRMenuFrame frame{};
@@ -2215,11 +2223,29 @@ void publish_snapshot_locked(const SessionState* const session) noexcept {
 
 enum class ExtensionAvailability { present, absent, unknown };
 
-void start_layer_host() noexcept {
+void start_layer_host(bool headset_menu11 = false) noexcept {
     HMODULE layer{};
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             reinterpret_cast<LPCWSTR>(&start_layer_host), &layer)) return;
-    try { cheeky::layer_host::start(cheeky::layer_host::module_path(layer).parent_path(), &log_startup); } catch (...) {}
+    try { cheeky::layer_host::start(cheeky::layer_host::module_path(layer).parent_path(), &log_startup, headset_menu11); } catch (...) {}
+}
+
+void start_headset_menu_host11() noexcept {
+    static std::atomic_flag requested{};
+    if (requested.test_and_set(std::memory_order_acq_rel)) return;
+    HMODULE layer{};
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        reinterpret_cast<LPCWSTR>(&start_headset_menu_host11), &layer)) {
+        requested.clear(std::memory_order_release);
+        return;
+    }
+    if (!TrySubmitThreadpoolCallback([](PTP_CALLBACK_INSTANCE work, void* context) {
+        FreeLibraryWhenCallbackReturns(work, static_cast<HMODULE>(context));
+        start_layer_host(true);
+    }, layer, nullptr)) {
+        FreeLibrary(layer);
+        requested.clear(std::memory_order_release);
+    }
 }
 
 void log_startup(const char* format, ...) noexcept {
@@ -2900,7 +2926,26 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
     // Before the host, the game or the runtime creates a D3D12 device.
     log_startup("FG GPU-HANG diagnostic build: D3D12 breadcrumbs enabled=%u\n",unsigned(cheeky::fg::hang::enable()));
 #endif
-    start_layer_host();
+    // R.E.A.L. VR can render RDR2 in Vulkan while binding a separate D3D11
+    // OpenXR device. Creating a dummy DXGI swapchain during its OpenXR startup
+    // can stall the game. Start the host after its headset session is ready.
+    bool headset_menu11 = false;
+    if (GetModuleHandleW(L"RealVR64.dll") && quad_capture_executable(L"RDR2.exe")) {
+        for (std::uint32_t i = 0; i < info->enabledExtensionCount; ++i) {
+            if (std::strcmp(info->enabledExtensionNames[i], XR_KHR_D3D11_ENABLE_EXTENSION_NAME) == 0) {
+                headset_menu11 = true;
+                break;
+            }
+        }
+    }
+    HWND headset_menu_window{};
+    if (headset_menu11) {
+        const auto foreground = GetForegroundWindow();
+        DWORD pid{};
+        if (foreground) GetWindowThreadProcessId(foreground, &pid);
+        if (pid == GetCurrentProcessId()) headset_menu_window = foreground;
+        log_startup("LAYER-HOST will use the D3D11 OpenXR session for the headset menu\n");
+    } else start_layer_host();
 
     const auto next_gipa = layer_info->nextInfo->nextGetInstanceProcAddr;
     // Enabling the extension at instance creation allows the next VR session
@@ -3045,6 +3090,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
 
     InstanceState state{};
     state.instance = *instance;
+    state.headset_menu11 = headset_menu11;
+    state.headset_menu_window = headset_menu_window;
     if (headset_crop::startup_size_supported(*info, quad_capture_executable(L"AC2-Win64-Shipping.exe"),
         quad_capture_executable(L"ZeroCaliber_2-Win64-Shipping.exe") && headset_crop::explicit_directx_launch()))
         state.fov_crop = headset_crop::read_profile();
@@ -3403,6 +3450,9 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
     // graphics_queue stays the game's queue: captures and the layer's own
     // work keep using it. The runtime's queue follows it through the handoff.
     session_state.runtime_order = order;
+    session_state.headset_menu11 = instance_state->headset_menu11 && session_state.graphics_api == 11;
+    session_state.headset_menu_window = instance_state->headset_menu_window ?
+        instance_state->headset_menu_window : app_window;
     if (session_state.graphics_api == 11 || session_state.graphics_api == 12) {
         const auto& crop_dispatch = instance_state->dispatch;
         if (headset_crop::can_write(crop_dispatch))
@@ -3665,10 +3715,12 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginSession(
     }
     log_startup("QUAD-CAPTURE begin session=%p app_configuration=%d runtime_configuration=%d result=%d\n",session,
         info?int(info->primaryViewConfigurationType):-1,quad||quad_output?int(forwarded.primaryViewConfigurationType):info?int(info->primaryViewConfigurationType):-1,int(result));
+    bool start_headset_menu11{};
     if (XR_SUCCEEDED(result) && info != nullptr) {
         std::lock_guard lock(state_mutex);
         const auto iterator = sessions.find(session);
         if (iterator != sessions.end()) {
+            start_headset_menu11 = iterator->second.headset_menu11;
             retired_fg=std::move(iterator->second.fg);
             iterator->second.fg_requested=false;
             iterator->second.fg_state=CheekyFgState::off;
@@ -3699,6 +3751,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginSession(
     // Worker retirement can release resources through callbacks taking state_mutex.
     // A restarted session needs setup() again, including its queue bridge fence.
     if(retired_fg)retired_fg->invalidate_temporal();
+    if (start_headset_menu11) start_headset_menu_host11();
     return result;
 }
 

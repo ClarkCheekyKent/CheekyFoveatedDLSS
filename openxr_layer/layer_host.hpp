@@ -48,7 +48,7 @@ inline bool uevr_is_host() noexcept {
 }
 
 // Never throws and never reports failure to OpenXR: the game must start anyway.
-inline void start(const std::filesystem::path& layer_directory, Log log) noexcept {
+inline void start(const std::filesystem::path& layer_directory, Log log, bool headset_menu11 = false) noexcept {
     try {
         const auto executable = module_path(nullptr);
         if (!companion::layer_off()) companion::bind_current_store_game(executable);
@@ -80,7 +80,8 @@ inline void start(const std::filesystem::path& layer_directory, Log log) noexcep
             return;
         }
         // Keep the reference even if startup fails: hooks may already be installed.
-        const auto begin = reinterpret_cast<StartWithConfigFn>(GetProcAddress(host, "CheekyHost_StartWithConfig"));
+        const auto* entry = headset_menu11 ? "CheekyHost_StartOpenXRMenu11" : "CheekyHost_StartWithConfig";
+        const auto begin = reinterpret_cast<StartWithConfigFn>(GetProcAddress(host, entry));
         const bool started = begin && begin(host_kind, config.c_str());
         log("LAYER-HOST %s host=%ls settings=%ls\n", started ? "started" : "start failed; see the host log",
             path.c_str(), config.c_str());
