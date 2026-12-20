@@ -44,6 +44,7 @@ struct View {
     VulkanNrHistory nr;
     std::deque<Slot> slots;
     unsigned diagnostic_frames{};
+    bool game_rr_history_stale{};
 };
 struct Pipelines {
     std::shared_ptr<VulkanDeviceApi> api;
@@ -79,6 +80,9 @@ VulkanNgxResource* resource(const NgxParameters* p,const char* name) {
 bool fits(const VulkanImageInfo& i,unsigned x,unsigned y,unsigned w,unsigned h) {
     return i.range.levelCount==1 && i.range.layerCount==1 && w && h &&
         static_cast<std::uint64_t>(x)+w<=i.width && static_cast<std::uint64_t>(y)+h<=i.height;
+}
+bool restorable_layout(VkImageLayout layout) noexcept {
+    return layout!=VK_IMAGE_LAYOUT_UNDEFINED && layout!=VK_IMAGE_LAYOUT_PREINITIALIZED;
 }
 // Guide metadata belongs to the game's evaluation. Only alter parameter
 // overlays, and restore every observed layout before calling the game again.
@@ -121,7 +125,7 @@ struct VulkanRrGuides {
             if(!b.resource)return false;
             const auto& image=b.resource->resource.image;
             if(!fits(image,b.x,b.y,exposure?1U:frame.render_width,exposure?1U:frame.render_height) ||
-                !vulkan_image_layout(cmd,image,b.layout))return false;
+                !vulkan_image_layout(cmd,image,b.layout) || !restorable_layout(b.layout))return false;
             if(std::any_of(core.begin(),core.end(),[&](const auto* r){return r->resource.image.image==image.image;}))return false;
             b.transition=b.layout!=VK_IMAGE_LAYOUT_GENERAL;
             for(unsigned j=0;j<i;++j)if(bindings[j].resource) {
@@ -224,23 +228,47 @@ struct Recording {
         for(unsigned i=0;i<images.size();++i)vulkan_barrier(api,cmd,images[i]->resource.image,layouts[i],VK_IMAGE_LAYOUT_GENERAL);
         transitioned=true;
     }
-    ~Recording() {
-        if(transitioned)for(unsigned i=0;i<images.size();++i)vulkan_barrier(api,cmd,images[i]->resource.image,
+    void restore() {
+        if(!transitioned)return;
+        for(unsigned i=0;i<images.size();++i)vulkan_barrier(api,cmd,images[i]->resource.image,
             VK_IMAGE_LAYOUT_GENERAL,layouts[i],VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT);
+        transitioned=false;
     }
+    ~Recording() {restore();}
 };
 }
 static VulkanTimingWorkload timing_workload(const DlssFrameContract& frame) noexcept {
     return {frame.render_width,frame.render_height,frame.output_width,frame.output_height,frame.perf_quality,frame.create_flags,frame.feature_id};
 }
 
-NgxResult evaluate_vulkan_game_sr(VkCommandBuffer cmd,const NgxHandle* handle,const NgxParameters* parameters,
+static NgxResult evaluate_game(VkCommandBuffer cmd,const NgxHandle* handle,const NgxParameters* parameters,
     NgxProgressCallback progress,const VulkanNgxCallbacks& callbacks,const DlssFrameContract& frame,bool measure_baseline) {
     if(!measure_baseline) return callbacks.evaluate(cmd,handle,parameters,progress);
     VulkanGpuTimer timer(cmd);
     const auto result=callbacks.evaluate(cmd,handle,parameters,progress);
     if(ngx_succeeded(result)) timer.finish(VulkanGpuPass::game_sr,timing_workload(frame));
     return result;
+}
+
+static NgxResult resume_game_rr(View* view,VkCommandBuffer cmd,const NgxHandle* handle,const NgxParameters* parameters,
+    NgxProgressCallback progress,const VulkanNgxCallbacks& callbacks,const DlssFrameContract& frame,bool measure_baseline) {
+    if(!view || !view->game_rr_history_stale)
+        return evaluate_game(cmd,handle,parameters,progress,callbacks,frame,measure_baseline);
+    // Replaced frames never ran the game's RR handle. Its history cannot be
+    // reprojected using motion from the immediately preceding private frame.
+    NgxParameterOverlay restart(parameters);
+    restart.Set("Reset",1U);
+    const auto result=evaluate_game(cmd,handle,&restart,progress,callbacks,frame,measure_baseline);
+    if(ngx_succeeded(result))view->game_rr_history_stale=false;
+    return result;
+}
+
+NgxResult evaluate_vulkan_game_sr(VkCommandBuffer cmd,const NgxHandle* handle,const NgxParameters* parameters,
+    NgxProgressCallback progress,const VulkanNgxCallbacks& callbacks,const DlssFrameContract& frame,bool measure_baseline) {
+    if(frame.feature_id!=13)return evaluate_game(cmd,handle,parameters,progress,callbacks,frame,measure_baseline);
+    std::lock_guard lock(mutex);
+    const auto view=views.find(frame.view_id);
+    return resume_game_rr(view==views.end()?nullptr:&view->second,cmd,handle,parameters,progress,callbacks,frame,measure_baseline);
 }
 
 VulkanBackendStatus vulkan_backend_status() noexcept {std::lock_guard lock(mutex);return stats;}
@@ -252,6 +280,7 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
     std::lock_guard lock(mutex);
     ++stats.calls;stats.input_width=c.render_width;stats.input_height=c.render_height;stats.output_width=c.output_width;stats.output_height=c.output_height;
     const bool rr=c.feature_id==13;
+    const bool game_nr=settings.nr_enabled && settings.nr_processing_order!=NrProcessingOrder::universal;
     stats.reconstruction_feature=c.feature_id;
     stats.nr_order=settings.nr_processing_order;
     stats.nr_running=false;
@@ -265,7 +294,7 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
             if(it->second.feature)it->second.feature->history=false;
             it->second.nr.valid=false;it->second.peripheral.valid=false;
         }
-        if(settings.enabled || settings.nr_enabled) {
+        if(settings.enabled || game_nr) {
             static std::uint64_t logged_skips{};const auto n=++logged_skips;
             if(n<=16 || (n&(n-1))==0)
                 trace_event("Vulkan bypass view=%llu cmd=%p count=%llu active=%llu bypass=%llu recordings=%zu reason=%s",
@@ -277,8 +306,8 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
     bool handled{};
     try {
         collect();
-        if(!settings.enabled && !settings.nr_enabled)
-            return skip("Foveation and NR disabled",false);
+        if(!settings.enabled && !game_nr)
+            return skip("Foveation and game-side NR disabled",false);
         const auto a=vulkan_command_device(cmd);if(!a)return skip("Vulkan layer did not observe this command buffer");
         auto* color=resource(original,"Color");auto* depth=resource(original,"Depth");
         auto* motion=resource(original,"MotionVectors");auto* output=resource(original,"Output");
@@ -288,7 +317,9 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
             if(input[i]->resource.image.image==input[j]->resource.image.image)
                 return skip("Aliased Vulkan DLSS images are unsupported");
         std::array<VkImageLayout,4> layouts{};
-        for(unsigned i=0;i<input.size();++i)if(!vulkan_image_layout(cmd,input[i]->resource.image,layouts[i]))return skip("Unknown Vulkan image layout; preserving game DLSS");
+        for(unsigned i=0;i<input.size();++i)
+            if(!vulkan_image_layout(cmd,input[i]->resource.image,layouts[i]) || !restorable_layout(layouts[i]))
+                return skip("Unknown or unsupported Vulkan image layout; preserving game DLSS");
         if(!fits(color->resource.image,c.color_base_x,c.color_base_y,c.render_width,c.render_height) ||
             !fits(depth->resource.image,c.depth_base_x,c.depth_base_y,c.render_width,c.render_height) ||
             !fits(output->resource.image,c.output_base_x,c.output_base_y,c.output_width,c.output_height) || !output->read_write)
@@ -324,7 +355,7 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
         Recording recording(*slot,*a,cmd,input,layouts);
         recording.prepare();
         VulkanNgxCallbacks nr_api{};
-        if(settings.nr_enabled) {
+        if(game_nr) {
             if(nr_callbacks)nr_api=*nr_callbacks;
             else vulkan_nr_runtime(*a,nr_api,stats.nr_result);
         }else view.nr.valid=false;
@@ -332,7 +363,7 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
         const bool before=settings.nr_processing_order==NrProcessingOrder::before_upscaling;
         const bool fixed_nr=nr_eye_tracking_disabled(settings);
         const auto& nr_settings=fixed_nr?settings:effective;
-        if(settings.nr_enabled && before) {
+        if(game_nr && before) {
             auto nr_contract=c;nr_contract.reset|=!fixed_nr&&gaze_reset;
             VulkanGpuTimer timer(cmd);
             if(vulkan_nr(*a,cmd,nr_contract,nr_settings,&crop,&center,*color,*depth,*motion,gpu.nr,slot->nr,view.nr,nr_api,stats.nr_result)) {
@@ -351,6 +382,7 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
         if(!settings.enabled){if(view.feature)view.feature->history=false;view.peripheral.valid=false;return false;}
         VulkanRrGuides guides;
         if(rr && (reconstruction.input_width!=crop.input_width || reconstruction.input_height!=crop.input_height ||
+            !fits(motion->resource.image,c.mv_base_x,c.mv_base_y,c.render_width,c.render_height) ||
             !guides.read(cmd,original,c,input)))return skip("Unsupported Vulkan Ray Reconstruction guides or crop; preserving game RR");
         if(rr)guides.prepare(*a,cmd);
         VulkanGpuTimer timer(cmd);
@@ -453,6 +485,7 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
             slot->composite_dispatch.record(*a,cmd,*composite,images,slot->game_views[1],&constants,sizeof(constants),(c.output_width+15)/16,(c.output_height+15)/16);
             timer.finish(VulkanGpuPass::foveated_sr,timing_workload(input_contract));
             history.previous=crop;history.history=true;++stats.active;if(peripheral_active)++stats.peripheral_active;stats.reason=rr?"Native Vulkan foveated Ray Reconstruction active":"Native Vulkan foveated DLSS active";
+            if(rr)view.game_rr_history_stale=true;
             note_stereo_view_geometry(c.view_id,c.render_width,c.render_height,c.output_width,c.output_height,crop);
         }else {
             history.history=false;view.peripheral.valid=false;++stats.failed;
@@ -463,14 +496,19 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
         handled=center_evaluation();
         if(!handled && game_handle) {
             VulkanNgxScope private_call;
-            // The original NGX evaluation executes once, including NR-only mode.
-            result=evaluate_vulkan_game_sr(cmd,game_handle,original,progress,callbacks,input_contract,!settings.enabled);
+            // Replay NGX with the game's original layouts. A private NR-before
+            // replacement, if present, remains in GENERAL for the native call.
+            recording.restore();
+            result=rr
+                ? resume_game_rr(&view,cmd,game_handle,original,progress,callbacks,input_contract,!settings.enabled)
+                : evaluate_game(cmd,game_handle,original,progress,callbacks,input_contract,!settings.enabled);
             handled=true;
             stats.reason=settings.enabled?(rr?"Game Ray Reconstruction fallback":"Game DLSS fallback"):
                 (rr?"Game Ray Reconstruction with native Vulkan NR":"Game DLSS with native Vulkan NR");
         }
-        if(handled && ngx_succeeded(result) && settings.nr_enabled && !before) {
-            vulkan_barrier(*a,cmd,output->resource.image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL);
+        if(handled && ngx_succeeded(result) && game_nr && !before) {
+            if(!recording.transitioned)recording.prepare();
+            else vulkan_barrier(*a,cmd,output->resource.image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL);
             auto nr_contract=input_contract;nr_contract.reset|=!fixed_nr&&gaze_reset;
             VulkanGpuTimer timer(cmd);
             if(vulkan_nr(*a,cmd,nr_contract,nr_settings,&crop,&center,*output,*depth,*motion,gpu.nr,slot->nr,view.nr,nr_api,stats.nr_result)) {
