@@ -9,6 +9,7 @@
 #include "../companion/snapshot.hpp"
 #include "../companion/support.hpp"
 #include "../companion/updates.hpp"
+#include "../companion/vulkan_profile.hpp"
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -135,6 +136,55 @@ void run_companion_publication_test() {
 void run_companion_test(const std::filesystem::path& bin, const std::filesystem::path& root) {
     namespace fs = std::filesystem;
     run_companion_publication_test();
+    {
+        const RegistryScratch machine(HKEY_LOCAL_MACHINE), user(HKEY_CURRENT_USER);
+        const auto image = module_file();
+        const std::array names{lower(image.filename().wstring())};
+        require(!image.empty() && std::ranges::any_of(vulkan_running_paths(names), [&](const auto& path) { return path.native() == image.native(); }),
+            "Detect the exact executable spelling of a running app without Cheeky");
+
+        const auto folder = root / "Steam" / "steamapps" / "common" / "Alias Rally";
+        const auto program = folder / "Rally.exe";
+        const auto other = root / "Other" / "Rally.exe";
+        const auto manifest = root / vulkan_manifest_filename;
+        const auto settings = root / vulkan_settings_filename;
+        const std::wstring game = L"rally.exe";
+        fs::create_directories(folder);
+        fs::create_directories(other.parent_path());
+        write(program, "enabled game");
+        write(other, "different game");
+        write(manifest, "{}");
+        const DWORD on{};
+        const auto openxr = root / L"XR_APILAYER_CHEEKY_foveated_dlss.json";
+        require(RegSetKeyValueW(HKEY_LOCAL_MACHINE, layers_key, openxr.c_str(), REG_DWORD, &on, sizeof(on)) == ERROR_SUCCESS,
+            "Register Cheeky's OpenXR layer in the scratch hive");
+        remember_path(program);
+        require(set_opted_in(game, true), "Enable the Vulkan app");
+
+        const auto steam_spelling = root.root_path() / lower(root.relative_path().wstring()) /
+            L"steam\\steamapps\\common\\Alias Rally\\Rally.exe";
+        const auto has_key = [&](const fs::path& path) {
+            return read(settings).find(auto_inject::json_string(vulkan_loader_path(path))) != std::string::npos;
+        };
+        require(steam_spelling.native() != program.native() &&
+            sync_vulkan_profile(settings, manifest) == VulkanProfile::ready &&
+            has_key(program) && has_key(steam_spelling) && !has_key(other),
+            "Steam's lowercase library prefix is available before the first launch");
+
+        const auto observed = folder.parent_path() / "alias RALLY" / "RALLY.exe";
+        const std::array running{observed, other};
+        vulkan_app_paths(program, running);
+        require(vulkan_saved_paths(game) == std::vector<std::wstring>{observed.native()} &&
+            sync_vulkan_profile(settings, manifest) == VulkanProfile::ready && has_key(observed) && !has_key(other),
+            "Retain the exact observed spelling for the same file across refreshes");
+        require(set_opted_in(game, false) && sync_vulkan_profile(settings, manifest) == VulkanProfile::ready &&
+            !fs::exists(settings), "Disabling the app removes the loader profile even with stored aliases");
+        remember_path(other);
+        require(set_opted_in(game, true) && sync_vulkan_profile(settings, manifest) == VulkanProfile::ready &&
+            has_key(other) && !has_key(observed) && vulkan_saved_paths(game).empty(),
+            "Rebinding to a different binary drops the old aliases");
+        std::puts("PASS Companion Vulkan launch spellings, opt-in and file identity");
+    }
     std::set<std::string> keys;
     for (const auto* rows : {&rows::upscaling(), &rows::frame_gen(), &rows::dlss5(), &rows::headset(), &rows::diagnostics()}) check_rows(*rows, keys);
 

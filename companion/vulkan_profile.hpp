@@ -1,12 +1,15 @@
 #pragma once
 #include "auto_inject.hpp"
+#include "games.hpp"
 #include <fstream>
 #include <mutex>
+#include <span>
 
 namespace cheeky::companion {
 inline constexpr wchar_t vulkan_loader_settings_key[] = L"SOFTWARE\\Khronos\\Vulkan\\LoaderSettings";
 inline constexpr wchar_t vulkan_settings_filename[] = L"vk_loader_settings.json";
 inline constexpr wchar_t vulkan_manifest_filename[] = L"VK_LAYER_CHEEKY_foveated_dlss.json";
+inline constexpr wchar_t vulkan_aliases_key[] = L"Software\\CheekyFoveatedDLSS\\Companion\\Games\\VulkanAliases";
 
 enum class VulkanProfile { ready, other_configuration, failed };
 
@@ -26,6 +29,91 @@ inline std::string vulkan_loader_path(const std::filesystem::path& path) {
     if (!WideCharToMultiByte(cp, flags, wide.data(), size, result.data(), count, nullptr, lossy) || substituted)
         return {};
     return result;
+}
+
+inline std::vector<std::filesystem::path> vulkan_running_paths(std::span<const std::wstring> games) {
+    std::vector<std::filesystem::path> paths;
+    if (games.empty()) return paths;
+    const Handle processes(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    if (!processes) return paths;
+    // Learn the spelling even if the loader missed the layer on this launch.
+    std::wstring path(32768, L'\0');
+    PROCESSENTRY32W entry{sizeof(entry)};
+    for (BOOL more = Process32FirstW(processes.value, &entry); more; more = Process32NextW(processes.value, &entry)) {
+        if (std::ranges::none_of(games, [&](const auto& game) { return _wcsicmp(entry.szExeFile, game.c_str()) == 0; })) continue;
+        // The process-image query can normalize the spelling read by the Vulkan loader.
+        const Handle modules(CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, entry.th32ProcessID));
+        MODULEENTRY32W executable{sizeof(executable)};
+        if (modules && Module32FirstW(modules.value, &executable) &&
+            _wcsicmp(executable.szModule, entry.szExeFile) == 0 &&
+            wcsnlen_s(executable.szExePath, MAX_PATH) < MAX_PATH - 1) {
+            paths.emplace_back(executable.szExePath);
+            continue;
+        }
+        const Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID));
+        DWORD length = static_cast<DWORD>(path.size());
+        if (process && QueryFullProcessImageNameW(process.value, 0, path.data(), &length))
+            paths.emplace_back(std::wstring_view(path.data(), length));
+    }
+    return paths;
+}
+
+inline std::vector<std::wstring> vulkan_saved_paths(const std::wstring& game) {
+    std::vector<std::wstring> paths;
+    DWORD bytes{};
+    if (RegGetValueW(HKEY_CURRENT_USER, vulkan_aliases_key, game.c_str(), RRF_RT_REG_MULTI_SZ,
+            nullptr, nullptr, &bytes) != ERROR_SUCCESS || bytes % sizeof(wchar_t)) return paths;
+    std::wstring list(bytes / sizeof(wchar_t), L'\0');
+    if (RegGetValueW(HKEY_CURRENT_USER, vulkan_aliases_key, game.c_str(), RRF_RT_REG_MULTI_SZ,
+            nullptr, list.data(), &bytes) != ERROR_SUCCESS) return paths;
+    for (size_t offset = 0; offset < list.size() && list[offset];) {
+        const auto end = list.find(L'\0', offset);
+        if (end == std::wstring::npos) break;
+        paths.emplace_back(list.substr(offset, end - offset));
+        offset = end + 1;
+    }
+    return paths;
+}
+
+inline std::vector<std::wstring> vulkan_app_paths(const std::filesystem::path& program,
+    std::span<const std::filesystem::path> running) {
+    const auto game = lower(program.filename().wstring());
+    const auto same_program = [&](const std::filesystem::path& candidate) {
+        std::error_code error;
+        return candidate.is_absolute() && std::filesystem::equivalent(program, candidate, error);
+    };
+    const auto saved = vulkan_saved_paths(game);
+    auto paths = saved;
+    for (const auto& candidate : running)
+        if (lower(candidate.filename().wstring()) == game) paths.push_back(candidate.native());
+    std::erase_if(paths, [&](const auto& candidate) { return !same_program(candidate); });
+    std::ranges::sort(paths); // Keep distinct spellings for the loader's case-sensitive comparison.
+    paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+    if (paths != saved) {
+        if (paths.empty()) RegDeleteKeyValueW(HKEY_CURRENT_USER, vulkan_aliases_key, game.c_str());
+        else {
+            std::wstring list;
+            for (const auto& path : paths) { list += path; list += L'\0'; }
+            RegSetKeyValueW(HKEY_CURRENT_USER, vulkan_aliases_key, game.c_str(), REG_MULTI_SZ,
+                list.c_str(), static_cast<DWORD>((list.size() + 1) * sizeof(wchar_t)));
+        }
+    }
+
+    const auto include_spelling = [&](const std::filesystem::path& spelling) {
+        paths.push_back(spelling.native());
+        // Steam can lowercase the library prefix and keep the game's own path.
+        if (const auto prefix = steam_folder(spelling).parent_path(); !prefix.empty()) {
+            const auto alias = prefix.root_path() / lower(prefix.relative_path().wstring()) /
+                spelling.lexically_relative(prefix);
+            if (alias.native() != spelling.native() && same_program(alias)) paths.push_back(alias.native());
+        }
+    };
+    include_spelling(program);
+    std::array<wchar_t, 1024> long_name{};
+    const auto length = GetLongPathNameW(program.c_str(), long_name.data(), static_cast<DWORD>(long_name.size()));
+    if (length && length < long_name.size() && std::wstring_view(long_name.data(), length) != program.native())
+        include_spelling(long_name.data());
+    return paths;
 }
 
 inline bool has_other_vulkan_profile(HKEY hive, const std::filesystem::path& own) {
@@ -64,19 +152,15 @@ inline VulkanProfile sync_vulkan_profile(const std::filesystem::path& file, cons
         const auto manifest_path = std::filesystem::is_regular_file(manifest, error) ? vulkan_loader_path(manifest) : std::string{};
         std::vector<std::string> paths;
         if (!manifest_path.empty() && !layer_off() && windows_layer() == LayerState::on) {
-            for (const auto& game : enabled_games()) {
-                if (is_removed(game)) continue;
+            auto games = enabled_games();
+            std::erase_if(games, is_removed);
+            const auto running = vulkan_running_paths(games);
+            for (const auto& game : games) {
                 const auto program = known_path(game);
                 if (!program.is_absolute() || lower(program.filename().wstring()) != game ||
                     !std::filesystem::is_regular_file(program, error)) continue;
-                auto path = vulkan_loader_path(program);
-                if (!path.empty()) paths.push_back(std::move(path));
-                // The loader matches the full path byte for byte, including case.
-                // Keep the recorded path and its long spelling as possible aliases.
-                std::array<wchar_t, 1024> long_name{};
-                const auto length = GetLongPathNameW(program.c_str(), long_name.data(), static_cast<DWORD>(long_name.size()));
-                if (length && length < long_name.size()) {
-                    path = vulkan_loader_path(long_name.data());
+                for (const auto& spelling : vulkan_app_paths(program, running)) {
+                    auto path = vulkan_loader_path(spelling);
                     if (!path.empty()) paths.push_back(std::move(path));
                 }
             }
