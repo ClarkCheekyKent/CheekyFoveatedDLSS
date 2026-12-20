@@ -3480,7 +3480,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
             fn.create=d.create_swapchain;fn.destroy=d.destroy_swapchain;fn.enumerate=d.enumerate_swapchain_images;
             fn.acquire=d.acquire_swapchain_image;fn.wait_image=d.wait_swapchain_image;fn.release=d.release_swapchain_image;
             fn.wait_frame=d.wait_frame;fn.begin_frame=d.begin_frame;fn.end_frame=d.end_frame;
-            try { session_state.vulkan_frames=cheeky::openxr::VulkanFramePresenter::create(session_state.vulkan_menu_binding,*session,fn); }
+            try { session_state.vulkan_frames=cheeky::openxr::VulkanFramePresenter::create(session_state.vulkan_menu_binding,*session,fn,nullptr,&log_startup); }
             catch (...) {}
             log_startup("Vulkan OpenXR frame processing session=%p ready=%u\n",*session,unsigned(bool(session_state.vulkan_frames)));
         }

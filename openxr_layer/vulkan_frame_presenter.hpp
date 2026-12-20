@@ -19,9 +19,10 @@ public:
         bool failed{};
     };
     using Target = std::array<VkFormat,2>;
+    using Log = void (*)(const char*, ...) noexcept;
 
     static std::shared_ptr<VulkanFramePresenter> create(const CheekyVulkanMenuBinding& binding,
-        XrSession session, const fg::XrFns& xr, CheekyVulkanXrGetFramesV1 get = nullptr) {
+        XrSession session, const fg::XrFns& xr, CheekyVulkanXrGetFramesV1 get = nullptr, Log log = nullptr) {
         if (!xr.create || !xr.destroy || !xr.enumerate || !xr.acquire || !xr.wait_image ||
             !xr.release || !xr.wait_frame || !xr.begin_frame || !xr.end_frame) return {};
         if (!get) {
@@ -32,6 +33,7 @@ public:
         auto result = std::make_shared<VulkanFramePresenter>();
         result->session = session;
         result->xr = xr;
+        result->log = log;
         if (!get(&result->gpu)) return {};
         result->device = result->gpu.create(&binding);
         return result->device ? result : nullptr;
@@ -62,19 +64,23 @@ public:
     }
     void begin_session() noexcept {
         std::lock_guard lock(frame_mutex);
+        pacing = {};
         running = true;
     }
     void end_session() noexcept {
+        bool was_running{};
         {
             std::lock_guard lock(frame_mutex);
+            was_running = running;
             running = false;
             in_end = false;
             app_waits = 0;
             waited_timing = {};
             begun_timing = {};
-            last_app_time = 0;
+            last_app_time = last_native_time = 0;
         }
         waiters.notify_all();
+        if (was_running) log_pacing(true);
         std::lock_guard lock(images_mutex);
         if (device) gpu.reset(device);
         if (device && gpu.tick) gpu.tick(device,false);
@@ -93,50 +99,67 @@ public:
         bool pipelined{};
         {
             std::unique_lock lock(frame_mutex);
-            waiters.wait(lock,[&]{return !running || !in_end;});
-            pipelined = app_waits || begun_timing.app_time;
+            const auto can_defer = [&] {
+                return requested_phases() && begun_timing.runtime_time > 0 && begun_timing.period > 0 &&
+                    (!info || (info->type==XR_TYPE_FRAME_WAIT_INFO && !info->next)) &&
+                    state && state->type==XR_TYPE_FRAME_STATE && !state->next;
+            };
+            waiters.wait(lock,[&]{return !running || (!app_waits && (!in_end || can_defer()));});
+            pipelined = begun_timing.app_time != 0;
             ++app_waits;
+            if (running && can_defer()) {
+                // xrWaitFrame must unblock after the preceding BeginFrame, even
+                // if the renderer has not called EndFrame. Predict the next
+                // app frame here and reserve its real slot on the submit path.
+                const auto& current = begun_timing;
+                unsigned intervals = 1;
+                if (current.should_render && current.runtime_time > last_native_time &&
+                    current.runtime_time < current.app_time) {
+                    const auto available = (current.app_time-current.runtime_time-1)/current.period+1;
+                    intervals += static_cast<unsigned>(std::min<XrDuration>(available,current.phases));
+                }
+                const auto next = advance_time(current.runtime_time,current.period,intervals);
+                plan_wait(*state,next,current.period,current.should_render,requested_phases(),true);
+                ++pacing.predicted_waits;
+                return XR_SUCCESS;
+            }
         }
         const auto result = xr.wait_frame(session,info,state);
-        std::lock_guard lock(frame_mutex);
-        if (XR_FAILED(result)) {
-            if (app_waits) --app_waits;
-        } else if (running && state) {
-            const auto runtime_time = state->predictedDisplayTime;
-            const auto period = state->predictedDisplayPeriod;
-            const unsigned requested_phases = flags.load(std::memory_order_acquire)>>phase_shift;
-            const unsigned phases = !pipelined && last_app_time > 0 && runtime_time > last_app_time &&
-                state->shouldRender && requested_phases && period > 0 &&
-                period <= (std::numeric_limits<XrTime>::max()-runtime_time)/requested_phases ?
-                requested_phases : 0;
-            // Give the app the target for its native image. The unadjusted
-            // runtime prediction is available for a generated image if this
-            // frame ends without a pipelined app wait. After a skipped
-            // interval, let the runtime catch up before reserving more time.
-            XrTime target = runtime_time+period*phases;
-            if (target <= last_app_time && last_app_time < std::numeric_limits<XrTime>::max())
-                target = last_app_time+1;
-            if (phases && period > 0 && period <= std::numeric_limits<XrDuration>::max()/(phases+1))
-                state->predictedDisplayPeriod = period*(phases+1);
-            state->predictedDisplayTime = target;
-            last_app_time = target;
-            waited_timing = {runtime_time,target,phases,pipelined};
+        {
+            std::lock_guard lock(frame_mutex);
+            if (XR_FAILED(result)) {
+                if (app_waits) --app_waits;
+                ++pacing.wait_errors;
+                pacing.last_wait_error = result;
+            } else if (running && state) {
+                ++pacing.direct_waits;
+                plan_wait(*state,state->predictedDisplayTime,state->predictedDisplayPeriod,state->shouldRender,
+                    pipelined?0:requested_phases(),false);
+            }
         }
+        waiters.notify_all();
         return result;
     }
+
     XrResult begin_frame(const XrFrameBeginInfo* info) {
+        // Normally EndFrame has already reserved this slot. A game can skip
+        // EndFrame and begin again to discard the previous rendering frame.
+        acquire_deferred_slot(XR_SUCCESS);
         FrameTiming timing;
         {
             std::lock_guard lock(frame_mutex);
             timing = waited_timing;
         }
-        const auto result = xr.begin_frame(session,info);
-        if (XR_SUCCEEDED(result)) {
-            std::lock_guard lock(frame_mutex);
-            if (app_waits) --app_waits;
-            begun_timing = timing;
-            // The runtime can wake the next app wait from inside BeginFrame.
-            if (waited_timing.app_time==timing.app_time) waited_timing = {};
+        const auto result = XR_FAILED(timing.runtime_result) ? timing.runtime_result : xr.begin_frame(session,info);
+        if (XR_SUCCEEDED(result) || XR_FAILED(timing.runtime_result)) {
+            {
+                std::lock_guard lock(frame_mutex);
+                if (app_waits) --app_waits;
+                if (result==XR_FRAME_DISCARDED) ++pacing.discards;
+                waited_timing = {};
+                begun_timing = XR_SUCCEEDED(result) ? timing : FrameTiming{};
+            }
+            waiters.notify_all();
         }
         return result;
     }
@@ -145,13 +168,57 @@ public:
     XrResult end_frame(const XrFrameEndInfo* info,const XrCompositionLayerProjection* projection,
         const Target& formats,const fg::StereoAlignment& alignment,Submit&& native) {
         const unsigned requested = flags.load(std::memory_order_acquire);
-        const unsigned pending_phases = requested>>phase_shift;
         FrameTiming timing;
-        // A pipelined wait has already claimed the next runtime slot.
-        // Without exclusive ownership, keep the current pair as history only.
-        bool app_has_wait{};
-        const bool cover_gap = reserve_end(timing,pending_phases!=0,app_has_wait);
-        const EndReservation reserved{this,cover_gap};
+        bool app_has_runtime_wait{};
+        const bool cover_gap = reserve_end(timing,(requested>>phase_shift)!=0,app_has_runtime_wait);
+        unsigned shown{};
+        XrResult result = XR_ERROR_RUNTIME_FAILURE;
+        try {
+            result = submit_frame(info,projection,formats,alignment,native,requested,timing,cover_gap,app_has_runtime_wait,shown);
+        } catch (...) {
+            diagnostic.store("Vulkan frame submission failed.",std::memory_order_relaxed);
+        }
+        if (shown < (requested>>phase_shift)) ++fallback;
+        finish_end(result,info?info->displayTime:0,requested);
+        return result;
+    }
+
+    CheekyFgStatus status() const noexcept {
+        CheekyFgStatus result;
+        result.layer_present = result.controls_supported = result.compatible_session = 1;
+        const bool enabled = (flags.load(std::memory_order_acquire)>>phase_shift) != 0;
+        result.active = enabled;
+        result.native_frames = native_count.load();
+        result.generated_frames = generated.load();
+        result.fallback_frames = fallback.load();
+        result.state = !enabled?CheekyFgState::off:result.generated_frames?CheekyFgState::generating:CheekyFgState::waiting_for_history;
+        return result;
+    }
+    const char* diagnostic_text() const noexcept { return diagnostic.load(std::memory_order_relaxed); }
+private:
+    static constexpr unsigned neural = 1, phase_shift = 1;
+    struct FrameTiming {
+        XrTime runtime_time{}, app_time{};
+        XrDuration period{};
+        XrResult runtime_result{XR_SUCCESS};
+        unsigned phases{};
+        bool should_render{}, deferred{};
+    };
+
+    struct PacingCounters {
+        std::uint64_t app_ends{}, direct_waits{}, predicted_waits{}, reserved_waits{}, discards{}, wait_errors{}, end_errors{};
+        XrDuration max_prediction_error{};
+        XrResult last_wait_error{XR_SUCCESS}, last_end_error{XR_SUCCESS};
+        std::uint64_t logged_at{};
+        unsigned configuration{}, logged_configuration{};
+        bool used_processing{};
+    };
+
+    template<class Submit>
+    XrResult submit_frame(const XrFrameEndInfo* info,const XrCompositionLayerProjection* projection,
+        const Target& formats,const fg::StereoAlignment& alignment,Submit& native,unsigned requested,
+        const FrameTiming& timing,bool cover_gap,bool app_has_runtime_wait,unsigned& shown) {
+        const unsigned pending_phases = requested>>phase_shift;
         std::unique_lock image_lock(images_mutex);
         const std::uint64_t frame = serial++;
         const auto present_native = [&](const XrFrameEndInfo* next,bool evaluated=false,bool shared_flow=false) {
@@ -165,7 +232,6 @@ public:
             previous_space = XR_NULL_HANDLE;
             if (pending_phases) {
                 diagnostic.store("Waiting for a compatible Vulkan stereo projection.",std::memory_order_relaxed);
-                ++fallback;
             }
             image_lock.unlock();
             return present_native(info);
@@ -194,27 +260,27 @@ public:
             eyes[i].gaze_v = alignment.gaze_v[i];
         }
         const auto native_time = std::min(timing.app_time,info->displayTime);
-        const unsigned phases = cover_gap && same_space && timing.runtime_time > previous_native_time &&
-            timing.runtime_time < native_time ? std::min(pending_phases,timing.phases) : 0;
+        const unsigned phases = cover_gap && timing.should_render && same_space &&
+            timing.runtime_time > previous_native_time && timing.runtime_time < native_time ?
+            std::min(pending_phases,timing.phases) : 0;
         const auto result = gpu.prepare(device,eyes,frame,phases,bool(requested&neural));
         if (pending_phases) {
             ++native_count;
             const char* reason = "";
             if (!result.generated) {
-                if (app_has_wait || timing.pipelined) reason = "The application has a pipelined OpenXR wait. Using native cadence.";
+                if (app_has_runtime_wait) reason = "A runtime wait was already issued for the next application frame.";
                 else if (!same_space || phases) reason = "Waiting for a usable consecutive Vulkan stereo pair.";
                 else reason = "No runtime slot is available before the native Vulkan display time.";
             }
             diagnostic.store(reason,std::memory_order_relaxed);
         }
         if (!result.generated && !result.neural) {
-            if (pending_phases) ++fallback;
             image_lock.unlock();
             return present_native(info);
         }
         // Prepare both chains before consuming the application's frame.
         for (unsigned i=0;i<2;++i) if (!output(i,formats[i],eyes[i].rect.extent)) {
-            if (pending_phases) ++fallback;
+            if (pending_phases) diagnostic.store("Could not create the Vulkan output swapchains.",std::memory_order_relaxed);
             image_lock.unlock();
             return present_native(info);
         }
@@ -225,9 +291,12 @@ public:
         Frame frame_layers(*info,*projection);
         XrTime time = timing.runtime_time;
         bool should_render = true;
-        unsigned shown = 0;
+        const char* phase_skip = "Runtime timing left too little room for generated Vulkan frames.";
         for (unsigned phase=1;phase<=result.generated && should_render && time<native_time;++phase) {
-            if (!upload(phase)) break;
+            if (!upload(phase)) {
+                phase_skip = "Could not upload the generated Vulkan eye images.";
+                break;
+            }
             frame_layers.interpolate(previous,previous_views,float(phase)/float(result.generated+1));
             const auto generated_projection = frame_layers.replacement(outputs,true,time);
             XrResult ended;
@@ -235,8 +304,8 @@ public:
             if (XR_FAILED(ended)) return ended;
             ++shown;
             ++generated;
-            // The app is held at xrWaitFrame until all inserted frames have
-            // finished. These waits therefore consume only our runtime slots.
+            // A pipelined app wait has prediction only. Reserve runtime
+            // slots for generated images and the current native image here.
             const XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO};
             XrFrameState next_timing{XR_TYPE_FRAME_STATE};
             const auto waited = xr.wait_frame(session,&wait,&next_timing);
@@ -247,7 +316,7 @@ public:
             should_render = next_timing.shouldRender && next_timing.predictedDisplayTime > time;
             time = next_timing.predictedDisplayTime;
         }
-        if (pending_phases && shown != result.generated) ++fallback;
+        if (shown < result.generated) diagnostic.store(phase_skip,std::memory_order_relaxed);
         const XrFrameEndInfo* final = info;
         const bool neural_submitted = result.neural && upload(0);
         if (neural_submitted) {
@@ -260,25 +329,6 @@ public:
         return present_native(final,neural_submitted,result.shared_flow);
     }
 
-    CheekyFgStatus status() const noexcept {
-        CheekyFgStatus result;
-        result.layer_present = result.controls_supported = result.compatible_session = 1;
-        const bool enabled = (flags.load(std::memory_order_acquire)>>phase_shift) != 0;
-        result.active = enabled;
-        result.native_frames = native_count.load();
-        result.generated_frames = generated.load();
-        result.fallback_frames = fallback.load();
-        result.state = !enabled?CheekyFgState::off:result.generated_frames?CheekyFgState::generating:CheekyFgState::waiting_for_history;
-        return result;
-    }
-    const char* diagnostic_text() const noexcept { return diagnostic.load(std::memory_order_relaxed); }
-private:
-    static constexpr unsigned neural = 1, phase_shift = 1;
-    struct FrameTiming {
-        XrTime runtime_time{}, app_time{};
-        unsigned phases{};
-        bool pipelined{};
-    };
     static void report_nr(bool evaluated,bool shared_flow) noexcept {
         const auto dll = GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll");
         const auto report = dll ? reinterpret_cast<CheekyNrReportUniversalV1Fn>(
@@ -347,24 +397,124 @@ private:
         ~QueueGuard() { owner.gpu.unlock_queue(owner.device); }
         VulkanFramePresenter& owner;
     };
-    struct EndReservation {
-        VulkanFramePresenter* owner;
-        bool active;
-        ~EndReservation() { if (active) owner->release_end(); }
-    };
-    bool reserve_end(FrameTiming& timing,bool generate,bool& app_has_wait) noexcept {
+    unsigned requested_phases() const noexcept {
+        return flags.load(std::memory_order_acquire)>>phase_shift;
+    }
+
+    static XrTime advance_time(XrTime time,XrDuration period,unsigned intervals) noexcept {
+        if (!intervals || time <= 0 || period <= 0 || period > (std::numeric_limits<XrTime>::max()-time)/intervals)
+            return time;
+        return time+period*intervals;
+    }
+
+    void plan_wait(XrFrameState& frame,XrTime time,XrDuration period,XrBool32 render,
+        unsigned requested,bool deferred) noexcept {
+        auto target = time;
+        unsigned phases{};
+        if (render && last_app_time > 0 && time > last_app_time) {
+            target = advance_time(time,period,requested);
+            if (target > time) phases = requested;
+        }
+        if (target <= last_app_time && last_app_time < std::numeric_limits<XrTime>::max())
+            target = last_app_time+1;
+        frame.predictedDisplayTime = target;
+        frame.predictedDisplayPeriod = period;
+        if (phases && period <= std::numeric_limits<XrDuration>::max()/(phases+1))
+            frame.predictedDisplayPeriod = period*(phases+1);
+        frame.shouldRender = render;
+        last_app_time = target;
+        waited_timing = {time,target,period,XR_SUCCESS,phases,render!=0,deferred};
+    }
+
+    bool reserve_end(FrameTiming& timing,bool generate,bool& app_has_runtime_wait) noexcept {
         std::lock_guard lock(frame_mutex);
         timing = begun_timing;
-        begun_timing = {};
-        app_has_wait = app_waits != 0;
-        if (!generate || !timing.phases || !running || app_has_wait || in_end) return false;
+        app_has_runtime_wait = app_waits && !waited_timing.deferred;
+        if (!generate || !timing.phases || !running || app_has_runtime_wait || in_end) return false;
         in_end = true;
         return true;
     }
-    void release_end() noexcept {
-        { std::lock_guard lock(frame_mutex);in_end = false; }
-        waiters.notify_all();
+
+    void acquire_deferred_slot(XrResult prior) {
+        XrTime target{};
+        {
+            std::lock_guard lock(frame_mutex);
+            if (!running || !waited_timing.deferred) return;
+            target = waited_timing.app_time;
+        }
+        const XrFrameWaitInfo info{XR_TYPE_FRAME_WAIT_INFO};
+        XrFrameState state{XR_TYPE_FRAME_STATE};
+        const auto result = XR_SUCCEEDED(prior) ? xr.wait_frame(session,&info,&state) : prior;
+        std::lock_guard lock(frame_mutex);
+        if (!waited_timing.deferred || waited_timing.app_time!=target) return;
+        if (XR_SUCCEEDED(result)) {
+            ++pacing.reserved_waits;
+            const auto predicted = waited_timing.runtime_time;
+            if (state.predictedDisplayTime > 0 && predicted > 0) {
+                const auto error = std::abs(state.predictedDisplayTime-predicted);
+                pacing.max_prediction_error = std::max(pacing.max_prediction_error,error);
+            }
+        } else if (XR_SUCCEEDED(prior)) {
+            ++pacing.wait_errors;
+            pacing.last_wait_error = result;
+        }
+        waited_timing.runtime_time = state.predictedDisplayTime;
+        waited_timing.period = state.predictedDisplayPeriod;
+        waited_timing.should_render = state.shouldRender != 0;
+        waited_timing.runtime_result = result;
+        waited_timing.deferred = false;
     }
+
+    void finish_end(XrResult result,XrTime display_time,unsigned requested) {
+        bool sample{};
+        {
+            std::lock_guard lock(frame_mutex);
+            begun_timing = {};
+            if (XR_SUCCEEDED(result)) last_native_time = display_time;
+            else {
+                ++pacing.end_errors;
+                pacing.last_end_error = result;
+            }
+            const bool changed = pacing.configuration != requested;
+            pacing.configuration = requested;
+            pacing.used_processing |= requested != 0;
+            ++pacing.app_ends;
+            sample = pacing.used_processing && (changed || (pacing.app_ends%64)==0);
+        }
+        acquire_deferred_slot(result);
+        {
+            std::lock_guard lock(frame_mutex);
+            in_end = false;
+        }
+        waiters.notify_all();
+        if (sample) log_pacing(false);
+    }
+
+    void log_pacing(bool ending) noexcept {
+        if (!log) return;
+        PacingCounters sample;
+        {
+            std::lock_guard lock(frame_mutex);
+            if (!pacing.used_processing) return;
+            const auto now = GetTickCount64();
+            // Log once when processing starts, at most every ten seconds in
+            // steady state, and coalesce rapid settings changes.
+            const auto interval = pacing.configuration==pacing.logged_configuration ? 10000U : 2000U;
+            if (!ending && pacing.logged_at && now-pacing.logged_at < interval) return;
+            pacing.logged_at = now;
+            pacing.logged_configuration = pacing.configuration;
+            sample = pacing;
+        }
+        log("Vulkan OpenXR pacing session=%p event=%s fg_phases=%u nr=%u app_ends=%llu direct_waits=%llu "
+            "predicted_waits=%llu reserved_waits=%llu generated=%llu fallbacks=%llu discards=%llu "
+            "wait_errors=%llu last_wait_error=%d end_errors=%llu last_end_error=%d "
+            "max_prediction_error_us=%lld reason=\"%s\"\n",session,ending?"end":"sample",
+            sample.configuration>>phase_shift,unsigned(bool(sample.configuration&neural)),
+            sample.app_ends,sample.direct_waits,sample.predicted_waits,sample.reserved_waits,
+            generated.load(),fallback.load(),sample.discards,sample.wait_errors,int(sample.last_wait_error),
+            sample.end_errors,int(sample.last_end_error),sample.max_prediction_error/1000,diagnostic_text());
+    }
+
     void destroy(OutputChain& chain) noexcept {
         if (chain.handle) { const QueueGuard guard(*this);xr.destroy(chain.handle); }
         chain = {};
@@ -415,6 +565,7 @@ private:
         return okay;
     }
     fg::XrFns xr{};
+    Log log{};
     XrSession session{XR_NULL_HANDLE};
     CheekyVulkanXrFramesV1 gpu{};
     void* device{};
@@ -430,7 +581,8 @@ private:
     std::uint64_t serial{1};
     unsigned app_waits{};
     FrameTiming waited_timing, begun_timing;
-    XrTime last_app_time{};
+    PacingCounters pacing;
+    XrTime last_app_time{},last_native_time{};
     bool running{},in_end{};
 };
 }

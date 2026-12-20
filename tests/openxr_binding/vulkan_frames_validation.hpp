@@ -1,6 +1,6 @@
 #pragma once
 
-#include <functional>
+#include <future>
 
 namespace vulkan_frames_fixture {
 struct Trace {
@@ -9,7 +9,6 @@ struct Trace {
     bool neural_requested{}, permit_upload{true}, render{true}, began{};
     XrTime time{100};
     XrDuration next_wait_step{10};
-    std::function<void()> on_begin;
     CheekyVulkanXrResult output{};
     std::vector<unsigned> phases;
     std::vector<XrTime> times;
@@ -26,10 +25,10 @@ inline XrResult XRAPI_CALL wait(XrSession,const XrFrameWaitInfo*,XrFrameState* f
     return XR_SUCCESS;
 }
 inline XrResult XRAPI_CALL begin(XrSession,const XrFrameBeginInfo*) {
-    check(trace.app_pending && !trace.began,"Vulkan FG begins exactly one waited frame");
-    --trace.app_pending;trace.began=true;++trace.begins;
-    if (const auto on_begin=std::exchange(trace.on_begin,{})) on_begin();
-    return XR_SUCCESS;
+    check(trace.app_pending,"Vulkan FG begins exactly one waited frame");
+    --trace.app_pending;
+    ++trace.begins;
+    return std::exchange(trace.began,true) ? XR_FRAME_DISCARDED : XR_SUCCESS;
 }
 inline XrResult XRAPI_CALL end(XrSession,const XrFrameEndInfo* info) {
     check(trace.began,"Vulkan FG ends only a begun frame");
@@ -131,35 +130,37 @@ inline void run() {
         trace.positions==std::vector<float>{0,1,2,3},
         "Vulkan FG advances runtime time, interpolates poses and keeps native depth");
     wait_and_begin();
-    check(presenter->wait_frame(&wait_info,&state)==XR_SUCCESS &&
-        state.predictedDisplayTime==submission.displayTime+1 && state.predictedDisplayPeriod==10,
-        "A pipelined wait keeps the native cadence and its predicted time remains monotonic");
-    check(submit(formats)==XR_SUCCESS && trace.generated_requested==1 && trace.phases.back()==0 &&
-        trace.times.back()==submission.displayTime,
-        "Pipelined wait owns its runtime slot and the current native image keeps its announced time");
-    check(std::string_view(presenter->diagnostic_text()).find("pipelined OpenXR wait")!=std::string_view::npos,
-        "A native fallback reports pipelined timing when the app already owns the next wait");
-    check(presenter->begin_frame(&begin_info)==XR_SUCCESS,"The pipelined app can begin its frame");
-    submission.displayTime=state.predictedDisplayTime;
+    for (unsigned app_frame=0;app_frame<4;++app_frame) {
+        const auto target=170+30*app_frame;
+        const auto waits=trace.waits, ends=trace.ends;
+        check(submission.displayTime==target,"The app begins at the announced native display time");
+        auto queued=std::async(std::launch::async,[&] { return presenter->wait_frame(&wait_info,&state); });
+        const bool returned=queued.wait_for(std::chrono::seconds(1))==std::future_status::ready;
+        if (!returned) presenter->end_session();
+        check(queued.get()==XR_SUCCESS && returned && trace.waits==waits &&
+            state.predictedDisplayTime==target+30 && state.predictedDisplayPeriod==30,
+            "A pipelined app wait returns before EndFrame without claiming a runtime slot");
+        check(submit(formats)==XR_SUCCESS && trace.waits==waits+3 && trace.ends==ends+3 &&
+            trace.times[ends]==target-20 && trace.times[ends+1]==target-10 &&
+            trace.times[ends+2]==target && trace.depth[ends]==nullptr && trace.depth[ends+2]==&depth,
+            "Vulkan FG inserts both earlier frames and reserves the next real wait after native submission");
+        check(presenter->begin_frame(&begin_info)==XR_SUCCESS && trace.waits==waits+3,
+            "The pipelined app begins its already reserved frame");
+        submission.displayTime=state.predictedDisplayTime;
+    }
     trace.permit_upload=false;
-    check(submit(formats)==XR_SUCCESS && trace.submitted.back()==app_chain && !trace.began,
-        "An upload failure releases both images and submits the original stereo layer");
+    check(submit(formats)==XR_SUCCESS && trace.submitted.back()==app_chain && !trace.began &&
+        trace.times.back()==submission.displayTime,
+        "An upload failure releases the images and submits the original stereo at its announced time");
     trace.permit_upload=true;
-    trace.on_begin=[&] {
-        check(presenter->wait_frame(&wait_info,&state)==XR_SUCCESS,"Next app wait can finish during downstream BeginFrame");
-    };
-    check(presenter->wait_frame(&wait_info,&state)==XR_SUCCESS,"Wait for an overlapping native frame");
-    submission.displayTime=state.predictedDisplayTime;
-    check(presenter->begin_frame(&begin_info)==XR_SUCCESS,"Begin whose runtime wakes the next wait");
-    check(submit(formats)==XR_SUCCESS && trace.times.back()==submission.displayTime &&
-        trace.generated_requested==1 && trace.phases.back()==0,
-        "Concurrent wait keeps its own timing, and the current native frame keeps its target");
-    submission.displayTime=state.predictedDisplayTime;
-    check(presenter->begin_frame(&begin_info)==XR_SUCCESS,"Begin the app frame woken by the previous BeginFrame");
-    check(submit(formats)==XR_SUCCESS && trace.times.back()==submission.displayTime &&
-        trace.generated_requested==1,"Submit at native cadence while the runtime clock catches up");
+    for (unsigned i=0;i<2;++i) {
+        wait_and_begin();
+        check(state.predictedDisplayPeriod==10 && submit(formats)==XR_SUCCESS &&
+            trace.times.back()==submission.displayTime,
+            "Submit at native cadence while the runtime clock catches up");
+    }
     wait_and_begin();
-    check(state.predictedDisplayTime==210 && state.predictedDisplayPeriod==30,
+    check(state.predictedDisplayTime==320 && state.predictedDisplayPeriod==30,
         "The first eligible frame can reserve generated intervals again");
     const auto before=trace.times.size();
     trace.next_wait_step=25;
@@ -171,8 +172,30 @@ inline void run() {
     check(submit({})==XR_SUCCESS && trace.submitted.back()==app_chain,
         "An unsupported Vulkan format passes through");
     const auto status=presenter->status();
-    check(status.compatible_session && status.generated_frames==3 && status.fallback_frames>=2,
+    check(status.compatible_session && status.generated_frames==11 && status.fallback_frames>=2,
         "The Vulkan presenter reports native fallbacks and actual generated submissions");
+    // Turning FG off must still bridge an app wait already returned while FG was on.
+    wait_and_begin();
+    const auto waits=trace.waits;
+    check(presenter->wait_frame(&wait_info,&state)==XR_SUCCESS && trace.waits==waits,
+        "Wait for the next frame before disabling FG");
+    presenter->configure(false,true);
+    check(submit(formats)==XR_SUCCESS && trace.waits==waits+1 &&
+        presenter->begin_frame(&begin_info)==XR_SUCCESS,
+        "Disabling FG drains the queued app wait and leaves its BeginFrame paired");
+    submission.displayTime=state.predictedDisplayTime;
+    check(submit(formats)==XR_SUCCESS && trace.times.back()==state.predictedDisplayTime,
+        "The first native frame after disabling FG keeps its predicted time");
+    presenter->configure(true,false,3);
+    wait_and_begin();
+    const auto before_discard = trace.waits;
+    check(presenter->wait_frame(&wait_info,&state)==XR_SUCCESS && trace.waits==before_discard,
+        "Get a deferred wait for the next frame before discarding the current one");
+    check(presenter->begin_frame(&begin_info)==XR_FRAME_DISCARDED && trace.waits==before_discard+1,
+        "BeginFrame can discard the current frame and reserve the deferred runtime slot");
+    submission.displayTime=state.predictedDisplayTime;
+    check(submit(formats)==XR_SUCCESS && trace.times.back()==state.predictedDisplayTime,
+        "A frame following a discard submits at the app's announced time");
     presenter->close();
     check(trace.destroys==2,"Vulkan presenter retires owned swapchains before session teardown");
     std::cout<<"PASS Vulkan OpenXR cadence, auxiliary layers, native depth, generated poses, pipelined waits and fallback\n";

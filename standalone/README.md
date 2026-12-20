@@ -214,9 +214,12 @@ frames.
 Vulkan OpenXR stereo supports optical-flow Frame Gen at fixed 2×, 3×, or 4×,
 and **Headset image (Universal)** DLSS 5. Universal DLSS 5 runs the Vulkan
 model on a focus area with optical or zero motion and flat depth. The presenter
-supports single-sample color swapchains and uses native cadence for intervals
-where the app already has its next runtime wait in progress. Vulkan sessions
-use optical-flow alternatives for saved Frame Gen methods that need game guides.
+supports single-sample color swapchains and pipelined OpenXR frame waits. During
+Frame Gen, it predicts the next app frame before the current submission finishes
+and reserves the corresponding runtime slot afterward. Vulkan sessions use
+optical-flow alternatives for saved Frame Gen methods that need game guides.
+Support ZIPs include periodic Vulkan OpenXR pacing summaries with slot counts,
+prediction drift, fallbacks and runtime errors.
 The Vulkan GPU and mocked OpenXR presentation checks can run without a headset
 with `CheekyTests --vulkan` and `CheekyOpenXRBindingTests --vulkan-frames`.
 
