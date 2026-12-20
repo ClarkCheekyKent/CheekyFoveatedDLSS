@@ -39,6 +39,7 @@ const char* host_name() noexcept {
 }
 std::atomic<ULONGLONG> last_present{};
 bool openxr_ticking{}; // frame_mutex
+bool vulkan_renderer{}, headset_menu_only{}; // Published before started.
 std::uint64_t attachment{};
 CheekyRuntimeTickFn runtime_tick{};
 CheekyRuntimeCommandFn runtime_command{};
@@ -385,17 +386,26 @@ bool start_host(std::uint32_t host,bool vulkan,const wchar_t* config_directory=n
             !load(runtime,"CheekyRuntime_Command",runtime_command) || !load(runtime,"CheekyRuntime_Snapshot",runtime_snapshot) ||
             !load(runtime,"CheekyRuntime_Detach",runtime_detach)) { resolve.end("win32",GetLastError()); log_host("Runtime missing or API incompatible"); return false; }
         load(runtime,"CheekyRuntime_Watch",runtime_watch);
+        if (headset_menu11) {
+            using ObserverActive = bool (*)();
+            ObserverActive active{};
+            vulkan = load(runtime, "CheekyVkSharedObserverActive", active) && active();
+        }
         resolve.end();
         CheekyRuntimeStart input;
         const auto config=settings.wstring();
         input.config_directory=config.c_str(); input.attachment=&attachment;
         input.host=static_cast<CheekyRuntimeHost>(host);
+        if (vulkan) input.renderer = 2;
         if (!cheeky::startup::status(log_host,"host_runtime_start","success",[&] { return start(&input); })) {
             log_host("Resident runtime refused startup; see its log"); return false; }
         if (!vulkan && !headset_menu11 &&
             !cheeky::startup::status(log_host,"host_graphics_discovery","success",[] { return install_graphics_hooks(); })) {
             runtime_detach(attachment); attachment=0; log_host("Graphics hook discovery failed"); return false; }
-        active_host=host; started=true;
+        active_host=host;
+        vulkan_renderer = vulkan;
+        headset_menu_only = headset_menu11;
+        started=true;
         log_host("Host ready; waiting for game graphics. F8 opens settings.");
         return true;
     } catch (...) {
@@ -407,6 +417,9 @@ bool start_host(std::uint32_t host,bool vulkan,const wchar_t* config_directory=n
 extern "C" __declspec(dllexport) bool CheekyHost_Start(std::uint32_t host) {return start_host(host,false);}
 extern "C" __declspec(dllexport) bool CheekyHost_StartWithConfig(std::uint32_t host,const wchar_t* config_directory) {
     return config_directory && start_host(host,false,config_directory);
+}
+extern "C" __declspec(dllexport) bool CheekyHost_StartVulkanWithConfig(std::uint32_t host, const wchar_t* config_directory) {
+    return host == layer_host && config_directory && start_host(host, true, config_directory);
 }
 extern "C" __declspec(dllexport) bool CheekyHost_StartOpenXRMenu11(std::uint32_t host, const wchar_t* config_directory) {
     return host == layer_host && config_directory && start_host(host, false, config_directory, true);
@@ -428,9 +441,10 @@ extern "C" __declspec(dllexport) void CheekyHost_OpenXRGraphics(std::uint32_t re
             lock.lock();
             if (openxr_ticking) runtime_tick(attachment,renderer,nullptr,nullptr);
             openxr_ticking=false;
-            cheeky::standalone::overlay_openxr_menu11(nullptr, nullptr, nullptr, {});
+            if (headset_menu_only) cheeky::standalone::overlay_openxr_menu11(nullptr, nullptr, nullptr, {});
             return;
         }
+        if (vulkan_renderer) return; // The headset device does not render the game.
         // Held means the desktop window is presenting or resizing right now.
         if (!lock.try_lock()) return;
         const auto presented=last_present.load();
@@ -471,6 +485,7 @@ extern "C" __declspec(dllexport) void CheekyHost_ReleaseMenu() {
 extern "C" __declspec(dllexport) bool CheekyHost_StartVulkan(std::uint32_t host) {return start_host(host,true);}
 extern "C" __declspec(dllexport) VkResult CheekyHost_VulkanPresent(const CheekyVulkanPresent* present) {
     if(!present || present->size!=sizeof(*present) || !present->next || !present->present)return VK_ERROR_INITIALIZATION_FAILED;
+    if (!started || headset_menu_only) return present->next(present->queue, present->present);
     if (!first_present.test_and_set(std::memory_order_relaxed))
         log_host("STARTUP milestone=first_game_present api=Vulkan");
     const cheeky::standalone::OverlayRuntime api{attachment,runtime_command,runtime_snapshot,host_name(),runtime_watch};

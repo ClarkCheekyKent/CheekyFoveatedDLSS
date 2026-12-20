@@ -8,6 +8,7 @@
 #include "../shared/vulkan_overlay_api.hpp"
 #include "../third_party/vulkan/include/vulkan/vulkan_win32.h"
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -37,8 +38,11 @@ struct Swapchain {VkDevice device{};HWND window{};VkFormat format{};VkColorSpace
 std::unordered_map<VkSurfaceKHR,Surface> surfaces;
 std::unordered_map<VkSwapchainKHR,std::shared_ptr<Swapchain>> swapchains;
 std::once_flag startup;
+std::atomic<bool> shared_observer{};
 
 void start_layer_runtime() {
+    // Observe graphics before OpenXR attaches the host with per-game settings.
+    if (shared_observer.load()) return;
     std::call_once(startup,[] {
         if(GetModuleHandleW(L"CheekyFoveatedDLSSHost.dll"))return;
         HMODULE module{};
@@ -459,5 +463,16 @@ extern "C" __declspec(dllexport) VKAPI_ATTR VkResult VKAPI_CALL CheekyVkNegotiat
     info->pfnGetDeviceProcAddr=CheekyVkGetDeviceProcAddr;
     info->pfnGetPhysicalDeviceProcAddr=nullptr;
     return VK_SUCCESS;
+}
+
+extern "C" __declspec(dllexport) bool CheekyVkSharedObserverActive() noexcept {
+    return shared_observer.load();
+}
+
+extern "C" __declspec(dllexport) VKAPI_ATTR VkResult VKAPI_CALL
+CheekyVkNegotiateObserver(VkNegotiateLayerInterface* info) noexcept {
+    const auto result = CheekyVkNegotiateLoaderLayerInterfaceVersion(info);
+    if (result == VK_SUCCESS) shared_observer.store(true);
+    return result;
 }
 }

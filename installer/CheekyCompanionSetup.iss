@@ -40,6 +40,7 @@ SetupMutex=CheekyOpenXREyeTrackingSetup
 [Files]
 Source: "{#SourceDir}\CheekyOpenXRLayer.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\XR_APILAYER_CHEEKY_foveated_dlss.json"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\openxr_layer\VK_LAYER_CHEEKY_foveated_dlss.json"; DestDir: "{app}"; Flags: ignoreversion
 ; Shared by the OpenXR layer, Native VR Proxy and UEVR bridge. Companion downloads
 ; optional NVIDIA DLLs for each user when requested.
 Source: "{#SourceDir}\CheekyFoveatedDLSS\CheekyFoveatedDLSSHost.dll"; DestDir: "{app}\Host"; Flags: ignoreversion
@@ -77,6 +78,7 @@ Filename: "{app}\CheekyCompanion.exe"; Flags: nowait runasoriginaluser skipifnot
 ; Remove only our manifest value on uninstall, never the shared OpenXR key. An update keeps
 ; the layer off if the user turned it off in Cheeky Companion or an OpenXR layer tool.
 Root: HKLM64; Subkey: "SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit"; ValueType: dword; ValueName: "{app}\XR_APILAYER_CHEEKY_foveated_dlss.json"; ValueData: "0"; Flags: createvalueifdoesntexist uninsdeletevalue
+Root: HKLM64; Subkey: "SOFTWARE\Khronos\Vulkan\ImplicitLayers"; ValueType: dword; ValueName: "{app}\VK_LAYER_CHEEKY_foveated_dlss.json"; ValueData: "0"; Flags: createvalueifdoesntexist uninsdeletevalue
 
 [Messages]
 WelcomeLabel2=Setup installs Cheeky Companion and the shared files for OpenXR, native SteamVR and LibOVR, and UEVR games.%n%nClose any games using Cheeky before installing or updating.%n%nIf Companion reports an older Native VR Proxy in Diagnostics, remove it there before installing the replacement.

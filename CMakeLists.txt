@@ -48,6 +48,7 @@ add_library(
     CheekyOpenXRLayer
     MODULE
         "${CMAKE_CURRENT_SOURCE_DIR}/openxr_layer/openxr_layer.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/openxr_layer/vulkan_bootstrap.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/uevr/settings_io.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/openxr_layer/openxr_layer.rc"
         "${CMAKE_CURRENT_SOURCE_DIR}/openxr_layer/dlssg_worker.cpp"

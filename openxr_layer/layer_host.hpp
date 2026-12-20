@@ -30,9 +30,11 @@ inline std::filesystem::path module_path(HMODULE module) {
 
 // Only one Cheeky may own a process. A game-folder loader can be present
 // before its worker has loaded the host, so check for it and retired loaders.
-inline const wchar_t* loaded_cheeky_module() noexcept {
-    for (const auto* name : {L"CheekyFoveatedDLSSHost.dll", L"CheekyFoveatedDLSSRuntime.dll", L"CheekyFoveatedDLSS.addon64"})
-        if (GetModuleHandleW(name)) return name;
+inline const wchar_t* loaded_cheeky_module(HMODULE observer = nullptr) noexcept {
+    for (const auto* name : {L"CheekyFoveatedDLSSHost.dll", L"CheekyFoveatedDLSSRuntime.dll", L"CheekyFoveatedDLSS.addon64"}) {
+        const auto module = GetModuleHandleW(name);
+        if (module && module != observer) return name;
+    }
     for (const auto* name : {L"dxgi.dll", L"version.dll", L"CheekyFoveatedDLSS.asi"}) {
         const auto module = GetModuleHandleW(name);
         if (module && GetProcAddress(module, "CheekyBootstrap_Status")) return name;
@@ -61,7 +63,13 @@ inline void start(const std::filesystem::path& layer_directory, Log log, bool he
             log("LAYER-HOST skipped: UEVR\n");
             return;
         }
-        if (const auto* present = loaded_cheeky_module()) {
+        const auto runtime_path = layer_directory / L"Host" / L"CheekyFoveatedDLSSRuntime.dll";
+        const auto runtime = GetModuleHandleW(runtime_path.c_str());
+        using ObserverActive = bool (*)();
+        const auto observe = runtime ? reinterpret_cast<ObserverActive>(
+            GetProcAddress(runtime, "CheekyVkSharedObserverActive")) : nullptr;
+        const bool vulkan = observe && observe();
+        if (const auto* present = loaded_cheeky_module(vulkan ? runtime : nullptr)) {
             log("LAYER-HOST skipped: %ls is already loaded\n", present);
             return;
         }
@@ -80,7 +88,8 @@ inline void start(const std::filesystem::path& layer_directory, Log log, bool he
             return;
         }
         // Keep the reference even if startup fails: hooks may already be installed.
-        const auto* entry = headset_menu11 ? "CheekyHost_StartOpenXRMenu11" : "CheekyHost_StartWithConfig";
+        const auto* entry = headset_menu11 ? "CheekyHost_StartOpenXRMenu11" :
+            vulkan ? "CheekyHost_StartVulkanWithConfig" : "CheekyHost_StartWithConfig";
         const auto begin = reinterpret_cast<StartWithConfigFn>(GetProcAddress(host, entry));
         const bool started = begin && begin(host_kind, config.c_str());
         log("LAYER-HOST %s host=%ls settings=%ls\n", started ? "started" : "start failed; see the host log",
