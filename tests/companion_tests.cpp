@@ -194,10 +194,13 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
             key == "NrWarpCurve" || key == "NrWarpCrop" || key == "SchemaVersion", "Every setting has a place: " + key);
     for (unsigned method = 0; method <= cheeky_fg_previous; ++method)
         require(parts::fg_method(parts::fg_type(method), parts::fg_interpolation(method)) == method, "Type and interpolation give back the method");
+    const Values without_guides{{fact::fg_guides_unavailable,1}};
+    const Values vulkan_submission{{fact::vulkan_submission,1}};
     for (const auto& option : choices::fg_periphery_type) {
-        const Values without_guides{{fact::fg_guides_unavailable,1}};
         require(option_enabled(option,without_guides) != cheeky_fg_needs_game(parts::fg_method(option.value,2)),
             "Frame generation types that need stereo guides are disabled when they are unavailable");
+        require(option_enabled(option,vulkan_submission) == option_enabled(option,without_guides),
+            "Vulkan headset submission applies the same guide availability rules");
     }
     {
         auto values = settings_values(Settings{});
@@ -359,6 +362,12 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         require(pending.fg_guides_unavailable&&pending.fg_using_optiflow,"Use guide availability even after the game has used DLSS");
         const auto recovered=read_status(R"({"protocol":1,"fg":{"guide_state":2},"game_dlss":{"state":"active","fg_fallback":false}})");
         require(!recovered.fg_guides_unavailable&&!recovered.fg_using_optiflow,"Restored guides re-enable the original options");
+        const auto vulkan=read_status(R"({"protocol":1,"submission_api":"Vulkan","fg":{"guide_state":1},"game_dlss":{"fg_fallback":true}})");
+        require(vulkan.vulkan_submission&&vulkan.fg_using_optiflow,"Report Optiflow fallback for Vulkan headset submission");
+        shown[fact::vulkan_submission]=vulkan.vulkan_submission;
+        shown[fact::fg_using_optiflow]=vulkan.fg_using_optiflow;
+        require(shown::fg_vulkan_fallback(shown)&&!shown::fg_directx_fallback(shown),
+            "Use the Vulkan fallback message when the headset session cannot supply guides");
     }
     for (const auto* rows : {&rows::upscaling(), &rows::frame_gen(), &rows::dlss5(), &rows::headset(), &rows::diagnostics()})
         for (const auto& row : *rows) {

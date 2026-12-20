@@ -23,6 +23,7 @@
 #include "projection_selection.hpp"
 #include "fov_crop.hpp"
 #include "fg_async.hpp"
+#include "vulkan_frame_presenter.hpp"
 #include "fg_restart_policy.hpp"
 #include "quad_capture.hpp"
 #include "quad_publication.hpp"
@@ -576,6 +577,7 @@ struct SessionState {
     std::vector<InputSample> input_samples; // bounded, session-owned diagnostic throttle
     bool diagnostic_menu_visible{};
     CheekyVulkanMenuBinding vulkan_menu_binding;
+    std::shared_ptr<cheeky::openxr::VulkanFramePresenter> vulkan_frames;
     bool headset_menu11{};
     HWND headset_menu_window{};
     struct Menu {
@@ -753,6 +755,7 @@ struct SwapchainState {
     cheeky::fg::Image crop_copy;
     bool crop_capture{};
     bool crop_presenter{};
+    bool vulkan_capture{};
 };
 
 // Hold state_mutex. Whether the app's releases wait for the presenter's next
@@ -810,6 +813,7 @@ struct InstanceState {
     std::array<std::vector<XrActionSuggestedBinding>, 5> host_menu_profile_bindings;
     std::array<bool, 5> host_menu_profile_has_next{};
     bool menu_graphics_enabled{};
+    bool defer_vulkan_host{};
     bool headset_menu11{};
     HWND headset_menu_window{};
     XrAction gaze_action{XR_NULL_HANDLE};
@@ -2949,6 +2953,15 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
             }
         }
     }
+    bool vulkan_requested{}, other_graphics_requested{};
+    for (std::uint32_t i = 0; i < info->enabledExtensionCount; ++i) {
+        const std::string_view extension = info->enabledExtensionNames[i];
+        vulkan_requested |= extension == XR_KHR_VULKAN_ENABLE_EXTENSION_NAME || extension == XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME;
+        other_graphics_requested |= extension == XR_KHR_D3D11_ENABLE_EXTENSION_NAME ||
+            extension == XR_KHR_D3D12_ENABLE_EXTENSION_NAME || extension == "XR_KHR_opengl_enable" ||
+            extension == "XR_KHR_opengl_es_enable";
+    }
+    const bool defer_vulkan_host = vulkan_requested && !other_graphics_requested;
     HWND headset_menu_window{};
     if (headset_menu11) {
         const auto foreground = GetForegroundWindow();
@@ -2956,6 +2969,11 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
         if (foreground) GetWindowThreadProcessId(foreground, &pid);
         if (pid == GetCurrentProcessId()) headset_menu_window = foreground;
         log_startup("LAYER-HOST will use the D3D11 OpenXR session for the headset menu\n");
+    } else if (defer_vulkan_host) {
+        // Vulkan-only apps can create OpenXR first to get their Vulkan device
+        // requirements. Let the Vulkan observer initialize before starting the host.
+        try { cheeky::companion::bind_current_store_game(cheeky::companion::module_file()); }
+        catch (...) {}
     } else start_layer_host();
 
     const auto next_gipa = layer_info->nextInfo->nextGetInstanceProcAddr;
@@ -3101,6 +3119,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
 
     InstanceState state{};
     state.instance = *instance;
+    state.defer_vulkan_host = defer_vulkan_host;
     state.headset_menu11 = headset_menu11;
     state.headset_menu_window = headset_menu_window;
     if (headset_crop::startup_size_supported(*info, quad_capture_executable(L"AC2-Win64-Shipping.exe"),
@@ -3226,6 +3245,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
 ) {
     std::lock_guard menu_lock(menu_mutex);
     std::vector<std::shared_ptr<cheeky::fg::Presenter>> retired_presenters;
+    std::vector<std::shared_ptr<cheeky::openxr::VulkanFramePresenter>> retired_vulkan_frames;
     std::vector<std::shared_ptr<headset_crop::Padding>> retired_padding;
     Dispatch dispatch{};
     XrAction action{XR_NULL_HANDLE};
@@ -3254,6 +3274,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
                 destroy_menu(session_it->second.performance_card.shown, dispatch);
                 session_it->second.calibration.destroy(cheeky::openxr_calibration::bridge());
                 if(session_it->second.fg)retired_presenters.push_back(std::move(session_it->second.fg));
+                if (session_it->second.vulkan_frames) retired_vulkan_frames.push_back(std::move(session_it->second.vulkan_frames));
                 if (session_it->second.crop_padding) retired_padding.push_back(std::move(session_it->second.crop_padding));
                 session_it = sessions.erase(session_it);
             } else {
@@ -3274,6 +3295,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
         publish_snapshot_locked(nullptr);
     }
     for(auto& presenter:retired_presenters)presenter->invalidate_temporal();
+    for (auto& presenter:retired_vulkan_frames) presenter->close();
     retired_presenters.clear();
     retired_padding.clear();
     if (action != XR_NULL_HANDLE && dispatch.destroy_action != nullptr) {
@@ -3407,6 +3429,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
     DWORD app_pid{};
     if (app_window) GetWindowThreadProcessId(app_window, &app_pid);
     if (app_pid != GetCurrentProcessId()) app_window = nullptr;
+    if (instance_state->defer_vulkan_host && info && session) start_layer_host();
     auto result = instance_state->dispatch.create_session(instance, order ? &swapped_info : info, session);
     if (order && XR_FAILED(result)) {
         log_startup("Runtime queue: session creation failed with the layer queue (%d); retrying with the game's queue\n", static_cast<int>(result));
@@ -3452,6 +3475,14 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
             session_state.graphics_api=100;
             session_state.vulkan_menu_binding={*session,vulkan.instance,vulkan.physicalDevice,vulkan.device,
                 vulkan.queueFamilyIndex,vulkan.queueIndex,app_window};
+            const auto& d = instance_state->dispatch;
+            cheeky::fg::XrFns fn{};
+            fn.create=d.create_swapchain;fn.destroy=d.destroy_swapchain;fn.enumerate=d.enumerate_swapchain_images;
+            fn.acquire=d.acquire_swapchain_image;fn.wait_image=d.wait_swapchain_image;fn.release=d.release_swapchain_image;
+            fn.wait_frame=d.wait_frame;fn.begin_frame=d.begin_frame;fn.end_frame=d.end_frame;
+            try { session_state.vulkan_frames=cheeky::openxr::VulkanFramePresenter::create(session_state.vulkan_menu_binding,*session,fn,nullptr,&log_startup); }
+            catch (...) {}
+            log_startup("Vulkan OpenXR frame processing session=%p ready=%u\n",*session,unsigned(bool(session_state.vulkan_frames)));
         }
         if (binding->type == XR_TYPE_GRAPHICS_BINDING_D3D12_KHR) {
             session_state.graphics_api = 12;
@@ -3521,6 +3552,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     cheeky::layer_host::graphics(0, nullptr, nullptr);
     std::lock_guard menu_lock(menu_mutex);
     std::shared_ptr<cheeky::fg::Presenter> retired_fg;
+    std::shared_ptr<cheeky::openxr::VulkanFramePresenter> retired_vulkan;
     std::shared_ptr<cheeky::quad_publication::Output> retired_output;
     std::shared_ptr<headset_crop::Padding> retired_padding;
     Dispatch dispatch{};
@@ -3552,6 +3584,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
         for (unsigned hand = 0; hand < 2; ++hand) host_menu_spaces[hand] = session_it->second.host_menu_hands[hand].space;
         session_it->second.calibration.destroy(cheeky::openxr_calibration::bridge());
         retired_fg=std::move(session_it->second.fg);
+        retired_vulkan=std::move(session_it->second.vulkan_frames);
         retired_output=std::move(session_it->second.quad_output);
         std::erase_if(frame_spaces,[&](const auto& entry){return entry.second->session==session;});
         sessions.erase(session_it);
@@ -3567,6 +3600,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
         publish_snapshot_locked(nullptr);
     }
     if(retired_fg)retired_fg->invalidate_temporal();
+    if(retired_vulkan)retired_vulkan->close();
     retired_fg.reset();
     retired_padding.reset();
     if (retired_output) retired_output->close();
@@ -3738,6 +3772,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginSession(
             iterator->second.fg_requested=false;
             iterator->second.fg_state=CheekyFgState::off;
             iterator->second.running = true;
+            if (iterator->second.vulkan_frames) iterator->second.vulkan_frames->begin_session();
             publish_submission_graphics_api_locked();
             iterator->second.native_waits_pending = 0;
             iterator->second.native_frame_begun = false;
@@ -3774,6 +3809,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndSession(
 ) {
     PFN_xrEndSession next{};
     std::shared_ptr<cheeky::fg::Presenter> presenter;
+    std::shared_ptr<cheeky::openxr::VulkanFramePresenter> vulkan_frames;
     std::shared_ptr<cheeky::quad_publication::Output> retired_output;
     {
         std::lock_guard lock(state_mutex);
@@ -3783,6 +3819,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndSession(
         auto& session_state = sessions.at(session);
         session_state.calibration.destroy(cheeky::openxr_calibration::bridge());
         presenter=std::move(session_state.fg);
+        vulkan_frames=session_state.vulkan_frames;
         retired_output=std::move(session_state.quad_output);
         session_state.vram_adapter.Reset();
         for (auto& [handle, chain] : swapchains) if (chain.session == session) chain.publication_copy.reset();
@@ -3798,6 +3835,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndSession(
         publish_snapshot_locked(&session_state);
     }
     if(presenter)presenter->invalidate_temporal();
+    if(vulkan_frames)vulkan_frames->end_session();
     presenter.reset();
     if (retired_output) retired_output->close();
     return next == nullptr
@@ -4454,28 +4492,48 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSwapchain(
 ) {
     PFN_xrCreateSwapchain next{};
     bool quad{};
+    std::shared_ptr<cheeky::openxr::VulkanFramePresenter> vulkan_frames;
     {
         std::lock_guard lock(state_mutex);
         auto* instance = find_instance_for_session_locked(session);
         if (instance == nullptr) return XR_ERROR_HANDLE_INVALID;
         next = instance->dispatch.create_swapchain;
         const auto& owner=sessions.at(session);
+        vulkan_frames = owner.vulkan_frames;
         // Applications can create their color swapchains before BeginSession.
         // DCS must receive sampleable images on that normal startup path too.
         quad = bool(owner.quad_capture)||(instance->quad_capture_enabled&&instance->quad_capture_prefer_quad&&
             (owner.graphics_api==11||owner.graphics_api==12));
     }
     if (next == nullptr) return XR_ERROR_FUNCTION_UNSUPPORTED;
+    const bool vulkan_capture = vulkan_frames && create_info && create_info->sampleCount == 1 &&
+        create_info->faceCount == 1 && create_info->mipCount == 1 && create_info->arraySize <= 2 &&
+        !(create_info->createFlags & (XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT | XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT)) &&
+        (create_info->usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT) &&
+        vulkan_frames->supports(static_cast<VkFormat>(create_info->format));
     XrSwapchainCreateInfo forwarded{};
-    if(quad&&create_info){forwarded=*create_info;
-        if(forwarded.usageFlags&XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT)forwarded.usageFlags|=XR_SWAPCHAIN_USAGE_SAMPLED_BIT;}
-    const auto result = next(session, quad&&create_info?&forwarded:create_info, swapchain);
+    const bool changed = (quad && create_info) || vulkan_capture;
+    if (changed) {
+        forwarded = *create_info;
+        if (quad && (forwarded.usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT))
+            forwarded.usageFlags |= XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        if (vulkan_capture) forwarded.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
+    }
+    auto result = next(session, changed?&forwarded:create_info, swapchain);
+    bool capture = vulkan_capture && XR_SUCCEEDED(result);
+    if (vulkan_capture && forwarded.usageFlags != create_info->usageFlags &&
+        (result == XR_ERROR_FEATURE_UNSUPPORTED || result == XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED ||
+         result == XR_ERROR_VALIDATION_FAILURE || result == XR_ERROR_RUNTIME_FAILURE)) {
+        result = next(session,create_info,swapchain);
+        capture = false;
+    }
     if (XR_SUCCEEDED(result) && create_info != nullptr && swapchain != nullptr) {
         std::lock_guard lock(state_mutex);
         SwapchainState state{};
         state.swapchain = *swapchain;
         state.session = session;
         state.create_info = *create_info;
+        state.vulkan_capture = capture;
         const auto session_it = sessions.find(session);
         // A static image may only be released once, before its first xrEndFrame.
         state.crop_capture = session_it != sessions.end() && session_it->second.crop_padding &&
@@ -4496,6 +4554,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySwapchain(
     PFN_xrDestroySwapchain next{};
     XrSession session{XR_NULL_HANDLE};
     std::shared_ptr<cheeky::fg::Presenter> fg_to_forget;
+    std::shared_ptr<cheeky::openxr::VulkanFramePresenter> vulkan_frames;
     std::shared_ptr<cheeky::quad_capture::Compositor> quad_to_invalidate;
     {
         std::lock_guard lock(state_mutex);
@@ -4508,6 +4567,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySwapchain(
         const auto session_it = sessions.find(session);
         if (session_it != sessions.end() && !swapchain_it->second.crop_presenter) {
             fg_to_forget=session_it->second.fg;
+            vulkan_frames=session_it->second.vulkan_frames;
             quad_to_invalidate=session_it->second.quad_capture;
             if(fg_to_forget)session_it->second.fg_retire_pending=true;
             auto& calibration = session_it->second.calibration;
@@ -4544,6 +4604,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySwapchain(
         const auto sync = app_release_chain(swapchain);
         std::lock_guard chain_lock(sync->mx);
         forward_chain_app_releases_locked(AppReleaseForward::destroy, swapchain);
+        if (vulkan_frames) vulkan_frames->forget(swapchain);
         if (next) result = next(swapchain);
     }
     {
@@ -4710,6 +4771,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
     LARGE_INTEGER release_called{};
     QueryPerformanceCounter(&release_called);
     std::shared_ptr<cheeky::fg::Presenter> fg_presenter;
+    std::shared_ptr<cheeky::openxr::VulkanFramePresenter> vulkan_frames;
+    CheekyVulkanXrSource vulkan_source;
     cheeky::fg::AppFrameCallTimer app_timer{fg_presenter,2};
     XrSession session{XR_NULL_HANDLE};
     std::uint32_t acquired_index{};
@@ -4739,6 +4802,14 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
         next = instance->dispatch.release_swapchain_image;
         auto& chain = swapchain_it->second;
         auto owner = sessions.find(session);
+        if (owner != sessions.end() && chain.vulkan_capture && !chain.acquired_images.empty() &&
+            chain.acquired_images.front().second && acquired_index < chain.resource_identities.size() &&
+            (!release_info || !release_info->next)) {
+            vulkan_frames = owner->second.vulkan_frames;
+            vulkan_source = {reinterpret_cast<std::uint64_t>(swapchain),
+                reinterpret_cast<VkImage>(chain.resource_identities[acquired_index]),static_cast<VkFormat>(chain.create_info.format),
+                {chain.create_info.width,chain.create_info.height},chain.create_info.arraySize};
+        }
         crop_presenter = chain.crop_presenter;
         if (owner != sessions.end() && owner->second.crop_padding && next) {
             if (crop_presenter && owner->second.crop_padding->uses_runtime_queue(true))
@@ -4869,7 +4940,9 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
         if (!hold || !hold_app_release(swapchain, sync)) {
             forward_chain_app_releases_locked(hold ? AppReleaseForward::signal_failed : AppReleaseForward::stopped,
                 swapchain); // Keep the chain's order.
+            if (vulkan_frames) vulkan_frames->capture(vulkan_source);
             result = fg_presenter?fg_presenter->runtime_dispatch(submit):submit();
+            if (vulkan_frames && XR_FAILED(result)) vulkan_frames->forget(swapchain);
         }
     }
     std::uint32_t released_eyes{};
@@ -5089,6 +5162,13 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrWaitFrame(
     XrFrameState* const state) {
     performance_overlay::frame_call(0);
     settle_held_app_releases(session);
+    std::shared_ptr<cheeky::openxr::VulkanFramePresenter> vulkan_frames;
+    {
+        std::lock_guard lock(state_mutex);
+        const auto owner = sessions.find(session);
+        if (owner!=sessions.end() && owner->second.running) vulkan_frames=owner->second.vulkan_frames;
+    }
+    if (vulkan_frames) vulkan_frames->tick();
     const auto result=wait_frame_once(session,info,state,true);
     // With frame generation this is the longer time the game gets per frame.
     if(XR_SUCCEEDED(result)&&state)performance_overlay::shared().period_ns=state->predictedDisplayPeriod;
@@ -5100,6 +5180,7 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
     PFN_xrBeginFrame downstream_begin{};
     PFN_xrEndFrame downstream_end{};
     std::shared_ptr<cheeky::fg::Presenter> presenter;
+    std::shared_ptr<cheeky::openxr::VulkanFramePresenter> vulkan_frames;
     std::shared_ptr<cheeky::fg::Presenter> retired;
     bool replacing_source_presenter{};
     bool native_wait_reserved{};
@@ -5169,6 +5250,11 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
         log_startup("DLSS-FG UEVR transition counter unavailable; update CheekyFoveatedDLSSRuntime.dll to enable automatic mode reactivation\n");
     }
     const auto select_frame_owner_locked = [&](SessionState& owner,const Dispatch& dispatch) {
+        if (owner.vulkan_frames && owner.running &&
+            owner.view_configuration==XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO) {
+            vulkan_frames=owner.vulkan_frames;
+            return;
+        }
         if (state) {
             if (owner.quad_output && live_quad_wide_percent)
                 owner.quad_output->requested_wide_percent.store(live_quad_wide_percent,std::memory_order_relaxed);
@@ -5308,6 +5394,14 @@ XrResult wait_frame_once(const XrSession session,const XrFrameWaitInfo* const in
             presenter.reset();return wait_frame_once(session,info,state,false);
         }
         return r;}
+    if (vulkan_frames) {
+        CheekyFgRateOptions rate;
+        const auto get_rate = runtime ? reinterpret_cast<CheekyFgRateOptionsFn>(
+            GetProcAddress(runtime,"CheekyFG_GetRateOptionsV1")) : nullptr;
+        if (get_rate) get_rate(&rate);
+        vulkan_frames->configure(requested&&mode_allows_fg,nr_requested,rate.multiplier);
+        return vulkan_frames->wait_frame(info,state);
+    }
     const bool traced=trace_transition();
     if(traced)log_startup("FG-TRANSITION xrWaitFrame enter native thread=%lu reserved=%u\n",GetCurrentThreadId(),unsigned(native_wait_reserved));
     auto result=downstream ? downstream(session,info,state) : XR_ERROR_FUNCTION_UNSUPPORTED;
@@ -5380,6 +5474,10 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetStatus(CheekyFgStatus*
     status.layer_present=1;status.controls_supported=1;
     std::lock_guard lock(state_mutex);
     for (const auto& [handle,owner]:sessions) {
+        if (owner.vulkan_frames && owner.running && owner.view_configuration==XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO) {
+            status=owner.vulkan_frames->status();
+            break;
+        }
         if ((owner.graphics_api!=12 && owner.graphics_api!=11) || !owner.running ||
             (owner.view_configuration!=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO&&!owner.quad_capture)) continue;
         status.compatible_session=1;
@@ -5404,6 +5502,11 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetDiagnostic(CheekyFgDia
     out->message[0]=0;
     std::lock_guard lock(state_mutex);
     for(const auto& [handle,owner]:sessions) {
+        if (owner.vulkan_frames && owner.running &&
+            owner.view_configuration==XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO) {
+            strcpy_s(out->message,owner.vulkan_frames->diagnostic_text());
+            return true;
+        }
         if(!owner.fg)continue;
         std::lock_guard fg_lock(owner.fg->mx);
         strcpy_s(out->message,owner.fg->diagnostic_text());return true;
@@ -5528,6 +5631,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginFrame(
     settle_held_app_releases(session);
     PFN_xrBeginFrame next{};
     std::shared_ptr<cheeky::fg::Presenter> presenter;
+    std::shared_ptr<cheeky::openxr::VulkanFramePresenter> vulkan_frames;
     cheeky::fg::AppFrameCallTimer app_timer{presenter,0};
     bool native_begin{};
     { std::lock_guard lock(state_mutex);
@@ -5538,8 +5642,11 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginFrame(
       if(owner!=sessions.end()) {
           native_begin=owner->second.native_waits_pending!=0;
           if(!native_begin)presenter=owner->second.fg;
+          if (owner->second.running && owner->second.view_configuration==XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO)
+              vulkan_frames=owner->second.vulkan_frames;
       } }
     if (!next) return XR_ERROR_FUNCTION_UNSUPPORTED;
+    if (vulkan_frames) return vulkan_frames->begin_frame(info);
     // Some hosts render DLSS before BeginFrame and call it just before submitting.
     // Preserve the source markers collected since the previous EndFrame.
     const auto result=presenter?presenter->begin_frame(info):next(session, info);
@@ -5634,12 +5741,32 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
     std::array<unsigned,2> release_indices{};
     const XrCompositionLayerProjection* fg_projection{};
     cheeky::openxr::SubmissionDiagnostic submission_diagnostic;
+    std::shared_ptr<cheeky::openxr::VulkanFramePresenter> vulkan_frames;
+    cheeky::openxr::VulkanFramePresenter::Target vulkan_formats{};
+    const XrCompositionLayerProjection* vulkan_projection{};
     bool fg_compatible{};
     bool native_end{};
     {
         std::lock_guard fg_lock(state_mutex);
         const auto it=sessions.find(session);
         native_end=it!=sessions.end() && it->second.native_frame_begun;
+        if (it!=sessions.end() && it->second.running && it->second.vulkan_frames &&
+            it->second.view_configuration==XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO) {
+            vulkan_frames=it->second.vulkan_frames;
+            const auto selected=cheeky::openxr::select_projection(frame_end_info,[session](XrSwapchain sc) {
+                const auto ch=swapchains.find(sc);
+                return ch!=swapchains.end() && ch->second.session==session &&
+                    ch->second.create_info.width==4 && ch->second.create_info.height==4;
+            });
+            if (selected.projection && !selected.ambiguous && !selected.unsupported) {
+                vulkan_projection=selected.projection;
+                for (unsigned eye=0;eye<2;++eye) {
+                    const auto ch=swapchains.find(vulkan_projection->views[eye].subImage.swapchain);
+                    if (ch!=swapchains.end() && ch->second.session==session && ch->second.vulkan_capture && ch->second.has_released)
+                        vulkan_formats[eye]=static_cast<VkFormat>(ch->second.create_info.format);
+                }
+            }
+        }
         if(!native_end && it!=sessions.end() && it->second.running && it->second.fg &&
             it->second.view_configuration==XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO){
             presenter=it->second.fg;
@@ -5668,15 +5795,23 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
             }
         }
     }
+    const auto native=[&](const XrFrameEndInfo* info) {
+        forward_held_app_releases(AppReleaseForward::passthrough);
+        return end_frame_with_publication(session, info, next, frame_end_info ? frame_end_info->layerCount : 0);
+    };
     const auto downstream=[&](const XrFrameEndInfo* info){
+        if (vulkan_frames) {
+            const auto alignment = info ? resolve_stereo_alignment(session,info->displayTime,vulkan_projection) :
+                cheeky::fg::StereoAlignment{};
+            return vulkan_frames->end_frame(info,vulkan_projection,vulkan_formats,alignment,native);
+        }
         if(presenter&&!fg_projection){
             if(const auto buffered=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(presenter))
                 return buffered->end_frame(info,release_indices,fg_projection,submission_diagnostic);
         }
         if(presenter)return presenter->end_frame(info,release_indices,fg_projection);
         // The app's own frame references its images: they go to the runtime first.
-        forward_held_app_releases(AppReleaseForward::passthrough);
-        return end_frame_with_publication(session, info, next, frame_end_info ? frame_end_info->layerCount : 0);};
+        return native(info);};
     performance_overlay::Frame with_card;
     if (menu_session) headset_crop::update(*menu_session, frame_end_info);
     const auto* shown_info = menu_session ? with_card.apply(frame_end_info, *menu_session, menu_dispatch, bool(presenter)) : frame_end_info;

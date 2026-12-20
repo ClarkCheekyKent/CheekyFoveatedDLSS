@@ -39,8 +39,8 @@ struct Status {
     bool lists_dlss{}; // An older Cheeky does not.
     Values settings;
     Seen ray_reconstruction{}, dx11{}, hdr{};
-    bool d3d12_dlss{}, vulkan_dlss{};
-    bool fg_guides_unavailable{}, fg_using_optiflow{}, fg_vulkan_submission{};
+    bool d3d12_dlss{}, vulkan_dlss{}, vulkan_submission{};
+    bool fg_guides_unavailable{}, fg_using_optiflow{};
     bool quad{}, quad_fg{}, full_crop{}, consensus_unavailable{}; // As in pages.hpp, namespace fact.
     std::string quad_session, quad_state, calibration;
     std::vector<QuadView> views;
@@ -98,6 +98,7 @@ inline Status read_status(std::string_view snapshot, bool details = false) {
     status.game_dlss = json_text(json_member(game_dlss, "state"));
     status.d3d12_dlss = json_member(game_dlss, "d3d12") == "true";
     status.vulkan_dlss = json_member(game_dlss, "vulkan") == "true";
+    status.vulkan_submission = json_text(json_member(snapshot,"submission_api")) == "Vulkan";
     const auto files = json_member(game_dlss, "files");
     status.lists_dlss = !files.empty();
     for (const auto file : json_objects(files)) {
@@ -111,7 +112,6 @@ inline Status read_status(std::string_view snapshot, bool details = false) {
     status.frame_gen = json_text(json_member(fg, "state"));
     status.fg_guides_unavailable = stats::number(fg, "guide_state") == 1;
     status.fg_using_optiflow = stats::flag(game_dlss, "fg_fallback") && status.fg_guides_unavailable;
-    status.fg_vulkan_submission = json_text(json_member(snapshot, "submission_api")) == "Vulkan";
     if (json_member(cadence, "valid") == "true") {
         status.game_fps = parse_number(json_member(cadence, "game_fps"));
         status.headset_fps = parse_number(json_member(cadence, "unique_fps"));

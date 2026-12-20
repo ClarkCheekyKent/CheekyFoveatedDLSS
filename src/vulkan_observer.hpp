@@ -2,11 +2,16 @@
 #include "vulkan_api.hpp"
 #include <array>
 #include <memory>
+#include <mutex>
 
 namespace cheeky::foveated_dlss {
 bool vulkan_observe_device(VkInstance,VkPhysicalDevice,VkDevice,PFN_vkGetInstanceProcAddr,PFN_vkGetDeviceProcAddr);
 void vulkan_runtime_frame(VkDevice, VkQueue = VK_NULL_HANDLE) noexcept;
+void vulkan_runtime_xr_frame(VkDevice,VkQueue) noexcept;
 std::shared_ptr<VulkanDeviceApi> vulkan_command_device(VkCommandBuffer) noexcept;
+std::shared_ptr<VulkanDeviceApi> vulkan_observed_device(VkDevice) noexcept;
+std::shared_ptr<std::recursive_mutex> vulkan_queue_gate(VkQueue, VkDevice) noexcept;
+VkResult vulkan_allocate_private_commands(VkDevice, const VkCommandBufferAllocateInfo*, VkCommandBuffer*) noexcept;
 bool vulkan_image_layout(VkCommandBuffer, const VulkanImageInfo&, VkImageLayout&) noexcept;
 enum class VulkanGpuPass { game_sr, foveated_sr, nr_before, nr_after, count };
 struct VulkanTimingWorkload {

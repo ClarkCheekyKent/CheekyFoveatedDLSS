@@ -116,12 +116,12 @@ struct View {
         shown = game_dlss ? values : without_game_dlss(values,false);
         shown[fact::fg_guides_unavailable]=status.reachable&&status.fg_guides_unavailable;
         shown[fact::fg_using_optiflow]=status.reachable&&status.fg_using_optiflow;
-        shown[fact::fg_vulkan_submission]=status.reachable&&status.fg_vulkan_submission;
+        shown[fact::vulkan_submission] = status.vulkan_submission;
         if (is_on(shown,fact::fg_using_optiflow)) {
             shown[fact::fg_center_fallback]=cheeky_fg_needs_game(method_of(values,parts::center));
             shown[fact::fg_periphery_fallback]=cheeky_fg_needs_game(method_of(values,parts::periphery));
-            use_optiflow(shown);
         }
+        if (status.vulkan_submission || is_on(shown,fact::fg_using_optiflow)) use_optiflow(shown);
         shown[fact::game_dlss] = game_dlss;
         const bool native = status.native_vr || facts.native_vr;
         shown[fact::native_vr] = native;
@@ -138,6 +138,7 @@ struct View {
         shown[fact::dx11] = facts.dx11 == Seen::yes;
         shown[fact::d3d12_dlss] = status.d3d12_dlss;
         shown[fact::vulkan_dlss] = status.vulkan_dlss;
+        if (status.vulkan_submission && value_of(shown,"NrUniversalMotion") == 1) shown["NrUniversalMotion"] = 0;
         shown[fact::hdr] = facts.hdr == Seen::yes;
         shown[fact::uevr] = facts.uevr || status.uevr;
         shown[fact::afw] = facts.dx11 != Seen::yes && (status.reachable ? status.afw_possible : facts.uevr);

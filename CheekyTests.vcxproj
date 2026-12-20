@@ -41,6 +41,7 @@
     <ClCompile Include="src\vulkan_peripheral.cpp" />
     <ClCompile Include="src\vulkan_nr.cpp" />
     <ClCompile Include="src\vulkan_nr_runtime.cpp" />
+    <ClCompile Include="src\vulkan_xr_frames.cpp" />
     <ClCompile Include="src\nr_runtime_module.cpp" />
     <ClCompile Include="tests\eye_calibration_tests.cpp" />
     <ClCompile Include="tests\openxr_calibration_tests.cpp" />

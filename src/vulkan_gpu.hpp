@@ -9,7 +9,8 @@ struct VulkanImage {
     VkDeviceMemory memory{};
     VkImageView array_view{};
     bool initialized{};
-    bool create(const VulkanDeviceApi&, unsigned, unsigned, VkFormat);
+    VkImageUsageFlags extra_usage{};
+    bool create(const VulkanDeviceApi&, unsigned, unsigned, VkFormat,VkImageUsageFlags extra=0);
     void destroy(const VulkanDeviceApi&) noexcept;
 };
 struct VulkanBuffer {
