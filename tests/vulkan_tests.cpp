@@ -9,6 +9,8 @@
 #include "vulkan_observer.hpp"
 #include "vulkan_backend.hpp"
 #include "vulkan_nr_runtime.hpp"
+#include "vulkan_nr.hpp"
+#include "../shared/vulkan_xr_frame_api.hpp"
 #include <filesystem>
 #include "ngx_frame_contract.hpp"
 #include "mock_ngx_parameters.hpp"
@@ -23,6 +25,7 @@ namespace cheeky::foveated_dlss {
 HMODULE find_loaded_ngx_core_runtime() noexcept {return GetModuleHandleW(L"_nvngx.dll");}
 }
 extern "C" PFN_vkVoidFunction VKAPI_CALL CheekyVkGetDeviceProcAddr(VkDevice,const char*);
+extern "C" bool CheekyVulkanXR_GetFramesV1(CheekyVulkanXrFramesV1*) noexcept;
 namespace {
 void require(bool ok,const char* message){if(!ok){std::fprintf(stderr,"Vulkan check failed: %s\n",message);throw std::runtime_error(message);}}
 VulkanDeviceApi api;
@@ -66,6 +69,153 @@ bool inspect_motion{},expect_converted_motion{};
 bool expect_packed_creation{};
 int expected_history_reset{-1};
 template<class T> T load(const char* name){return reinterpret_cast<T>(api.gdpa(api.device,name));}
+void test_vulkan_xr_frame_gpu(VkCommandBuffer command,VkQueue queue,unsigned family) {
+    constexpr unsigned side=64;
+    constexpr VkFormat format=VK_FORMAT_R8G8B8A8_UNORM;
+    std::array<VulkanImage,2> inputs,outputs;
+    VulkanBuffer public_pixels;
+    for (unsigned eye=0;eye<2;++eye) {
+        require(inputs[eye].create(api,side,side,format,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT),"allocate fake XR input");
+        require(outputs[eye].create(api,side,side,format,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT),"allocate fake XR output");
+    }
+    require(public_pixels.create(api,2*side*side*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT),"allocate XR pixel readback");
+    const auto observed=CheekyVkGetDeviceProcAddr;
+    const auto begin=reinterpret_cast<PFN_vkBeginCommandBuffer>(observed(api.device,"vkBeginCommandBuffer"));
+    const auto reset=reinterpret_cast<PFN_vkResetCommandBuffer>(observed(api.device,"vkResetCommandBuffer"));
+    const auto submit=reinterpret_cast<PFN_vkQueueSubmit>(observed(api.device,"vkQueueSubmit"));
+    const auto record=[&] {
+        require(reset(command,0)==VK_SUCCESS,"reset fake XR command");
+        const VkCommandBufferBeginInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,nullptr,VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+        require(begin(command,&info)==VK_SUCCESS,"begin fake XR command");
+    };
+    const auto complete=[&] {
+        require(load<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(command)==VK_SUCCESS,"end fake XR command");
+        VkSubmitInfo info{VK_STRUCTURE_TYPE_SUBMIT_INFO};info.commandBufferCount=1;info.pCommandBuffers=&command;
+        require(submit(queue,1,&info,VK_NULL_HANDLE)==VK_SUCCESS &&
+            load<PFN_vkQueueWaitIdle>("vkQueueWaitIdle")(queue)==VK_SUCCESS,"finish fake XR command");
+    };
+    const auto clear_image=[&](VulkanImage& image,const VkClearColorValue& color,VkImageLayout old) {
+        auto& resource=image.ngx.resource.image;
+        vulkan_barrier(api,command,resource,old,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+        load<PFN_vkCmdClearColorImage>("vkCmdClearColorImage")(command,resource.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,&color,1,&resource.range);
+        vulkan_barrier(api,command,resource,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    };
+    CheekyVulkanXrFramesV1 fns;
+    require(CheekyVulkanXR_GetFramesV1(&fns),"resolve Vulkan headset frame ABI");
+    const CheekyVulkanMenuBinding binding{nullptr,api.instance,api.physical,api.device,family,0,nullptr};
+    const auto frames=fns.create(&binding);
+    require(frames!=nullptr,"create native Vulkan headset frame backend");
+    Settings settings;
+    settings.fg.enabled=true;settings.fg.multiplier=2;
+    update_settings(settings);
+    const CheekyVulkanXrEye eyes[]{{1,0,{{0,0},{side,side}}},{2,0,{{0,0},{side,side}}}};
+    const auto color_layout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    for (unsigned frame=1;frame<=3;++frame) {
+        record();
+        const float value=frame==1?.125F:frame==2?.25F:.75F;
+        clear_image(inputs[0],VkClearColorValue{{value,0,0,1}},frame==1?VK_IMAGE_LAYOUT_UNDEFINED:color_layout);
+        clear_image(inputs[1],VkClearColorValue{{0,value,0,1}},frame==1?VK_IMAGE_LAYOUT_UNDEFINED:color_layout);
+        if (frame==1) for (auto& output:outputs) clear_image(output,VkClearColorValue{{0,0,1,1}},VK_IMAGE_LAYOUT_UNDEFINED);
+        complete();
+        for (unsigned eye=0;eye<2;++eye) {
+            const CheekyVulkanXrSource source{eye+1,inputs[eye].ngx.resource.image.image,format,{side,side},1};
+            require(fns.capture(frames,&source,frame),"capture Vulkan eye in color attachment layout");
+        }
+        const unsigned phases = frame==3 ? 1 : 0;
+        const auto output=fns.prepare(frames,eyes,frame,phases,false);
+        require(output.generated==phases && !output.neural,"keep history across a native-only Vulkan interval");
+    }
+    const CheekyVulkanXrOutput targets[]{{outputs[0].ngx.resource.image.image,format,{side,side}},
+        {outputs[1].ngx.resource.image.image,format,{side,side}}};
+    require(fns.upload(frames,targets,1),"upload generated Vulkan stereo to color targets");
+    record();
+    for(unsigned eye=0;eye<2;++eye) {
+        const auto& resource=outputs[eye].ngx.resource.image;
+        vulkan_barrier(api,command,resource,color_layout,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkBufferImageCopy copy{};
+        copy.bufferOffset=eye*side*side*4;copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+        copy.imageExtent={side,side,1};
+        load<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(command,resource.image,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,public_pixels.buffer,1,&copy);
+    }
+    complete();
+    const auto* pixels=static_cast<const std::uint8_t*>(public_pixels.mapped);
+    for (unsigned eye=0;eye<2;++eye) for (unsigned pixel=0;pixel<side*side;++pixel) {
+        const auto* color=pixels+(eye*side*side+pixel)*4;
+        require(std::abs(int(color[eye])-128)<=1 && color[1-eye]==0 && color[2]==0 && color[3]==255,
+            "Vulkan FG resumes with the most recent native images for both eyes");
+    }
+    require(!fns.prepare(frames,eyes,4,1,false).generated,"missing fresh copies invalidate the Vulkan stereo pair");
+    fns.destroy(frames);
+
+    // Exercise the real Vulkan guide and codec dispatches with a stand-in for
+    // the NVIDIA model. Headset optical flow and flat depth use smaller grids
+    // than the eye image, unlike the game's usual DLSS guide textures.
+    VulkanImage color,flow,depth;
+    require(color.create(api,side,side,VK_FORMAT_R16G16B16A16_SFLOAT) &&
+        flow.create(api,8,8,VK_FORMAT_R32G32_SFLOAT) && depth.create(api,1,1,VK_FORMAT_R32_SFLOAT),
+        "allocate headset NR inputs");
+    VulkanNrPipelines pipelines;
+    VulkanNrSlot slot;
+    VulkanNrHistory history;
+    VulkanNgxCallbacks model;
+    model.create=[](VkCommandBuffer,unsigned feature,NgxParameters*,NgxHandle** handle) -> NgxResult {
+        require(feature==18,"use Vulkan DLSS-NR feature for headset mode");
+        static unsigned fake_feature;
+        *handle=reinterpret_cast<NgxHandle*>(&fake_feature);
+        return 1;
+    };
+    model.evaluate=[](VkCommandBuffer cmd,const NgxHandle*,const NgxParameters* params,NgxProgressCallback) -> NgxResult {
+        void* output{};
+        require(ngx_succeeded(params->Get("DLSSNR.Output",&output)),"submit a Vulkan headset model output");
+        const auto& image=static_cast<VulkanNgxResource*>(output)->resource.image;
+        const VkClearColorValue green{{0,1,0,1}};
+        load<PFN_vkCmdClearColorImage>("vkCmdClearColorImage")(cmd,image.image,VK_IMAGE_LAYOUT_GENERAL,&green,1,&image.range);
+        return 1;
+    };
+    model.release=[](NgxHandle*) -> NgxResult {return 1;};
+    record();
+    for (auto* image : {&color,&flow,&depth}) {
+        vulkan_prepare_image(api,command,*image);
+        const VkClearColorValue value{{image==&flow?.125F:.5F,-.0625F,0,1}};
+        auto& resource=image->ngx.resource.image;
+        load<PFN_vkCmdClearColorImage>("vkCmdClearColorImage")(command,resource.image,VK_IMAGE_LAYOUT_GENERAL,&value,1,&resource.range);
+        vulkan_barrier(api,command,resource,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL);
+    }
+    settings.nr_enabled=true;settings.nr_foveated=false;settings.nr_processing_order=NrProcessingOrder::universal;
+    DlssFrameContract contract;
+    contract.output_width=contract.output_height=contract.render_width=contract.render_height=side;
+    contract.motion_vector_scale_x=contract.motion_vector_scale_y=side;
+    NgxResult inference{};
+    require(vulkan_nr(api,command,contract,settings,nullptr,nullptr,color.ngx,depth.ngx,flow.ngx,pipelines,slot,history,model,inference),
+        "evaluate Universal DLSS 5 through the Vulkan model and codec path");
+    const VulkanImage* read_images[]{&slot.motion,&slot.depth,&color};
+    for (unsigned i=0;i<3;++i) {
+        const auto& resource=read_images[i]->ngx.resource.image;
+        vulkan_barrier(api,command,resource,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkBufferImageCopy copy{};
+        copy.bufferOffset=i*16;copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+        copy.imageOffset={side-1,side-1,0};copy.imageExtent={1,1,1};
+        load<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(command,resource.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            public_pixels.buffer,1,&copy);
+    }
+    complete();
+    const auto* guides=static_cast<const float*>(public_pixels.mapped);
+    require(std::abs(guides[0]-.125F)<.0001F && std::abs(guides[1]+.0625F)<.0001F &&
+        std::abs(guides[4]-.5F)<.0001F,"small optical and flat depth guides cover the entire headset eye");
+    const auto* green=reinterpret_cast<const std::uint16_t*>(static_cast<const std::byte*>(public_pixels.mapped)+32);
+    require(green[0]==0 && green[1]==0x3c00 && green[2]==0 && green[3]==0x3c00,
+        "Vulkan Universal DLSS 5 decodes the model into the submitted eye color");
+    history={};
+    slot.destroy(api);pipelines.destroy(api);
+    for (auto* image:{&color,&flow,&depth}) image->destroy(api);
+    public_pixels.destroy(api);
+    for (auto& input:inputs) input.destroy(api);
+    for (auto& output:outputs) output.destroy(api);
+    std::puts("PASS native Vulkan headset capture, interpolation, upload, stale frame rejection and Universal NR guides and color");
+}
 NgxResult create(VkCommandBuffer,unsigned feature,NgxParameters* p,NgxHandle** out) {
     require((feature==1 || feature==13 || feature==18) && get_ui(p,"Width") && get_ui(p,"OutWidth"),"private create contract");
     if (feature == 1 && get_ui(p,"PerfQualityValue") != 5U && expect_packed_creation) {
@@ -351,6 +501,10 @@ int run_vulkan_tests(bool real, bool integration) {
         require(reinterpret_cast<PFN_vkCreateCommandPool>(observed(device,"vkCreateCommandPool"))(device,&pci,nullptr,&pool)==VK_SUCCESS,"command pool");
         VkCommandBuffer cmd{};VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};cai.commandPool=pool;cai.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;cai.commandBufferCount=1;
         require(reinterpret_cast<PFN_vkAllocateCommandBuffers>(observed(device,"vkAllocateCommandBuffers"))(device,&cai,&cmd)==VK_SUCCESS,"command buffer");
+        if (!real) {
+            test_vulkan_xr_frame_gpu(cmd,queue,family);
+            require(reinterpret_cast<PFN_vkResetCommandBuffer>(observed(device,"vkResetCommandBuffer"))(cmd,0)==VK_SUCCESS,"retire Vulkan XR test recording");
+        }
         VulkanNgxCallbacks real_sr{},real_nr{};
         if(real) {
             using Init=NgxResult(*)(unsigned long long,const wchar_t*,VkInstance,VkPhysicalDevice,VkDevice,PFN_vkGetInstanceProcAddr,PFN_vkGetDeviceProcAddr,unsigned,const NgxFeatureCommonInfo*);
@@ -384,6 +538,7 @@ int run_vulkan_tests(bool real, bool integration) {
         p.Set("Jitter.Offset.X",0.0F);p.Set("Jitter.Offset.Y",0.0F);p.Set("Pre.Exposure",1.0F);p.Set("Exposure.Scale",1.0F);
         const auto original=p.values;
         Settings settings;settings.auto_stereo_alignment=false;settings.peripheral_dlaa_enabled=false;settings.width=.5F;settings.height=.5F;
+        settings.center_mode=FoveationCenterMode::fixed;
         settings.x_offset=settings.height_offset=0;settings.transition_width=0;settings.alignment_border_enabled=true;
         const VulkanNgxCallbacks callbacks=real?real_sr:VulkanNgxCallbacks{create,evaluate,release};
         const VulkanNgxCallbacks nr_callbacks=real?real_nr:callbacks;
@@ -521,6 +676,7 @@ int run_vulkan_tests(bool real, bool integration) {
             std::array<VkCommandBuffer,16> rotation{};cai.commandBufferCount=static_cast<unsigned>(rotation.size());
             require(reinterpret_cast<PFN_vkAllocateCommandBuffers>(observed(device,"vkAllocateCommandBuffers"))(device,&cai,rotation.data())==VK_SUCCESS,"rotation command buffers");
             Settings fixed;fixed.auto_stereo_alignment=false;fixed.width=fixed.height=.5F;fixed.x_offset=fixed.height_offset=0;
+            fixed.center_mode=FoveationCenterMode::fixed;
             fixed.peripheral_dlaa_enabled=false;fixed.nr_enabled=false;fixed.transition_width=0;fixed.alignment_border_enabled=true;
             inspect_motion=false;
             for(unsigned frame=0;frame<rotation.size()*2;++frame) {

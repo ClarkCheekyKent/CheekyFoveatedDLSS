@@ -63,7 +63,8 @@ VulkanGpuTimings latest_timings{};
 std::array<std::uint64_t,latest_timings.size()> latest_timing_submissions{};
 std::uint64_t timing_submission{};
 unsigned timing_pool_count{};
-struct Queue {VkDevice device{};unsigned family{};VkQueueFlags flags{};bool protected_queue{};unsigned timestamp_bits{};};
+struct Queue {VkDevice device{};unsigned family{};VkQueueFlags flags{};bool protected_queue{};unsigned timestamp_bits{};
+    std::shared_ptr<std::recursive_mutex> gate;};
 std::unordered_map<VkQueue,Queue> queues;
 struct Surface {VkInstance instance{};HWND window{};};
 struct Swapchain {VkDevice device{};HWND window{};VkFormat format{};VkColorSpaceKHR color_space{};VkExtent2D extent{};std::vector<VkImage> images;bool drawable{};};
@@ -236,14 +237,21 @@ bool vulkan_observe_device(VkInstance instance,VkPhysicalDevice physical,VkDevic
     if(!api->initialize(instance,physical,device,gi,gd))return false;
     std::lock_guard lock(registry_mutex);devices[device]={api,{}};return true;
 }
+namespace {
+using RuntimeFrame=void(*)(void*,void*);
+RuntimeFrame runtime_frame_entry(const char* name) noexcept {
+    HMODULE module{};
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&runtime_frame_entry),&module);
+    return reinterpret_cast<RuntimeFrame>(GetProcAddress(module,name));
+}
+}
 void vulkan_runtime_frame(VkDevice device,VkQueue queue) noexcept {
-    using Frame=void(*)(void*,void*);
-    static const auto frame=[] {
-        HMODULE module{};
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            reinterpret_cast<LPCWSTR>(&vulkan_runtime_frame),&module);
-        return reinterpret_cast<Frame>(GetProcAddress(module,"CheekyRuntime_VulkanFrame"));
-    }();
+    static const auto frame=runtime_frame_entry("CheekyRuntime_VulkanFrame");
+    if(frame)frame(device,queue);
+}
+void vulkan_runtime_xr_frame(VkDevice device,VkQueue queue) noexcept {
+    static const auto frame=runtime_frame_entry("CheekyRuntime_VulkanXRFrame");
     if(frame)frame(device,queue);
 }
 bool vulkan_image_layout(VkCommandBuffer cmd,const VulkanImageInfo& image,VkImageLayout& result) noexcept {
@@ -367,11 +375,12 @@ VKAPI_ATTR void VKAPI_CALL layer_destroy_device(VkDevice device,const VkAllocati
 }
 VKAPI_ATTR void VKAPI_CALL layer_get_queue(VkDevice d,unsigned family,unsigned index,VkQueue* out) {
     auto a=device_api(d);proc<PFN_vkGetDeviceQueue>(*a,"vkGetDeviceQueue")(d,family,index,out);
-    const auto metadata=describe_queue(*a,family);std::lock_guard lock(registry_mutex);queues[*out]=metadata;
+    if (*out) {const auto metadata=describe_queue(*a,family);std::lock_guard lock(registry_mutex);queues.try_emplace(*out, metadata);}
 }
 VKAPI_ATTR void VKAPI_CALL layer_get_queue2(VkDevice d,const VkDeviceQueueInfo2* info,VkQueue* out) {
     auto a=device_api(d);proc<PFN_vkGetDeviceQueue2>(*a,"vkGetDeviceQueue2")(d,info,out);
-    const auto metadata=describe_queue(*a,info->queueFamilyIndex,(info->flags&VK_DEVICE_QUEUE_CREATE_PROTECTED_BIT)!=0);std::lock_guard lock(registry_mutex);queues[*out]=metadata;
+    if (*out) {const auto metadata=describe_queue(*a,info->queueFamilyIndex,(info->flags&VK_DEVICE_QUEUE_CREATE_PROTECTED_BIT)!=0);
+        std::lock_guard lock(registry_mutex);queues.try_emplace(*out,metadata);}
 }
 VKAPI_ATTR VkResult VKAPI_CALL layer_create_pool(VkDevice d,const VkCommandPoolCreateInfo* info,const VkAllocationCallbacks* alloc,VkCommandPool* out) {
     const auto a=device_api(d);
@@ -417,6 +426,20 @@ VKAPI_ATTR VkResult VKAPI_CALL allocate_private_commands(VkDevice device,const V
         }
     }
     return VK_SUCCESS;
+}
+std::shared_ptr<VulkanDeviceApi> vulkan_observed_device(VkDevice device) noexcept { return device_api(device); }
+VkResult vulkan_allocate_private_commands(VkDevice device,const VkCommandBufferAllocateInfo* info,VkCommandBuffer* out) noexcept {
+    return allocate_private_commands(device,info,out);
+}
+std::shared_ptr<std::recursive_mutex> vulkan_queue_gate(VkQueue queue,VkDevice device) noexcept {
+    try {
+        std::lock_guard lock(registry_mutex);
+        const auto found=queues.find(queue);
+        if(found==queues.end() || found->second.device!=device || found->second.protected_queue) return {};
+        auto& gate=found->second.gate;
+        if(!gate) gate=std::make_shared<std::recursive_mutex>();
+        return gate;
+    } catch(...) { return {}; }
 }
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL private_device_proc(VkDevice device,const char* name) {
     if(!name)return nullptr;
@@ -509,16 +532,24 @@ void observe_submission(VkDevice device,VkCommandBuffer cmd) {
 }
 template<bool Core> VKAPI_ATTR VkResult VKAPI_CALL layer_submit2(VkQueue queue,unsigned count,const VkSubmitInfo2KHR* submits,VkFence fence) {
     std::shared_ptr<VulkanDeviceApi> a;
-    {std::lock_guard lock(registry_mutex);const auto q=queues.find(queue);if(q==queues.end())return VK_ERROR_INITIALIZATION_FAILED;a=devices.at(q->second.device).api;}
-    const auto result=proc<PFN_vkQueueSubmit2KHR>(*a,Core?"vkQueueSubmit2":"vkQueueSubmit2KHR")(queue,count,submits,fence);
+    std::shared_ptr<std::recursive_mutex> gate;
+    {std::lock_guard lock(registry_mutex);const auto q=queues.find(queue);if(q==queues.end())return VK_ERROR_INITIALIZATION_FAILED;
+        a=devices.at(q->second.device).api;gate=q->second.gate;}
+    VkResult result;
+    {std::unique_lock<std::recursive_mutex> lock;if(gate)lock=std::unique_lock(*gate);
+        result=proc<PFN_vkQueueSubmit2KHR>(*a,Core?"vkQueueSubmit2":"vkQueueSubmit2KHR")(queue,count,submits,fence);}
     if(result==VK_SUCCESS)for(unsigned i=0;i<count;++i)for(unsigned j=0;j<submits[i].commandBufferInfoCount;++j)
         observe_submission(a->device,submits[i].pCommandBufferInfos[j].commandBuffer);
     return result;
 }
 VKAPI_ATTR VkResult VKAPI_CALL layer_submit(VkQueue queue,unsigned count,const VkSubmitInfo* submits,VkFence fence) {
     std::shared_ptr<VulkanDeviceApi> a;
-    {std::lock_guard lock(registry_mutex);const auto q=queues.find(queue);if(q==queues.end())return VK_ERROR_INITIALIZATION_FAILED;a=devices.at(q->second.device).api;}
-    const auto result=proc<PFN_vkQueueSubmit>(*a,"vkQueueSubmit")(queue,count,submits,fence);
+    std::shared_ptr<std::recursive_mutex> gate;
+    {std::lock_guard lock(registry_mutex);const auto q=queues.find(queue);if(q==queues.end())return VK_ERROR_INITIALIZATION_FAILED;
+        a=devices.at(q->second.device).api;gate=q->second.gate;}
+    VkResult result;
+    {std::unique_lock<std::recursive_mutex> lock;if(gate)lock=std::unique_lock(*gate);
+        result=proc<PFN_vkQueueSubmit>(*a,"vkQueueSubmit")(queue,count,submits,fence);}
     if(result==VK_SUCCESS)for(unsigned i=0;i<count;++i)for(unsigned j=0;j<submits[i].commandBufferCount;++j)
         observe_submission(a->device,submits[i].pCommandBuffers[j]);
     return result;
@@ -585,6 +616,8 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_present(VkQueue queue,const VkPresentInfoKH
     vulkan_runtime_frame(a->device,queue);
     const auto host=GetModuleHandleW(L"CheekyFoveatedDLSSHost.dll");
     const auto overlay=host?reinterpret_cast<CheekyVulkanPresentFn>(GetProcAddress(host,"CheekyHost_VulkanPresent")):nullptr;
+    std::unique_lock<std::recursive_mutex> lock;
+    if(q.gate)lock=std::unique_lock(*q.gate);
     if(overlay && chain && (q.flags&VK_QUEUE_GRAPHICS_BIT) && !q.protected_queue) {
         CheekyVulkanPresent p;p.instance=a->instance;p.physical=a->physical;p.device=a->device;p.queue=queue;p.queue_family=q.family;
         p.gipa=a->gipa;p.gdpa=private_device_proc;p.window=chain->window;p.swapchain=info->pSwapchains[index];p.format=chain->format;p.color_space=chain->color_space;p.extent=chain->extent;

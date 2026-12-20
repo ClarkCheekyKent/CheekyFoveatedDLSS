@@ -28,7 +28,7 @@ inline constexpr char live[] = "@live", // The game answers.
     game_dlss[] = "@game_dlss",
     sr[] = "@sr", rr[] = "@rr", // The presets that apply; both if the game has not shown which it uses.
     dx11[] = "@dx11", hdr[] = "@hdr", // Seen now or the last time. Absent: no, or not known.
-    d3d12_dlss[] = "@d3d12_dlss", vulkan_dlss[] = "@vulkan_dlss",
+    d3d12_dlss[] = "@d3d12_dlss", vulkan_dlss[] = "@vulkan_dlss", vulkan_submission[] = "@vulkan_submission",
     uevr[] = "@uevr", // UEVR makes it a VR game.
     afw[] = "@afw", // As above, and UEVR's AFW rendering is on, or may be when the game does not run.
     quad[] = "@quad", // The running game draws separate center views.
@@ -106,9 +106,11 @@ inline constexpr Option periphery_preset[]{{5, L"E (fastest)"}, {10, L"J"}, {11,
 inline constexpr Option multiplier[]{{2, L"2x"}, {3, L"3x"}, {4, L"4x"}};
 inline constexpr Option rr_preset[]{{0, L"Game default"}, {4, L"D"}, {5, L"E"}, {6, L"F"}};
 // Type and interpolation together make one method number; see fg_methods.hpp.
-inline constexpr Option fg_center_type[]{{0, L"DLSS-G", true}, {1, L"DLSS Vectors", true}, {2, L"Optiflow"}, {3, L"Optiflow + Depth", true}};
-inline constexpr Option fg_periphery_type[]{{0, L"DLSS-G", true, [](const Values& v) { return is_on(v, fact::quad_fg); }},
-    {1, L"DLSS Vectors", true}, {2, L"Optiflow"}, {3, L"Optiflow + Depth", true}, {4, L"Previous frame"}};
+inline bool vulkan_headset(const Values& v) { return is_on(v,fact::vulkan_submission); }
+inline constexpr Option fg_center_type[]{{0, L"DLSS-G", true, vulkan_headset}, {1, L"DLSS Vectors", true, vulkan_headset},
+    {2, L"Optiflow"}, {3, L"Optiflow + Depth", true, vulkan_headset}};
+inline constexpr Option fg_periphery_type[]{{0, L"DLSS-G", true, [](const Values& v) { return is_on(v,fact::quad_fg) || vulkan_headset(v); }},
+    {1, L"DLSS Vectors", true, vulkan_headset}, {2, L"Optiflow"}, {3, L"Optiflow + Depth", true, vulkan_headset}, {4, L"Previous frame"}};
 inline constexpr Option fg_interpolation[]{{0, L"Simple warping"}, {1, L"Bidirectional"}, {2, L"Confidence-guided"}, {3, L"Confidence-guided, fast"}};
 inline constexpr Option dlssg_preset[]{{1, L"A"}, {2, L"B"}, {3, L"C (Lite)"}};
 inline constexpr Option flow_speed[]{{0, L"Quality"}, {1, L"Medium"}, {2, L"Fast"}};
@@ -117,7 +119,7 @@ inline constexpr Option refresh[]{{0, L"Automatic"}, {60, L"60 Hz"}, {72, L"72 H
     {120, L"120 Hz"}, {144, L"144 Hz"}, {165, L"165 Hz"}, {180, L"180 Hz"}, {200, L"200 Hz"}, {240, L"240 Hz"}, {360, L"360 Hz"}};
 inline constexpr Option nr_location[]{{2, L"Headset image (Universal)", false, [](const Values& v) { return is_on(v, fact::native_vr); }},
     {1, L"Game, before upscaling", true}, {0, L"Game, after upscaling", true}};
-inline constexpr Option nr_motion[]{{0, L"Optical flow"}, {1, L"Game vectors", true}, {2, L"None"}};
+inline constexpr Option nr_motion[]{{0, L"Optical flow"}, {1, L"Game vectors", true, vulkan_headset}, {2, L"None"}};
 inline constexpr Option nr_depth[]{{0, L"Automatic"}, {1, L"Game depth"}, {2, L"None"}};
 inline constexpr Option packing[]{{0,L"Separate eyes"}, {1,L"Packed stereo"}, {2,L"Packed quad"}};
 inline constexpr Option orientation[]{{0,L"Side by side"}, {1,L"Top / bottom"}};
@@ -199,7 +201,8 @@ inline bool peripheral_sr(V v) { return peripheral_dlss(v) && sr_preset(v); }
 inline bool peripheral_rr(V v) { return peripheral_dlss(v) && rr_preset(v); }
 inline bool not_dx11(V v) { return !is_on(v, fact::dx11); }
 inline bool lower_dlss_hook(V v) { return is_on(v, fact::d3d12_dlss) || (not_dx11(v) && !is_on(v, fact::vulkan_dlss)); }
-inline bool manual_multiplier(V v) { return !is_on(v, "FgAutoMultiplier"); }
+inline bool directx_headset(V v) { return !choices::vulkan_headset(v); }
+inline bool manual_multiplier(V v) { return !is_on(v, "FgAutoMultiplier") || choices::vulkan_headset(v); }
 inline bool quad_fg(V v) { return is_on(v, fact::quad_fg); }
 inline bool not_quad_fg(V v) { return !quad_fg(v); }
 // With separate center views, the outer ones always are the periphery.
@@ -217,7 +220,8 @@ inline bool periphery_shader(V v) { return fg_foveated(v) && cheeky_fg_shader(me
 inline bool center_flow(V v) { return cheeky_fg_optical(method_of(v, "FgCenterMethod")); }
 inline bool periphery_flow(V v) { return fg_foveated(v) && cheeky_fg_optical(method_of(v, "FgPeripheralMethod")); }
 inline bool universal(V v) { return value_of(v, "NrProcessingOrder") == 2; }
-inline bool layouts(V v) { return universal(v) && !quad(v); }
+inline bool layouts(V v) { return universal(v) && !quad(v) && directx_headset(v); }
+inline bool universal_depth(V v) { return universal(v) && directx_headset(v); }
 inline bool packed(V v) { return layouts(v) && value_of(v,"NrPacking") != 0; }
 inline bool four_tiles(V v) { return layouts(v) && value_of(v,"NrPacking") == 2; }
 inline bool game_nr_layouts(V v) { return !universal(v) && !quad(v) && !is_on(v, fact::vulkan_dlss); }
@@ -347,7 +351,7 @@ inline const std::vector<Row>& frame_gen() {
     using namespace parts;
     static const std::vector<Row> rows{
         toggle("FgEnabled", L"Frame generation", L"Adds frames between the game's own. Experimental."),
-        toggle("FgAutoMultiplier", L"Automatic multiplier", L"Moves between 2x and 4x as the load changes."),
+        toggle("FgAutoMultiplier", L"Automatic multiplier", L"Moves between 2x and 4x as the load changes.", shown::directx_headset),
         choice("FgMultiplier", L"Multiplier", choices::multiplier, L"Higher multipliers lower the game's target frame rate.", shown::manual_multiplier),
         heading(L"Center"),
         when(shown::quad_fg, note(L"This game draws separate views for the center. The center settings apply to those, and the periphery settings to the two outer views.")),
@@ -375,9 +379,9 @@ inline const std::vector<Row>& frame_gen() {
         slider("FgFeather", L"Soft edge", 0, .3F, .005F, Unit::percent, L"", shown::fg_own_region),
         with_view(toggle("FgShowBorder", L"Show blue border", L"Outlines the center area in the headset.", shown::fg_foveated)),
         heading(L"Advanced"),
-        choice("FgTargetRefreshHz", L"Headset refresh rate", choices::refresh),
+        choice("FgTargetRefreshHz", L"Headset refresh rate", choices::refresh, L"", shown::directx_headset),
         toggle("FgForceReflexOff", L"Force NVIDIA Reflex off", L"Applies even when frame generation is off."),
-        toggle("FgExtraFrameSlots", L"Extra frame slots", L"Smoother under load; uses more video memory."),
+        toggle("FgExtraFrameSlots", L"Extra frame slots", L"Smoother under load; uses more video memory.", shown::directx_headset),
         heading(L"Debug"),
         choice("FgReleasePoint", L"Start the game's next frame after", choices::release),
         toggle("FgLimitGpuAhead", L"Keep the GPU from falling behind", L"Only when the next frame is never held."),
@@ -399,7 +403,7 @@ inline const std::vector<Row>& dlss5() {
         toggle("NrOpticalShare", L"Share Frame Gen's optical flow", L"Saves GPU work. Its quality is then set on the Frame Gen page.", shown::nr_can_share),
         choice("NrOpticalPreset", L"Optical flow", choices::flow_speed, L"", shown::nr_own_flow),
         choice("NrOpticalPercent", L"Optical flow resolution", choices::quarter, L"", shown::nr_own_flow),
-        needs_game(choice("NrUniversalDepth", L"Depth", choices::nr_depth, L"", shown::universal)),
+        needs_game(choice("NrUniversalDepth", L"Depth", choices::nr_depth, L"", shown::universal_depth)),
         toggle("D3D11D3D12Transport", L"DX11 to DX12 transport", L"Runs the game's DLSS on DX12. DLSS 5 inside the game turns it on by itself.", shown::uevr_dx11),
         heading(L"Look"),
         choice("NrStyle", L"Style", choices::nr_style),

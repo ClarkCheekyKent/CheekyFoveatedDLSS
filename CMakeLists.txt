@@ -119,6 +119,7 @@ add_executable(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan_peripheral.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan_nr.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan_nr_runtime.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan_xr_frames.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/nr_runtime_module.cpp"
 
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/eye_calibration_tests.cpp"

@@ -10,6 +10,7 @@ namespace cheeky::foveated_dlss {
 namespace {
 struct Runtime {
     VulkanNgxCallbacks callbacks;
+    NgxResult (*shutdown)(VkDevice){};
     std::uint64_t generation{};
     NgxResult result{};
     bool initialized{},attempted{};
@@ -31,21 +32,30 @@ bool vulkan_nr_runtime(const VulkanDeviceApi& a,VulkanNgxCallbacks& callbacks,Ng
                 using Init2=NgxResult(*)(unsigned long long,const wchar_t*,VkInstance,VkPhysicalDevice,VkDevice,PFN_vkGetInstanceProcAddr,PFN_vkGetDeviceProcAddr,unsigned,const void*);
                 const auto init=proc<Init>(model.module,"NVSDK_NGX_VULKAN_Init_Ext");
                 const auto init2=proc<Init2>(model.module,"NVSDK_NGX_VULKAN_Init_Ext2");
+                r.shutdown=proc<decltype(r.shutdown)>(model.module,"NVSDK_NGX_VULKAN_Shutdown1");
                 auto& c=r.callbacks;
                 c.create=proc<VulkanNgxCreate>(model.module,"NVSDK_NGX_VULKAN_CreateFeature");
                 c.evaluate=proc<VulkanNgxEvaluate>(model.module,"NVSDK_NGX_VULKAN_EvaluateFeature");
                 c.release=proc<VulkanNgxRelease>(model.module,"NVSDK_NGX_VULKAN_ReleaseFeature");
-                auto allocator=model.module;
-                if(!GetProcAddress(allocator,"NVSDK_NGX_VULKAN_AllocateParameters"))allocator=find_loaded_ngx_core_runtime();
-                if(allocator) {
-                    c.allocate_parameters=proc<decltype(c.allocate_parameters)>(allocator,"NVSDK_NGX_VULKAN_AllocateParameters");
-                    c.destroy_parameters=proc<decltype(c.destroy_parameters)>(allocator,"NVSDK_NGX_VULKAN_DestroyParameters");
-                }
+                const auto use_allocator = [&](HMODULE module) {
+                    if (!module) return false;
+                    const auto allocate = proc<decltype(c.allocate_parameters)>(module,"NVSDK_NGX_VULKAN_AllocateParameters");
+                    const auto destroy = proc<decltype(c.destroy_parameters)>(module,"NVSDK_NGX_VULKAN_DestroyParameters");
+                    if (!allocate || !destroy) return false;
+                    c.allocate_parameters = allocate;
+                    c.destroy_parameters = destroy;
+                    return true;
+                };
+                // A headset-only Vulkan app may never load NGX on its own.
+                if (!use_allocator(model.module) && !use_allocator(find_loaded_ngx_core_runtime()))
+                    use_allocator(load_ngx_core_runtime());
                 if(c.create && c.evaluate && c.release && c.allocate_parameters && c.destroy_parameters) {
                     VulkanNgxScope private_call;
                     if(init2)r.result=init2(0x0876232cULL,model.directory.data(),a.instance,a.physical,a.device,a.gipa,a.gdpa,0x15,nullptr);
                     else if(init)r.result=init(0x0876232cULL,model.directory.data(),a.instance,a.physical,a.device,0x15,nullptr);
                     r.initialized=ngx_succeeded(r.result);
+                } else {
+                    trace_event("Vulkan NR runtime is missing feature or parameter exports");
                 }
                 trace_event("Vulkan NR initialize device=%p result=0x%08X ready=%u",a.device,r.result,r.initialized);
             }
@@ -53,7 +63,17 @@ bool vulkan_nr_runtime(const VulkanDeviceApi& a,VulkanNgxCallbacks& callbacks,Ng
         result=r.result;if(r.initialized)callbacks=r.callbacks;return r.initialized;
     }catch(...){result=0xBAD00001U;return false;}
 }
-void vulkan_nr_release_device(VkDevice d) noexcept {std::lock_guard lock(mutex);runtimes.erase(d);}
+void vulkan_nr_release_device(VkDevice device) noexcept {
+    std::lock_guard lock(mutex);
+    const auto runtime = runtimes.find(device);
+    if (runtime == runtimes.end()) return;
+    if (runtime->second.initialized && runtime->second.shutdown) {
+        VulkanNgxScope private_call;
+        const auto result = runtime->second.shutdown(device);
+        trace_event("Vulkan NR shutdown device=%p result=0x%08X",device,result);
+    }
+    runtimes.erase(runtime);
+}
 bool vulkan_nr_extensions(std::vector<std::string>& extensions,VkInstance instance,VkPhysicalDevice physical) noexcept {
     try {
         const auto model=load_nr_runtime_module();if(!model.module)return false;

@@ -130,6 +130,12 @@ struct View {
         shown[fact::dx11] = facts.dx11 == Seen::yes;
         shown[fact::d3d12_dlss] = status.d3d12_dlss;
         shown[fact::vulkan_dlss] = status.vulkan_dlss;
+        shown[fact::vulkan_submission] = status.vulkan_submission;
+        if (status.vulkan_submission) {
+            for (const auto* key : {"FgCenterMethod","FgPeripheralMethod"})
+                shown[key] = cheeky_fg_without_game(method_of(shown,key));
+            if (value_of(shown,"NrUniversalMotion") == 1) shown["NrUniversalMotion"] = 0;
+        }
         shown[fact::hdr] = facts.hdr == Seen::yes;
         shown[fact::uevr] = facts.uevr || status.uevr;
         shown[fact::afw] = facts.dx11 != Seen::yes && (status.reachable ? status.afw_possible : facts.uevr);

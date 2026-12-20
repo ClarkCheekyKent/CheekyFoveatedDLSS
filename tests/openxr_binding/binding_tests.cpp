@@ -1240,6 +1240,7 @@ void diagnostic_lifetime_test() {
 #include "stereo_alignment_validation.hpp"
 #include "submission_diagnostics_validation.hpp"
 #include "color_scale_bias_validation.hpp"
+#include "vulkan_frames_validation.hpp"
 
 void fixed_fov_padding_regressions() {
     using namespace shader11_fixture;
@@ -1675,6 +1676,7 @@ void fov_crop_validation() {
 int main(int argc,char** argv) {
     std::cout.setf(std::ios::unitbuf);
     try {
+        if(argc>1&&std::string(argv[1])=="--vulkan-frames") {vulkan_frames_fixture::run();return 0;}
         if(argc>1&&std::string(argv[1])=="--openxr-stereo-alignment") {stereo_alignment_validation();return 0;}
         if(argc>1&&std::string(argv[1])=="--fov-crop") {fov_crop_validation();return 0;}
         if(argc==1) fov_crop_validation();

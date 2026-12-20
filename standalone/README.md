@@ -182,7 +182,7 @@ for Pimax eye tracking, its existing PVR session; see
 
 Cheeky shares its Frame Gen processing and OpenXR presenter across OpenXR games
 and UEVR. Run the matching `CheekyCompanionSetup.exe`, restart the game, and use a
-**D3D11 or D3D12 OpenXR stereo** session. In F8, open **Frame Gen** and enable
+**OpenXR stereo** session. In F8, open **Frame Gen** and enable
 **Frame generation**, which starts off. The default methods use optical flow from the eye images.
 DLSS-G and other guide-based methods read the game's DLSS depth or motion vectors.
 
@@ -207,9 +207,18 @@ measured unique output FPS and GPU timings use the shared presenter diagnostics.
 The presenter never resubmits unchanged frames. Content age is measured at
 OpenXR submission, not at physical display or as GPU rendering cost.
 
-DLSS-G requires the same NVIDIA capability as UEVR. FG presentation is limited
-to supported DirectX OpenXR sessions with both eyes submitted each frame.
-A game that supplies a different guide layout may remain on native frames.
+DLSS-G requires the same NVIDIA capability as UEVR. Both eyes must be submitted
+each frame. A game that supplies a different guide layout may remain on native
+frames.
+
+Vulkan OpenXR stereo supports optical-flow Frame Gen at fixed 2×, 3×, or 4×,
+and **Headset image (Universal)** DLSS 5. Universal DLSS 5 runs the Vulkan
+model on a focus area with optical or zero motion and flat depth. The presenter
+supports single-sample color swapchains and uses native cadence for intervals
+where the app already has its next runtime wait in progress. Vulkan sessions
+use optical-flow alternatives for saved Frame Gen methods that need game guides.
+The Vulkan GPU and mocked OpenXR presentation checks can run without a headset
+with `CheekyTests --vulkan` and `CheekyOpenXRBindingTests --vulkan-frames`.
 
 ## Loader behavior and current limits
 

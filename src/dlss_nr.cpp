@@ -1813,7 +1813,11 @@ DlssNrSnapshot dlss_nr_snapshot() noexcept {
     }
     if (u.requested) {
         snapshot.processing_order = NrProcessingOrder::universal;
-        if (!u.layer_reporting || (!u.evaluated[0] && !u.evaluated[1])) {
+        if (u.layer_reporting && u.evaluated[0] && u.evaluated[1]) {
+            snapshot.route = DlssNrRoute::universal;
+            snapshot.state = DlssNrState::active;
+            snapshot.skip_reason = nullptr;
+        } else if (!u.layer_reporting || (!u.evaluated[0] && !u.evaluated[1])) {
             if (snapshot.route != DlssNrRoute::universal || !u.layer_reporting) snapshot.state = DlssNrState::waiting;
             if (u.reason) snapshot.skip_reason = u.reason;
         }

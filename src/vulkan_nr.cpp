@@ -43,8 +43,10 @@ bool vulkan_nr(const VulkanDeviceApi& a,VkCommandBuffer cmd,const DlssFrameContr
     VulkanNrPipelines& pipelines,VulkanNrSlot& slot,VulkanNrHistory& history,const VulkanNgxCallbacks& callbacks,NgxResult& result) {
     slot.produced=false;
     const bool before=settings.nr_processing_order==NrProcessingOrder::before_upscaling;
+    const bool headset=settings.nr_processing_order==NrProcessingOrder::universal;
     const auto size=dlss_nr_processing_resolution(settings.nr_processing_order,c.render_width,c.render_height,c.output_width,c.output_height);
-    const bool fixed_nr = nr_eye_tracking_disabled(settings);
+    // The headset presenter has already chosen the fixed or tracked center.
+    const bool fixed_nr = !headset && nr_eye_tracking_disabled(settings);
     const auto region=calculate_region(settings,size.width,size.height,fixed_nr ? nullptr : crop,c.render_width,c.render_height,
         fixed_nr ? nullptr : center);
     const unsigned w=scaled_extent(region.width,settings.nr_working_scale),h=scaled_extent(region.height,settings.nr_working_scale);
@@ -129,9 +131,14 @@ bool vulkan_nr(const VulkanDeviceApi& a,VkCommandBuffer cmd,const DlssFrameContr
         if(reset)ox=oy=0;
         ox+=dlss_nr_jitter_delta(history.jitter_x,jitter_x,before,(c.create_flags&8U)!=0,reset,settings.nr_motion_scale_x_multiplier)*size.width/region.width;
         oy+=dlss_nr_jitter_delta(history.jitter_y,jitter_y,before,(c.create_flags&8U)!=0,reset,settings.nr_motion_scale_y_multiplier)*size.height/region.height;
+        // Headset optical flow and synthetic depth have their own resolutions.
+        const auto& motion_image = motion.resource.image;
+        const auto& depth_image = depth.resource.image;
         const NrGuideConstants guides{{w,h},{region.base_x,region.base_y},{region.width,region.height},{size.width,size.height},
-            {c.motion_vectors_low_res?c.render_width:c.output_width,c.motion_vectors_low_res?c.render_height:c.output_height},
-            {c.render_width,c.render_height},{float(c.mv_base_x),float(c.mv_base_y)},{float(c.depth_base_x),float(c.depth_base_y)},
+            {headset?motion_image.width:c.motion_vectors_low_res?c.render_width:c.output_width,
+             headset?motion_image.height:c.motion_vectors_low_res?c.render_height:c.output_height},
+            {headset?depth_image.width:c.render_width,headset?depth_image.height:c.render_height},
+            {float(c.mv_base_x),float(c.mv_base_y)},{float(c.depth_base_x),float(c.depth_base_y)},
             {scale_x*size.width/region.width,scale_y*size.height/region.height},{ox,oy}};
         const VkImageView guide_inputs[]={motion.resource.image.view,depth.resource.image.view};
         const VkImageView guide_outputs[]={slot.motion.ngx.resource.image.view,slot.depth.ngx.resource.image.view};

@@ -1360,6 +1360,14 @@ extern "C" __declspec(dllexport) bool CheekyUEVR_Snapshot(char* output, std::uin
     return CheekyRuntime_Snapshot(output, capacity);
 }
 
+static std::atomic<std::uint64_t> last_vulkan_game_frame{};
+
 extern "C" __declspec(dllexport) void CheekyRuntime_VulkanFrame(void* device, void* queue) {
+    if (device) last_vulkan_game_frame.store(GetTickCount64(), std::memory_order_relaxed);
     CheekyRuntime_Tick(active_attachment.load(), 2, device, queue);
+}
+extern "C" __declspec(dllexport) void CheekyRuntime_VulkanXRFrame(void* device,void* queue) {
+    const auto last=last_vulkan_game_frame.load(std::memory_order_relaxed);
+    if (!last || GetTickCount64()-last >= 1000)
+        CheekyRuntime_OpenXRTick(active_attachment.load(),2,device,queue);
 }

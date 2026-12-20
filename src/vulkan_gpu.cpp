@@ -15,14 +15,16 @@ bool allocate(const VulkanDeviceApi& a, VkMemoryRequirements r, VkMemoryProperty
     return false;
 }
 }
-bool VulkanImage::create(const VulkanDeviceApi& a,unsigned w,unsigned h,VkFormat format) {
-    if (ngx.resource.image.image && ngx.resource.image.width==w && ngx.resource.image.height==h && ngx.resource.image.format==format) return true;
+bool VulkanImage::create(const VulkanDeviceApi& a,unsigned w,unsigned h,VkFormat format,VkImageUsageFlags extra) {
+    if (ngx.resource.image.view && array_view && ngx.resource.image.width==w && ngx.resource.image.height==h &&
+        ngx.resource.image.format==format && extra_usage==extra) return true;
     destroy(a);
+    extra_usage=extra;
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.imageType=VK_IMAGE_TYPE_2D; info.format=format; info.extent={w,h,1};
     info.mipLevels=1; info.arrayLayers=1; info.samples=VK_SAMPLE_COUNT_1_BIT;
     info.tiling=VK_IMAGE_TILING_OPTIMAL;
-    info.usage=VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    info.usage=VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|extra;
     auto& image=ngx.resource.image;
     image.width=w; image.height=h; image.format=format;
     image.range={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}; ngx.read_write=true;
