@@ -71,8 +71,9 @@ template<unsigned I> NgxResult evaluate(VkCommandBuffer cmd,const NgxHandle* han
             if(!try_get_ngx_integer_bits(p,"PerfQualityValue",value))parameters.Set("PerfQualityValue",feature.quality);
             DlssFrameContract frame{};NgxResult result{};
             if(read_ngx_frame_contract(&parameters,reinterpret_cast<std::uintptr_t>(handle),feature.type,frame)) {
-                if (!evaluate_vulkan_backend(cmd,&parameters,frame,current_settings(),route.callbacks,result,handle,callback))
-                    result=route.callbacks.evaluate(cmd,handle,p,callback);
+                const auto settings=current_settings();
+                if (!evaluate_vulkan_backend(cmd,&parameters,frame,settings,route.callbacks,result,handle,callback))
+                    result=evaluate_vulkan_game_sr(cmd,handle,p,callback,route.callbacks,frame,!settings.enabled);
                 if (ngx_succeeded(result)) vulkan_calibration_stamp(cmd,&parameters,frame);
                 return result;
             }

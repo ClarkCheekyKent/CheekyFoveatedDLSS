@@ -41,6 +41,7 @@ std::mutex hook_mutex;
 std::vector<OpenVRVtableHook> vtable_hooks;
 std::vector<HMODULE> retained_modules;
 std::atomic<bool> stopping{};
+std::atomic<unsigned> submission_graphics_api{};
 std::atomic<bool> late_recovery_enabled{};
 ULONGLONG next_recovery_check{}; // hook_mutex
 bool recovery_token_valid{}, recovery_reshade_reported{};
@@ -62,6 +63,7 @@ using Retired = decltype(submitted);
 std::uint64_t qpc() { LARGE_INTEGER n{}; QueryPerformanceCounter(&n); return static_cast<std::uint64_t>(n.QuadPart); }
 void clear_state(Retired& retired) {
     snapshot={}; retired.swap(submitted); ++generation; simulation_start=0;
+    submission_graphics_api.store(0);
 }
 void shutdown_hook() {
     // Exclude runtime queries without holding our mutex across runtime cleanup,
@@ -203,6 +205,11 @@ void observe_submit(vr::EVREye eye,const vr::Texture_t* texture,const vr::VRText
         openvr_bounds(b.vMin,b.vMax,height,view.image_rect_y,view.image_rect_height);
     std::lock_guard lock(state_mutex);
     if (runtime_stopping) return;
+    if (result==vr::VRCompositorError_None && texture && texture->handle) {
+        const unsigned api=texture->eType==vr::TextureType_DirectX ? 11 :
+            texture->eType==vr::TextureType_DirectX12 ? 12 : texture->eType==vr::TextureType_Vulkan ? 100 : 0;
+        submission_graphics_api.store(api);
+    }
     auto& history=submitted[eye];
     if (!valid) { if (!history.empty()) { retired.swap(history); ++generation; } return; }
     view.structure_size=sizeof(view); view.view_index=eye;
@@ -453,6 +460,9 @@ void stop_openvr_hooks() noexcept {
     clear_state(retired);
     // Trampolines are removed by the shared MinHook owner immediately after this.
     // Retain target modules through that teardown; process exit releases them.
+}
+unsigned openvr_submission_graphics_api() noexcept {
+    return submission_graphics_api.load();
 }
 bool read_openvr_gaze(const Settings& settings,IUnknown* resource,CheekyGazeSnapshotV1& output,std::uint64_t native_identity) noexcept {
     std::lock_guard lock(state_mutex);

@@ -855,6 +855,17 @@ void age_retired_chains(XrSession session,bool all) noexcept {
 std::mutex menu_mutex;
 std::unordered_map<XrInstance, InstanceState> instances;
 std::unordered_map<XrSession, SessionState> sessions;
+std::atomic<unsigned> submission_graphics_api{};
+
+// Called under state_mutex. A running session's binding determines the API
+// used to hand swapchain images to the OpenXR runtime.
+void publish_submission_graphics_api_locked() noexcept {
+    const SessionState* active{};
+    for (const auto& [_, session] : sessions)
+        if (session.running && session.graphics_api && (!active || session.generation > active->generation))
+            active = &session;
+    submission_graphics_api.store(active ? active->graphics_api : 0);
+}
 std::unordered_map<XrSwapchain, SwapchainState> swapchains;
 // At the app's frame calls: forward held releases once the session stops
 // holding them (FG off, presenter replaced), and any held longer than 30 ms.
@@ -3259,6 +3270,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
         }
         std::erase_if(frame_spaces,[&](const auto& entry){return entry.second->instance==instance;});
         instances.erase(iterator);
+        publish_submission_graphics_api_locked();
         publish_snapshot_locked(nullptr);
     }
     for(auto& presenter:retired_presenters)presenter->invalidate_temporal();
@@ -3543,6 +3555,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
         retired_output=std::move(session_it->second.quad_output);
         std::erase_if(frame_spaces,[&](const auto& entry){return entry.second->session==session;});
         sessions.erase(session_it);
+        publish_submission_graphics_api_locked();
         for (auto iterator = swapchains.begin(); iterator != swapchains.end();) {
             if (iterator->second.session == session) {
                 iterator = swapchains.erase(iterator);
@@ -3725,6 +3738,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginSession(
             iterator->second.fg_requested=false;
             iterator->second.fg_state=CheekyFgState::off;
             iterator->second.running = true;
+            publish_submission_graphics_api_locked();
             iterator->second.native_waits_pending = 0;
             iterator->second.native_frame_begun = false;
             iterator->second.last_fallback_sync_time = 0;
@@ -3777,6 +3791,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndSession(
         session_state.native_waits_pending=0;
         session_state.native_frame_begun=false;
         session_state.running = false;
+        publish_submission_graphics_api_locked();
         session_state.quad_capture_fovs.clear();
         session_state.action_active = false;
         session_state.gaze_valid = false;
@@ -5339,6 +5354,10 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyFG_ObserveShaderD3D11V1(cons
         return presenter&&presenter->native11&&presenter->native11->observe(source);
     }catch(...){return false;}
 }
+extern "C" __declspec(dllexport) unsigned __cdecl CheekyOpenXR_GetSubmissionApiV1() noexcept {
+    return submission_graphics_api.load();
+}
+
 extern "C" __declspec(dllexport) bool __cdecl CheekyFG_GetStatus(CheekyFgStatus* out) noexcept {
     if (!out || out->abi!=CHEEKY_FG_CONTROL_ABI || out->size!=sizeof(*out)) return false;
     CheekyFgStatus status;

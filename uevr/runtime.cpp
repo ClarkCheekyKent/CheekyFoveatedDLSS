@@ -1,4 +1,5 @@
 #include "vulkan_backend.hpp"
+#include "vulkan_observer.hpp"
 #include "runtime_api.hpp"
 #include "settings_io.hpp"
 #include "dlss_files.hpp"
@@ -58,6 +59,7 @@ struct State {
     bool started{}, graphics_ready{}, failed{};
     bool overlay_hotkey_down{};
     std::uint32_t renderer{};
+    std::uint32_t game_renderer{UINT32_MAX};
     CheekyRuntimeHost host{CheekyRuntimeHost::uevr};
     void* observed_device{};
     void* observed_queue{};
@@ -272,10 +274,26 @@ std::string snapshot_locked(State& s) {
     if(auto self=GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll"))
         if(auto query=reinterpret_cast<CheekyFgCaptureHealthFn>(GetProcAddress(self,"CheekyFG_GetCaptureHealth")))query(&fg_capture);
     auto crop_preview = cheeky::fov_crop::PreviewStatus::waiting;
+    unsigned submission_api{};
     if (const auto layer = GetModuleHandleW(L"CheekyOpenXRLayer.dll")) {
         const auto query = reinterpret_cast<cheeky::fov_crop::GetPreviewStatusV1>(GetProcAddress(layer, "CheekyFovCrop_GetPreviewStatusV1"));
         if (query) crop_preview = query();
+        const auto submission = reinterpret_cast<unsigned (*)() noexcept>(GetProcAddress(layer, "CheekyOpenXR_GetSubmissionApiV1"));
+        if (submission) submission_api = submission();
     }
+    if (!submission_api) submission_api = openvr_submission_graphics_api();
+    if (!submission_api) submission_api = libovr_submission_graphics_api();
+    const auto game_dlss = game_dlss_json(s);
+    auto game_renderer = s.game_renderer;
+    if (game_renderer == UINT32_MAX) {
+        // Some headset-only hosts never see a desktop Present. The game's
+        // observed DLSS API can identify the renderer independently of XR.
+        if (s.game_dlss_apis == 1U) game_renderer = 0;
+        if (s.game_dlss_apis == 2U) game_renderer = 1;
+        if (s.game_dlss_apis == 4U) game_renderer = 2;
+    }
+    const char* render_name = game_renderer == 0 ? "DX11" : game_renderer == 1 ? "DX12" : game_renderer == 2 ? "Vulkan" : "";
+    const char* submission_name = submission_api == 11 ? "DX11" : submission_api == 12 ? "DX12" : submission_api == 100 ? "Vulkan" : "";
     out << "{\"protocol\":1,\"version\":\"" CHEEKY_VERSION "-" << host_id(s.host)
         << "\",\"host\":\"" << host_id(s.host)
         << "\",\"host_supports_afw_projection\":" << (s.host == CheekyRuntimeHost::uevr)
@@ -285,7 +303,8 @@ std::string snapshot_locked(State& s) {
         << ",\"attached\":" << adapter_attached.load() << ",\"ready\":" << (s.started && s.graphics_ready)
         << ",\"processing\":" << current_settings().enabled
         << ",\"fov_crop_preview\":" << static_cast<unsigned>(crop_preview)
-        << ",\"renderer\":" << s.renderer << ",\"message\":\"" << json_escape(s.message)
+        << ",\"renderer\":" << s.renderer << ",\"render_api\":\"" << render_name
+        << "\",\"submission_api\":\"" << submission_name << "\",\"message\":\"" << json_escape(s.message)
         << "\",\"settings\":" << settings_json(configured_settings())
         << ",\"setting_groups\":" << setting_groups_json();
     out << ",\"reflex_override\":{\"requested\":" << reflex_override::requested.load()
@@ -497,7 +516,7 @@ std::string snapshot_locked(State& s) {
         << ",\"options_seen\":" << attach.streamline_options_seen
         << ",\"native_fallback\":" << attach.streamline_native_fallback
         << ",\"fallback_calls\":" << attach.streamline_fallback_calls << '}'
-        << ",\"game_dlss\":" << game_dlss_json(s)
+        << ",\"game_dlss\":" << game_dlss
         << ",\"observer\":{\"ready\":" << observer.ready << ",\"submissions\":" << observer.submissions
         << ",\"copies\":" << observer.copies << ",\"resets\":" << observer.resets << ",\"destroyed\":" << observer.destroyed << '}'
         << ",\"gaze\":{\"layer\":" << gaze.layer_present << ",\"abi\":" << gaze.abi_compatible
@@ -595,8 +614,16 @@ std::string snapshot_locked(State& s) {
             << ",\"output_x\":" << d.passed_crop.output_base_x << ",\"output_y\":" << d.passed_crop.output_base_y << "}}";
     }
     const auto vk = vulkan_backend_status();
+    const auto vk_timing = vulkan_gpu_timings();
+    const auto& game_sr = vk_timing[static_cast<std::size_t>(VulkanGpuPass::game_sr)];
+    const auto& foveated_sr = vk_timing[static_cast<std::size_t>(VulkanGpuPass::foveated_sr)];
     out << "],\"vulkan\":{\"state\":\"" << json_escape(vk.reason)
-        << "\",\"evaluations\":" << vk.calls << ",\"active\":" << vk.active
+        << "\",\"last_bypass_reason\":\"" << json_escape(vk.last_bypass_reason)
+        << "\",\"game_sr_ms\":" << game_sr.ms << ",\"foveated_sr_ms\":" << foveated_sr.ms
+        << ",\"sr_comparable\":" << (game_sr.ms > 0 && foveated_sr.ms > 0 && game_sr.workload == foveated_sr.workload)
+        << ",\"nr_before_ms\":" << vk_timing[static_cast<std::size_t>(VulkanGpuPass::nr_before)].ms
+        << ",\"nr_after_ms\":" << vk_timing[static_cast<std::size_t>(VulkanGpuPass::nr_after)].ms
+        << ",\"evaluations\":" << vk.calls << ",\"active\":" << vk.active
         << ",\"passthrough\":" << vk.passthrough << ",\"failed\":" << vk.failed
         << ",\"result\":" << vk.last_result << ",\"input_width\":" << vk.input_width
         << ",\"input_height\":" << vk.input_height << ",\"output_width\":" << vk.output_width
@@ -854,6 +881,7 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeSta
             log_warning("Resident runtime cannot change host or configuration directory; restart the game");
             return false;
         }
+        s.game_renderer = input->device ? input->renderer : UINT32_MAX;
         if (!s.started) {
             set_processing_allowed(false);
             s.host = input->host;
@@ -1030,12 +1058,13 @@ extern "C" __declspec(dllexport) bool __cdecl CheekyPerformanceOverlay_GetLoadV1
         return true;
     } catch (...) { return false; }
 }
-extern "C" __declspec(dllexport) void CheekyRuntime_Tick(std::uint64_t attachment, std::uint32_t renderer, void* device, void* queue) {
+static void runtime_tick(std::uint64_t attachment, std::uint32_t renderer, void* device, void* queue, bool openxr) {
     try {
         if (!adapter_attached.load() || attachment != active_attachment.load()) return;
         auto& s = state(); std::lock_guard lock(s.mutex);
         if (!attachment || !adapter_attached.load() || attachment != active_attachment.load()) return;
         configure_graphics(s, renderer, device, queue);
+        if (!openxr && device && renderer <= 2) s.game_renderer = renderer;
         fg_set_uevr_queue(renderer == 1 ? static_cast<ID3D12CommandQueue*>(queue) : nullptr);
         if(!fg_requires_d3d12(current_settings()))retire_d3d11_fg_transport();
         if (!s.graphics_ready || renderer != 1) {
@@ -1136,6 +1165,12 @@ extern "C" __declspec(dllexport) void CheekyRuntime_Tick(std::uint64_t attachmen
         }
         s.overlay_hotkey_down = overlay_down;
     } catch (...) { set_processing_allowed(false); }
+}
+extern "C" __declspec(dllexport) void CheekyRuntime_Tick(std::uint64_t attachment, std::uint32_t renderer, void* device, void* queue) {
+    runtime_tick(attachment, renderer, device, queue, false);
+}
+extern "C" __declspec(dllexport) void CheekyRuntime_OpenXRTick(std::uint64_t attachment, std::uint32_t renderer, void* device, void* queue) {
+    runtime_tick(attachment, renderer, device, queue, true);
 }
 extern "C" __declspec(dllexport) void CheekyUEVR_Tick(std::uint64_t attachment, std::uint32_t renderer, void* device, void* queue) {
     CheekyRuntime_Tick(attachment, renderer, device, queue);

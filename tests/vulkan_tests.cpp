@@ -216,7 +216,7 @@ int run_vulkan_tests(bool real, bool integration) {
         const auto observed=integration?gd:CheekyVkGetDeviceProcAddr;
         VkQueue queue{};reinterpret_cast<PFN_vkGetDeviceQueue>(observed(device,"vkGetDeviceQueue"))(device,family,0,&queue);
         VkCommandPool pool{};VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};pci.queueFamilyIndex=family;pci.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-        require(load<PFN_vkCreateCommandPool>("vkCreateCommandPool")(device,&pci,nullptr,&pool)==VK_SUCCESS,"command pool");
+        require(reinterpret_cast<PFN_vkCreateCommandPool>(observed(device,"vkCreateCommandPool"))(device,&pci,nullptr,&pool)==VK_SUCCESS,"command pool");
         VkCommandBuffer cmd{};VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};cai.commandPool=pool;cai.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;cai.commandBufferCount=1;
         require(reinterpret_cast<PFN_vkAllocateCommandBuffers>(observed(device,"vkAllocateCommandBuffers"))(device,&cai,&cmd)==VK_SUCCESS,"command buffer");
         VulkanNgxCallbacks real_sr{},real_nr{};
@@ -339,6 +339,16 @@ int run_vulkan_tests(bool real, bool integration) {
             }
             api.UnmapMemory(device,memory);
         }
+        if(!integration && props[family].timestampValidBits) {
+            const auto gpu=vulkan_gpu_timings();
+            const auto sample=[&](VulkanGpuPass pass) {return gpu[static_cast<std::size_t>(pass)];};
+            const auto sr=sample(VulkanGpuPass::foveated_sr), game=sample(VulkanGpuPass::game_sr);
+            const auto before=sample(VulkanGpuPass::nr_before), after=sample(VulkanGpuPass::nr_after);
+            require(sr.ms>0 && before.ms>0 && after.ms>0,"expected GPU timestamps from completed Vulkan SR and NR work");
+            if(!real) require(game.ms>0 && game.workload==sr.workload,"game and foveated SR timings must cover matching workloads");
+            std::printf("PASS GPU timestamps (ms): game SR %.4f, foveated SR %.4f, NR before %.4f, NR after %.4f\n",
+                game.ms,sr.ms,before.ms,after.ms);
+        }
         if(!real)require(creations==8 && evaluations==11 && nr_evaluations==3 && peripheral_evaluations==2,"feature cache or pass count mismatch");
         expect_packed_creation=false;expected_history_reset=-1;
         if(!real) {
@@ -363,6 +373,12 @@ int run_vulkan_tests(bool real, bool integration) {
                 const bool handled=evaluate_vulkan_backend(recording,&p,contract,fixed,callbacks,result);
                 if(!handled)std::printf("Rotation frame %u: %s\n",frame,vulkan_backend_status().reason);
                 require(handled,"mono command rotation bypassed Cheeky");
+                if(frame==16) {
+                    const auto status=vulkan_backend_status();
+                    require(std::string_view(status.reason)=="Native Vulkan foveated DLSS active" &&
+                        std::string_view(status.last_bypass_reason)=="Invalid Vulkan motion-vector crop",
+                        "a successful Vulkan call must preserve the last bypass reason");
+                }
                 vulkan_barrier(api,recording,output.ngx.resource.image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
                 VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={output_size,output_size,1};
                 load<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(recording,output.ngx.resource.image.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,readback,1,&copy);
@@ -391,7 +407,7 @@ int run_vulkan_tests(bool real, bool integration) {
         for(auto* image:{&color,&depth,&motion,&output})image->destroy(api);
         api.DestroyBuffer(device,readback,nullptr);api.FreeMemory(device,memory,nullptr);
         std::puts("Test destroying command pool");
-        load<PFN_vkDestroyCommandPool>("vkDestroyCommandPool")(device,pool,nullptr);
+        reinterpret_cast<PFN_vkDestroyCommandPool>(observed(device,"vkDestroyCommandPool"))(device,pool,nullptr);
         if(real) {
             // The driver-core export has a result out-parameter; it is not the
             // one-argument public SDK entry point with the same export name.

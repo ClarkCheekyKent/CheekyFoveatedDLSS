@@ -41,7 +41,7 @@ std::atomic<ULONGLONG> last_present{};
 bool openxr_ticking{}; // frame_mutex
 bool vulkan_renderer{}, headset_menu_only{}; // Published before started.
 std::uint64_t attachment{};
-CheekyRuntimeTickFn runtime_tick{};
+CheekyRuntimeTickFn runtime_tick{}, openxr_tick{};
 CheekyRuntimeCommandFn runtime_command{};
 CheekyRuntimeSnapshotFn runtime_snapshot{}, runtime_watch{};
 CheekyRuntimeDetachFn runtime_detach{};
@@ -386,6 +386,7 @@ bool start_host(std::uint32_t host,bool vulkan,const wchar_t* config_directory=n
             !load(runtime,"CheekyRuntime_Command",runtime_command) || !load(runtime,"CheekyRuntime_Snapshot",runtime_snapshot) ||
             !load(runtime,"CheekyRuntime_Detach",runtime_detach)) { resolve.end("win32",GetLastError()); log_host("Runtime missing or API incompatible"); return false; }
         load(runtime,"CheekyRuntime_Watch",runtime_watch);
+        if (!load(runtime,"CheekyRuntime_OpenXRTick",openxr_tick)) openxr_tick = runtime_tick;
         if (headset_menu11) {
             using ObserverActive = bool (*)();
             ObserverActive active{};
@@ -439,7 +440,7 @@ extern "C" __declspec(dllexport) void CheekyHost_OpenXRGraphics(std::uint32_t re
         std::unique_lock lock(frame_mutex,std::defer_lock);
         if (!device) {
             lock.lock();
-            if (openxr_ticking) runtime_tick(attachment,renderer,nullptr,nullptr);
+            if (openxr_ticking) openxr_tick(attachment,renderer,nullptr,nullptr);
             openxr_ticking=false;
             if (headset_menu_only) cheeky::standalone::overlay_openxr_menu11(nullptr, nullptr, nullptr, {});
             return;
@@ -451,7 +452,7 @@ extern "C" __declspec(dllexport) void CheekyHost_OpenXRGraphics(std::uint32_t re
         if (presented && GetTickCount64()-presented<1000) return;
         if (!openxr_ticking) log_host("No desktop presentation; using the OpenXR session's graphics device");
         openxr_ticking=true;
-        runtime_tick(attachment,renderer,device,queue);
+        openxr_tick(attachment,renderer,device,queue);
     } catch (...) { log_host("OpenXR frame callback failed; game presentation continues"); }
 }
 extern "C" __declspec(dllexport) void __cdecl CheekyOpenXRMenuLogDiagnostic(const char* message) noexcept {

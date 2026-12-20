@@ -39,6 +39,8 @@ XrResult XRAPI_CALL mock_get(XrInstance, const char* name, PFN_xrVoidFunction* o
     FN("xrDestroyInstance", [](XrInstance) { return XR_SUCCESS; });
     FN("xrCreateSession", [](XrInstance, const XrSessionCreateInfo*, XrSession* s) { *s = reinterpret_cast<XrSession>(std::uintptr_t{2}); return XR_SUCCESS; });
     FN("xrDestroySession", [](XrSession) { return XR_SUCCESS; });
+    FN("xrBeginSession", [](XrSession, const XrSessionBeginInfo*) { return XR_SUCCESS; });
+    FN("xrEndSession", [](XrSession) { return XR_SUCCESS; });
     FN("xrEndFrame", [](XrSession, const XrFrameEndInfo*) { return XR_SUCCESS; });
 #undef FN
     return XR_ERROR_FUNCTION_UNSUPPORTED;
@@ -417,13 +419,25 @@ void run_layer_host_test(const std::filesystem::path& bin, const std::filesystem
     session_info.next = dx11 ? static_cast<const void*>(&binding11) : &binding12;
     const auto create_session = call(instance, "xrCreateSession", PFN_xrCreateSession{});
     const auto destroy_session = call(instance, "xrDestroySession", PFN_xrDestroySession{});
+    const auto begin_session = call(instance, "xrBeginSession", PFN_xrBeginSession{});
+    const auto end_session = call(instance, "xrEndSession", PFN_xrEndSession{});
     const auto end_frame = call(instance, "xrEndFrame", PFN_xrEndFrame{});
+    XrSessionBeginInfo begin_info{XR_TYPE_SESSION_BEGIN_INFO};
+    begin_info.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    const std::string submission = dx11 ? R"("submission_api":"DX11")" : R"("submission_api":"DX12")";
+    const std::string renderer = dx11 ? R"("render_api":"DX11")" : R"("render_api":"DX12")";
     const XrFrameEndInfo frame{XR_TYPE_FRAME_END_INFO};
     XrSession session{};
     require(create_session(instance, &session_info, &session) == XR_SUCCESS && ready(), "A session is enough without a desktop window");
+    require(begin_session(session, &begin_info) == XR_SUCCESS, "Begin the OpenXR session");
     require(end_frame(session, &frame) == XR_SUCCESS && ready(), "Submitted frames keep processing ready");
-    require(destroy_session(session) == XR_SUCCESS && !ready(), "Ending the session pauses processing");
-    require(create_session(instance, &session_info, &session) == XR_SUCCESS && ready(), "A new session resumes processing");
+    require(state().find(submission) != std::string::npos && state().find(R"("render_api":"")") != std::string::npos,
+        "The headset device supplies only the headset submission API");
+    require(end_session(session) == XR_SUCCESS && state().find(R"("submission_api":"")") != std::string::npos,
+        "Ending the session clears the headset submission API");
+    require(destroy_session(session) == XR_SUCCESS && !ready(), "Destroying the session pauses processing");
+    require(create_session(instance, &session_info, &session) == XR_SUCCESS && ready() &&
+        begin_session(session, &begin_info) == XR_SUCCESS, "A new session resumes processing");
 
     // A desktop window that appears later takes over, then keeps running alone.
     const auto window = CreateWindowExW(0, L"STATIC", L"Cheeky layer host test", WS_POPUP, 0, 0, 320, 240, nullptr, nullptr, nullptr, nullptr);
@@ -432,7 +446,10 @@ void run_layer_host_test(const std::filesystem::path& bin, const std::filesystem
     ComPtr<IDXGISwapChain1> chain;
     require(window && SUCCEEDED(factory->CreateSwapChainForHwnd(dx11 ? static_cast<IUnknown*>(d11.Get()) : queue.Get(), window, &desc, nullptr, nullptr, &chain)), "Desktop swap chain");
     require(SUCCEEDED(chain->Present(0, 0)) && end_frame(session, &frame) == XR_SUCCESS && ready(), "Desktop presentation and OpenXR frames coexist");
-    require(destroy_session(session) == XR_SUCCESS && ready(), "A presenting desktop window outlives the session");
+    require(state().find(renderer) != std::string::npos && state().find(submission) != std::string::npos,
+        "Desktop presentation supplies the render API while OpenXR supplies the submission API");
+    require(destroy_session(session) == XR_SUCCESS && ready() && state().find(R"("submission_api":"")") != std::string::npos,
+        "A presenting desktop window outlives the session");
     const auto host_log = read(config / "CheekyFoveatedDLSS-Host.log");
     require(host_log.find("No desktop presentation") != std::string::npos && host_log.find("first_game_present_tick_complete") != std::string::npos,
         "Host log records both graphics sources");

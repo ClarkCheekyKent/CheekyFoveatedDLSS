@@ -60,6 +60,12 @@ struct VulkanDeviceApi {
     CHEEKY_VK_DEVICE_FUNCTIONS(CHEEKY_VK_DECLARE)
 #undef CHEEKY_VK_DECLARE
     VkPhysicalDeviceMemoryProperties memory{};
+    PFN_vkCreateQueryPool CreateQueryPool{};
+    PFN_vkDestroyQueryPool DestroyQueryPool{};
+    PFN_vkGetQueryPoolResults GetQueryPoolResults{};
+    PFN_vkCmdResetQueryPool CmdResetQueryPool{};
+    PFN_vkCmdWriteTimestamp CmdWriteTimestamp{};
+    float timestamp_period_ns{};
     bool initialize(VkInstance, VkPhysicalDevice, VkDevice, PFN_vkGetInstanceProcAddr, PFN_vkGetDeviceProcAddr) noexcept;
 };
 }

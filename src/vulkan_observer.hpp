@@ -1,5 +1,6 @@
 #pragma once
 #include "vulkan_api.hpp"
+#include <array>
 #include <memory>
 
 namespace cheeky::foveated_dlss {
@@ -7,6 +8,24 @@ bool vulkan_observe_device(VkInstance,VkPhysicalDevice,VkDevice,PFN_vkGetInstanc
 void vulkan_runtime_frame(VkDevice, VkQueue = VK_NULL_HANDLE) noexcept;
 std::shared_ptr<VulkanDeviceApi> vulkan_command_device(VkCommandBuffer) noexcept;
 bool vulkan_image_layout(VkCommandBuffer, const VulkanImageInfo&, VkImageLayout&) noexcept;
+enum class VulkanGpuPass { game_sr, foveated_sr, nr_before, nr_after, count };
+struct VulkanTimingWorkload {
+    unsigned input_width{},input_height{},output_width{},output_height{},quality{},flags{};
+    bool operator==(const VulkanTimingWorkload&) const = default;
+};
+struct VulkanGpuSample {
+    double ms{};
+    VulkanTimingWorkload workload;
+};
+using VulkanGpuTimings = std::array<VulkanGpuSample,static_cast<std::size_t>(VulkanGpuPass::count)>;
+struct VulkanGpuTimer {
+    explicit VulkanGpuTimer(VkCommandBuffer) noexcept;
+    void finish(VulkanGpuPass,VulkanTimingWorkload) noexcept;
+private:
+    VkCommandBuffer command;
+    unsigned index{UINT32_MAX};
+};
+VulkanGpuTimings vulkan_gpu_timings() noexcept;
 void vulkan_forget_command(VkCommandBuffer) noexcept;
 void vulkan_release_device(VkDevice) noexcept;
 void vulkan_install_ngx_hooks(HMODULE) noexcept;

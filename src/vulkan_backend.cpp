@@ -112,6 +112,19 @@ struct Recording {
     }
 };
 }
+static VulkanTimingWorkload timing_workload(const DlssFrameContract& frame) noexcept {
+    return {frame.render_width,frame.render_height,frame.output_width,frame.output_height,frame.perf_quality,frame.create_flags};
+}
+
+NgxResult evaluate_vulkan_game_sr(VkCommandBuffer cmd,const NgxHandle* handle,const NgxParameters* parameters,
+    NgxProgressCallback progress,const VulkanNgxCallbacks& callbacks,const DlssFrameContract& frame,bool measure_baseline) {
+    if(!measure_baseline) return callbacks.evaluate(cmd,handle,parameters,progress);
+    VulkanGpuTimer timer(cmd);
+    const auto result=callbacks.evaluate(cmd,handle,parameters,progress);
+    if(ngx_succeeded(result)) timer.finish(VulkanGpuPass::game_sr,timing_workload(frame));
+    return result;
+}
+
 VulkanBackendStatus vulkan_backend_status() noexcept {std::lock_guard lock(mutex);return stats;}
 
 bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,const DlssFrameContract& input_contract,
@@ -120,8 +133,9 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
     auto c=input_contract;
     std::lock_guard lock(mutex);
     ++stats.calls;stats.input_width=c.render_width;stats.input_height=c.render_height;stats.output_width=c.output_width;stats.output_height=c.output_height;
-    const auto skip=[&](const char* reason){
+    const auto skip=[&](const char* reason,bool bypass=true){
         ++stats.passthrough;stats.reason=reason;
+        if(bypass) stats.last_bypass_reason=reason;
         // The next frame's vectors refer to a frame our private features did
         // not evaluate. Their histories cannot be resumed across that gap.
         const auto it=views.find(c.view_id);
@@ -141,13 +155,8 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
     bool handled{};
     try {
         collect();
-        if(!settings.enabled && !settings.nr_enabled) {
-            const auto view=views.find(c.view_id);if(view!=views.end()) {
-                if(view->second.feature)view->second.feature->history=false;
-                view->second.nr.valid=false;view->second.peripheral.valid=false;
-            }
-            return skip("Foveation and NR disabled");
-        }
+        if(!settings.enabled && !settings.nr_enabled)
+            return skip("Foveation and NR disabled",false);
         const auto a=vulkan_command_device(cmd);if(!a)return skip("Vulkan layer did not observe this command buffer");
         auto* color=resource(original,"Color");auto* depth=resource(original,"Depth");
         auto* motion=resource(original,"MotionVectors");auto* output=resource(original,"Output");
@@ -203,7 +212,11 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
         const auto& nr_settings=fixed_nr?settings:effective;
         if(settings.nr_enabled && before) {
             auto nr_contract=c;nr_contract.reset|=!fixed_nr&&gaze_reset;
-            if(vulkan_nr(*a,cmd,nr_contract,nr_settings,&crop,&center,*color,*depth,*motion,gpu.nr,slot->nr,view.nr,nr_api,stats.nr_result))++stats.nr_active;
+            VulkanGpuTimer timer(cmd);
+            if(vulkan_nr(*a,cmd,nr_contract,nr_settings,&crop,&center,*color,*depth,*motion,gpu.nr,slot->nr,view.nr,nr_api,stats.nr_result)) {
+                ++stats.nr_active;
+                timer.finish(VulkanGpuPass::nr_before,timing_workload(input_contract));
+            }
             if(slot->nr.produced) {
                 color=&slot->nr.processed.ngx;c.color_base_x=c.color_base_y=0;
                 render_parameters.Set("Color",static_cast<void*>(color));
@@ -213,6 +226,7 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
         }
         const auto center_evaluation=[&]() -> bool {
         if(!settings.enabled){if(view.feature)view.feature->history=false;view.peripheral.valid=false;return false;}
+        VulkanGpuTimer timer(cmd);
         const FeatureKey key{reconstruction.input_width,reconstruction.input_height,reconstruction.output_width,reconstruction.output_height,c.create_flags,c.perf_quality,effective.center_preset};
         const unsigned motion_width=c.motion_vectors_low_res?mv.rectangle.width:key.out_width;
         const unsigned motion_height=c.motion_vectors_low_res?mv.rectangle.height:key.out_height;
@@ -297,25 +311,31 @@ bool evaluate_vulkan_backend(VkCommandBuffer cmd,const NgxParameters* original,c
                 effective.next_jump_visible?1U:0U,effective.next_jump_width,effective.next_jump_height,0,0,{}};
             const VkImageView images[]={peripheral_active?slot->peripheral.output.array_view:slot->game_views[0],slot->output.array_view};
             slot->composite_dispatch.record(*a,cmd,*composite,images,slot->game_views[1],&constants,sizeof(constants),(c.output_width+15)/16,(c.output_height+15)/16);
+            timer.finish(VulkanGpuPass::foveated_sr,timing_workload(input_contract));
             history.previous=crop;history.history=true;++stats.active;if(peripheral_active)++stats.peripheral_active;stats.reason="Native Vulkan foveated DLSS active";
             note_stereo_view_geometry(c.view_id,c.render_width,c.render_height,c.output_width,c.output_height,crop);
-        }else {history.history=false;++stats.failed;stats.reason="Vulkan private evaluation failed; restoring game DLSS";}
+        }else {history.history=false;++stats.failed;stats.last_bypass_reason=stats.reason="Vulkan private evaluation failed; restoring game DLSS";}
         return ngx_succeeded(result);
         };
         handled=center_evaluation();
         if(!handled && game_handle) {
             VulkanNgxScope private_call;
             // The original NGX evaluation executes once, including NR-only mode.
-            result=callbacks.evaluate(cmd,game_handle,original,progress);handled=true;
+            result=evaluate_vulkan_game_sr(cmd,game_handle,original,progress,callbacks,input_contract,!settings.enabled);
+            handled=true;
             stats.reason=settings.enabled?"Game DLSS fallback":"Game DLSS with native Vulkan NR";
         }
         if(handled && ngx_succeeded(result) && settings.nr_enabled && !before) {
             vulkan_barrier(*a,cmd,output->resource.image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL);
             auto nr_contract=input_contract;nr_contract.reset|=!fixed_nr&&gaze_reset;
-            if(vulkan_nr(*a,cmd,nr_contract,nr_settings,&crop,&center,*output,*depth,*motion,gpu.nr,slot->nr,view.nr,nr_api,stats.nr_result))++stats.nr_active;
+            VulkanGpuTimer timer(cmd);
+            if(vulkan_nr(*a,cmd,nr_contract,nr_settings,&crop,&center,*output,*depth,*motion,gpu.nr,slot->nr,view.nr,nr_api,stats.nr_result)) {
+                ++stats.nr_active;
+                timer.finish(VulkanGpuPass::nr_after,timing_workload(input_contract));
+            }
         }
         return handled;
-    }catch(...){++stats.failed;stats.reason="Vulkan backend exception";return handled;}
+    }catch(...){++stats.failed;stats.reason="Vulkan backend exception";if(!handled)stats.last_bypass_reason=stats.reason;return handled;}
 }
 void vulkan_release_view(DlssViewId id) noexcept {
     std::lock_guard lock(mutex);const auto it=views.find(id);if(it!=views.end()){retired.push_back(std::move(it->second));views.erase(it);}collect();forget_gaze_view(id);

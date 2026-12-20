@@ -97,6 +97,8 @@ inline Group state(Json s) {
     const auto found = json_text(json_member(game, "state"));
     g.text("Cheeky's version", s, "version");
     g.text("Ready", s, "ready");
+    g.text("Render API", s, "render_api");
+    g.text("Headset submission API", s, "submission_api");
     g.add("Game's DLSS", found == "active" ? "In use" + (apis.empty() ? "" : " (" + apis + ")") : found == "intercepted" ? "Hooked, waiting for a call"
         : found == "not_used" ? "Not found" : found == "unknown" ? "Not found, Cheeky joined late" : unknown);
     for (const auto api : json_objects(json_member(s, "apis"))) if (number(api, "evaluations") > 0) g.text("Foveated DLSS", api, "state");
@@ -192,13 +194,20 @@ inline Group upscaling(Json s, Json api, bool dx11) {
     return g;
 }
 inline Group vulkan(Json s) {
-    Group g("Upscaling, Vulkan", "GPU times are not measured in Vulkan.");
+    Group g("Upscaling, Vulkan", "GPU times are per DLSS call. Toggle foveation in the same scene to compare SR.");
     const auto api = json_member(s, "vulkan");
     g.text("State", api, "state");
+    g.text("Last bypass reason", api, "last_bypass_reason");
     g.add("Game renders at", size(api, "input_width", "input_height"));
     g.add("Upscaled to", size(api, "output_width", "output_height"));
     g.add("DLSS calls", count(api, "evaluations"));
+    g.add("Foveated SR calls", count(api, "active"));
     g.counts("Left alone / failed", api, {"passthrough", "failed"});
+    g.time("Game SR GPU time", api, "game_sr_ms");
+    g.time("Foveated SR GPU time", api, "foveated_sr_ms");
+    g.add("SR GPU time saved", flag(api, "sr_comparable") ? saved(number(api, "game_sr_ms"), number(api, "foveated_sr_ms")) : unknown);
+    g.time("NR GPU time before upscaling", api, "nr_before_ms");
+    g.time("NR GPU time after upscaling", api, "nr_after_ms");
     return g;
 }
 inline Group dlss5(Json s) {
@@ -609,7 +618,8 @@ inline std::vector<StatGroup> detailed_stats(std::string_view snapshot) {
     out.push_back(load(snapshot));
     const auto apis = json_objects(json_member(snapshot, "apis"));
     for (std::size_t i = 0; i < apis.size(); ++i) if (number(apis[i], "evaluations") > 0) out.push_back(upscaling(snapshot, apis[i], i == 0));
-    if (number(json_member(snapshot, "vulkan"), "evaluations") > 0) out.push_back(vulkan(snapshot));
+    if (number(json_member(snapshot, "vulkan"), "evaluations") > 0 ||
+        json_text(json_member(snapshot, "render_api")) == "Vulkan") out.push_back(vulkan(snapshot));
     if (game_dlss) out.push_back(rates(snapshot));
     out.push_back(dlss5(snapshot));
     out.push_back(frame_gen(snapshot));

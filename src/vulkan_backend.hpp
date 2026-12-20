@@ -10,10 +10,13 @@ struct VulkanBackendStatus {
     std::uint64_t peripheral_active{},nr_active{};
     unsigned peripheral_result{},nr_result{};
     const char* reason{"Waiting for Vulkan DLSS"};
+    const char* last_bypass_reason{""};
 };
 VulkanBackendStatus vulkan_backend_status() noexcept;
 bool evaluate_vulkan_backend(VkCommandBuffer,const NgxParameters*,const DlssFrameContract&,
     const Settings&,const VulkanNgxCallbacks&,NgxResult&,const NgxHandle* game_handle=nullptr,
     NgxProgressCallback=nullptr,const VulkanNgxCallbacks* nr_callbacks=nullptr) noexcept;
+NgxResult evaluate_vulkan_game_sr(VkCommandBuffer,const NgxHandle*,const NgxParameters*,
+    NgxProgressCallback,const VulkanNgxCallbacks&,const DlssFrameContract&,bool measure_baseline);
 void vulkan_release_view(DlssViewId) noexcept;
 }

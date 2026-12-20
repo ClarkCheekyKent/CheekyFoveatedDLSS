@@ -13,7 +13,9 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <new>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace cheeky::foveated_dlss {
@@ -24,14 +26,42 @@ struct ImageKey {
     auto operator<=>(const ImageKey&) const = default;
 };
 using Layouts=std::map<ImageKey,VkImageLayout>;
-struct Device { std::shared_ptr<VulkanDeviceApi> api; Layouts layouts; PFN_vkSetDeviceLoaderData set_loader_data{}; };
-struct Command { VkDevice device{}; VkCommandPool pool{}; Layouts layouts; std::vector<GazeCopyEdge> copies; };
+struct Device {
+    std::shared_ptr<VulkanDeviceApi> api;
+    Layouts layouts;
+    PFN_vkSetDeviceLoaderData set_loader_data{};
+    std::unordered_map<VkCommandPool,unsigned> timestamp_pools;
+};
+struct GpuRecording {
+    struct Span {
+        VulkanGpuPass pass{VulkanGpuPass::count};
+        VulkanTimingWorkload workload;
+    };
+    VkQueryPool queries{};
+    std::array<Span,16> spans;
+    unsigned used{};
+    std::uint64_t submission{};
+};
+struct Command {
+    VkDevice device{};
+    VkCommandPool pool{};
+    Layouts layouts;
+    std::vector<GazeCopyEdge> copies;
+    unsigned timestamp_bits{};
+    VkCommandBufferUsageFlags usage{};
+    std::unique_ptr<GpuRecording> timing;
+};
 std::mutex registry_mutex;
 std::unordered_map<VkInstance,Instance> instances;
 std::unordered_map<VkPhysicalDevice,VkInstance> physicals;
 std::unordered_map<VkDevice,Device> devices;
 std::unordered_map<VkCommandBuffer,Command> commands;
-struct Queue {VkDevice device{};unsigned family{};VkQueueFlags flags{};bool protected_queue{};};
+std::unordered_set<VkCommandBuffer> pending_timings;
+VulkanGpuTimings latest_timings{};
+std::array<std::uint64_t,latest_timings.size()> latest_timing_submissions{};
+std::uint64_t timing_submission{};
+unsigned timing_pool_count{};
+struct Queue {VkDevice device{};unsigned family{};VkQueueFlags flags{};bool protected_queue{};unsigned timestamp_bits{};};
 std::unordered_map<VkQueue,Queue> queues;
 struct Surface {VkInstance instance{};HWND window{};};
 struct Swapchain {VkDevice device{};HWND window{};VkFormat format{};VkColorSpaceKHR color_space{};VkExtent2D extent{};std::vector<VkImage> images;bool drawable{};};
@@ -75,13 +105,49 @@ void observe_physical(VkInstance instance,unsigned count,const VkPhysicalDevice*
 }
 Queue describe_queue(const VulkanDeviceApi& a,unsigned family,bool protected_queue=false) {
     const auto get=reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(a.gipa(a.instance,"vkGetPhysicalDeviceQueueFamilyProperties"));
+    if (!get) return {a.device,family,0,protected_queue,0};
     unsigned count{};get(a.physical,&count,nullptr);std::vector<VkQueueFamilyProperties> props(count);get(a.physical,&count,props.data());
-    return {a.device,family,family<count?props[family].queueFlags:0U,protected_queue};
+    return {a.device,family,family<count?props[family].queueFlags:0U,protected_queue,
+        family<count?props[family].timestampValidBits:0U};
 }
 void destroy_overlay(VkDevice device,VkSwapchainKHR chain) {
     const auto host=GetModuleHandleW(L"CheekyFoveatedDLSSHost.dll");
     const auto destroy=host?reinterpret_cast<CheekyVulkanDestroyFn>(GetProcAddress(host,"CheekyHost_VulkanDestroy")):nullptr;
     if(destroy)destroy(device,chain);
+}
+// Poll single-use recordings while they are still live. Reusable recordings
+// are read at retirement, when a replay can no longer reset the query results.
+bool read_timings(Command& command,const VulkanDeviceApi& api) noexcept {
+    auto& recording=*command.timing;
+    if (!recording.submission) return false;
+    bool complete=true;
+    const auto mask=command.timestamp_bits==64 ? UINT64_MAX : (std::uint64_t{1}<<command.timestamp_bits)-1;
+    for (unsigned i=0;i<recording.used;++i) {
+        auto& span=recording.spans[i];
+        if (span.pass==VulkanGpuPass::count) continue;
+        struct Query {std::uint64_t value,available;};
+        Query values[2]{};
+        const auto result=api.GetQueryPoolResults(api.device,recording.queries,2*i,2,sizeof(values),values,sizeof(Query),
+            VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+        if (result==VK_NOT_READY) {complete=false;continue;}
+        const auto kind=static_cast<std::size_t>(span.pass);
+        if (result==VK_SUCCESS && values[0].available && values[1].available &&
+            recording.submission>=latest_timing_submissions[kind]) {
+            const auto elapsed=(values[1].value-values[0].value)&mask;
+            latest_timings[kind]={elapsed*double(api.timestamp_period_ns)/1e6,span.workload};
+            latest_timing_submissions[kind]=recording.submission;
+        }
+        span.pass=VulkanGpuPass::count;
+    }
+    return complete;
+}
+void retire_timings(VkCommandBuffer cmd,Command& command,const VulkanDeviceApi& api) noexcept {
+    if (!command.timing) return;
+    pending_timings.erase(cmd);
+    read_timings(command,api);
+    api.DestroyQueryPool(api.device,command.timing->queries,nullptr);
+    command.timing.reset();
+    --timing_pool_count;
 }
 void record_layout(Layouts& layouts,VkImage image,const VkImageSubresourceRange& range,VkImageLayout layout) {
     // NGX images refer to finite subresources. Unbounded ranges are represented
@@ -98,6 +164,50 @@ void record_layout(Layouts& layouts,VkImage image,const VkImageSubresourceRange&
     for(unsigned m=0;m<range.levelCount;++m) for(unsigned l=0;l<range.layerCount;++l)
         layouts[{image,range.aspectMask,range.baseMipLevel+m,range.baseArrayLayer+l}]=layout;
 }
+}
+
+VulkanGpuTimer::VulkanGpuTimer(VkCommandBuffer cmd) noexcept : command(cmd) {
+    std::lock_guard lock(registry_mutex);
+    const auto found=commands.find(cmd);
+    if (found==commands.end()) return;
+    auto& c=found->second;
+    if (!c.timestamp_bits || (c.usage&VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT)) return;
+    const auto& api=*devices.at(c.device).api;
+    if (!c.timing) {
+        constexpr unsigned max_timing_pools=256;
+        if (timing_pool_count>=max_timing_pools) return;
+        std::unique_ptr<GpuRecording> recording(new(std::nothrow) GpuRecording{});
+        if (!recording) return;
+        VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        info.queryType=VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount=2*static_cast<unsigned>(recording->spans.size());
+        if (api.CreateQueryPool(api.device,&info,nullptr,&recording->queries)!=VK_SUCCESS) return;
+        api.CmdResetQueryPool(cmd,recording->queries,0,info.queryCount);
+        c.timing=std::move(recording);
+        ++timing_pool_count;
+    }
+    if (c.timing->used>=c.timing->spans.size()) return;
+    index=c.timing->used++;
+    api.CmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,c.timing->queries,2*index);
+}
+
+void VulkanGpuTimer::finish(VulkanGpuPass pass,VulkanTimingWorkload workload) noexcept {
+    if (index==UINT32_MAX) return;
+    std::lock_guard lock(registry_mutex);
+    auto& c=commands.at(command);
+    const auto& api=*devices.at(c.device).api;
+    api.CmdWriteTimestamp(command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,c.timing->queries,2*index+1);
+    c.timing->spans[index]={pass,workload};
+    index=UINT32_MAX;
+}
+
+VulkanGpuTimings vulkan_gpu_timings() noexcept {
+    std::lock_guard lock(registry_mutex);
+    std::erase_if(pending_timings,[](VkCommandBuffer cmd) {
+        auto& c=commands.at(cmd);
+        return read_timings(c,*devices.at(c.device).api);
+    });
+    return latest_timings;
 }
 
 std::shared_ptr<VulkanDeviceApi> vulkan_command_device(VkCommandBuffer cmd) noexcept {
@@ -136,7 +246,14 @@ void vulkan_forget_command(VkCommandBuffer cmd) noexcept {
     vulkan_calibration_forget_command(cmd);
     vulkan_backend_forget_command(cmd);
     reset_gaze_copies(reinterpret_cast<std::uint64_t>(cmd));
-    std::lock_guard lock(registry_mutex); const auto it=commands.find(cmd);if(it!=commands.end()) {it->second.layouts.clear();it->second.copies.clear();}
+    std::lock_guard lock(registry_mutex);
+    const auto it=commands.find(cmd);
+    if(it!=commands.end()) {
+        auto& c=it->second;
+        retire_timings(cmd,c,*devices.at(c.device).api);
+        c.layouts.clear();
+        c.copies.clear();
+    }
 }
 
 extern "C" __declspec(dllexport) VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL CheekyVkGetInstanceProcAddr(VkInstance,const char*);
@@ -221,6 +338,11 @@ VKAPI_ATTR void VKAPI_CALL layer_destroy_device(VkDevice device,const VkAllocati
     destroy_overlay(device,VK_NULL_HANDLE);
     vulkan_calibration_release_device(device);
     vulkan_backend_release_device(device);
+    {
+        std::lock_guard lock(registry_mutex);
+        for (auto& [cmd,c]:commands)
+            if(c.device==device) retire_timings(cmd,c,*a);
+    }
     proc<PFN_vkDestroyDevice>(*a,"vkDestroyDevice")(device,alloc);
     std::lock_guard lock(registry_mutex);devices.erase(device);
     std::erase_if(commands,[&](const auto& i){return i.second.device==device;});
@@ -235,9 +357,30 @@ VKAPI_ATTR void VKAPI_CALL layer_get_queue2(VkDevice d,const VkDeviceQueueInfo2*
     auto a=device_api(d);proc<PFN_vkGetDeviceQueue2>(*a,"vkGetDeviceQueue2")(d,info,out);
     const auto metadata=describe_queue(*a,info->queueFamilyIndex,(info->flags&VK_DEVICE_QUEUE_CREATE_PROTECTED_BIT)!=0);std::lock_guard lock(registry_mutex);queues[*out]=metadata;
 }
+VKAPI_ATTR VkResult VKAPI_CALL layer_create_pool(VkDevice d,const VkCommandPoolCreateInfo* info,const VkAllocationCallbacks* alloc,VkCommandPool* out) {
+    const auto a=device_api(d);
+    const auto result=proc<PFN_vkCreateCommandPool>(*a,"vkCreateCommandPool")(d,info,alloc,out);
+    if(result==VK_SUCCESS && a->timestamp_period_ns>0 && !(info->flags&VK_COMMAND_POOL_CREATE_PROTECTED_BIT)) {
+        // Timing is optional, including if recording this metadata runs out of memory.
+        try {
+            const auto family=describe_queue(*a,info->queueFamilyIndex);
+            if(family.timestamp_bits && (family.flags&(VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT))) {
+                std::lock_guard lock(registry_mutex);
+                devices.at(d).timestamp_pools.emplace(*out,family.timestamp_bits);
+            }
+        } catch (...) {}
+    }
+    return result;
+}
 VKAPI_ATTR VkResult VKAPI_CALL layer_allocate_commands(VkDevice d,const VkCommandBufferAllocateInfo* info,VkCommandBuffer* out) {
     auto a=device_api(d);const auto result=proc<PFN_vkAllocateCommandBuffers>(*a,"vkAllocateCommandBuffers")(d,info,out);
-    if(result==VK_SUCCESS) {std::lock_guard lock(registry_mutex);for(unsigned i=0;i<info->commandBufferCount;++i) commands[out[i]]={d,info->commandPool,{}};}
+    if(result==VK_SUCCESS) {
+        std::lock_guard lock(registry_mutex);
+        const auto& pools=devices.at(d).timestamp_pools;
+        const auto pool=pools.find(info->commandPool);
+        const auto bits=info->level==VK_COMMAND_BUFFER_LEVEL_PRIMARY && pool!=pools.end()?pool->second:0U;
+        for(unsigned i=0;i<info->commandBufferCount;++i) commands[out[i]]={d,info->commandPool,{},{},bits};
+    }
     return result;
 }
 VKAPI_ATTR VkResult VKAPI_CALL allocate_private_commands(VkDevice device,const VkCommandBufferAllocateInfo* info,VkCommandBuffer* out) {
@@ -272,7 +415,12 @@ VKAPI_ATTR void VKAPI_CALL layer_free_commands(VkDevice d,VkCommandPool pool,uns
 }
 VKAPI_ATTR VkResult VKAPI_CALL layer_begin(VkCommandBuffer cmd,const VkCommandBufferBeginInfo* info) {
     auto a=vulkan_command_device(cmd);auto result=proc<PFN_vkBeginCommandBuffer>(*a,"vkBeginCommandBuffer")(cmd,info);
-    if(result==VK_SUCCESS) vulkan_forget_command(cmd);return result;
+    if(result==VK_SUCCESS) {
+        vulkan_forget_command(cmd);
+        std::lock_guard lock(registry_mutex);
+        commands.at(cmd).usage=info->flags;
+    }
+    return result;
 }
 VKAPI_ATTR VkResult VKAPI_CALL layer_reset(VkCommandBuffer cmd,VkCommandBufferResetFlags flags) {
     auto a=vulkan_command_device(cmd);auto result=proc<PFN_vkResetCommandBuffer>(*a,"vkResetCommandBuffer")(cmd,flags);
@@ -282,7 +430,11 @@ void forget_pool(VkDevice device,VkCommandPool pool,bool destroy) {
     std::vector<VkCommandBuffer> list;
     {std::lock_guard lock(registry_mutex);for(const auto& [cmd,c]:commands)if(c.device==device && c.pool==pool)list.push_back(cmd);}
     for(auto cmd:list)vulkan_forget_command(cmd);
-    if(destroy){std::lock_guard lock(registry_mutex);for(auto cmd:list)commands.erase(cmd);}
+    if(destroy){
+        std::lock_guard lock(registry_mutex);
+        for(auto cmd:list)commands.erase(cmd);
+        devices.at(device).timestamp_pools.erase(pool);
+    }
 }
 VKAPI_ATTR VkResult VKAPI_CALL layer_reset_pool(VkDevice device,VkCommandPool pool,VkCommandPoolResetFlags flags) {
     auto a=device_api(device);const auto result=proc<PFN_vkResetCommandPool>(*a,"vkResetCommandPool")(device,pool,flags);
@@ -325,6 +477,11 @@ void observe_submission(VkDevice device,VkCommandBuffer cmd) {
     {
         std::lock_guard lock(registry_mutex);
         const auto c=commands.find(cmd);if(c==commands.end())return;
+        if(c->second.timing) {
+            c->second.timing->submission=++timing_submission;
+            if(c->second.usage&VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)
+                try {pending_timings.insert(cmd);} catch (...) {} // Retirement still collects the results.
+        }
         auto& global=devices.at(device).layouts;
         for(const auto& entry:c->second.layouts)global[entry.first]=entry.second;
         copies=c->second.copies;
@@ -433,7 +590,7 @@ PFN_vkVoidFunction intercepted(const char* name) {
     VK_HOOK(BeginCommandBuffer,layer_begin) VK_HOOK(ResetCommandBuffer,layer_reset)
     VK_HOOK(CmdCopyImage,layer_copy) VK_HOOK(CmdBlitImage,layer_blit)
     VK_HOOK(CmdPipelineBarrier,layer_barrier) VK_HOOK(QueueSubmit,layer_submit)
-    VK_HOOK(ResetCommandPool,layer_reset_pool) VK_HOOK(DestroyCommandPool,layer_destroy_pool) VK_HOOK(DestroyImage,layer_destroy_image)
+    VK_HOOK(CreateCommandPool,layer_create_pool) VK_HOOK(ResetCommandPool,layer_reset_pool) VK_HOOK(DestroyCommandPool,layer_destroy_pool) VK_HOOK(DestroyImage,layer_destroy_image)
     VK_HOOK(CmdPipelineBarrier2,layer_barrier2<true>) VK_HOOK(CmdPipelineBarrier2KHR,layer_barrier2<false>)
     VK_HOOK(QueueSubmit2,layer_submit2<true>) VK_HOOK(QueueSubmit2KHR,layer_submit2<false>) VK_HOOK(CmdExecuteCommands,layer_execute)
     VK_HOOK(CreateWin32SurfaceKHR,layer_create_surface) VK_HOOK(DestroySurfaceKHR,layer_destroy_surface)

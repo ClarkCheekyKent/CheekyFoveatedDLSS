@@ -131,7 +131,8 @@ bool simulate{};
 std::uint32_t pattern{};
 ULONGLONG simulation_start{};
 std::uint64_t frames_observed{}, projection_frames{};
-unsigned projection_layers{}, submission_api{};
+unsigned projection_layers{};
+std::atomic<unsigned> submission_api{};
 
 std::mutex calibration_mutex;
 openxr_calibration::Frame calibration;  // calibration_mutex
@@ -174,6 +175,7 @@ void destroy_calibration(std::uint64_t ended) noexcept {
 std::uint64_t clear_session_locked(Retired& retired) noexcept {
     const auto ended = generation;
     session = nullptr;
+    submission_api.store(0);
     generation = 0;
     chains.clear();
     fovs_valid = submitted_rotation = false;
@@ -425,7 +427,7 @@ void publish_frame(ovr::Session value, const LibOVRProjection& projection, ovr::
         }
         snapshot.swapchain_generation = swapchain_generation;
         if (mapped) snapshot.status_flags |= CHEEKY_GAZE_STATUS_MAPPING_READY;
-        if (api) submission_api = api;
+        if (api && ovr::succeeded(result)) submission_api.store(api);
     }
     // Keep tracker diagnostics current in fixed placement too. DLSS reads
     // reuse this query when it is under a millisecond old.
@@ -978,6 +980,10 @@ bool read_libovr_gaze(const Settings& settings, IUnknown* resource, CheekyGazeSn
     return true;
 }
 
+unsigned libovr_submission_graphics_api() noexcept {
+    return submission_api.load();
+}
+
 std::string libovr_gaze_json() {
     // Report the render path's latest tracker query; snapshots never call PVR.
     PvrSample sample;
@@ -997,7 +1003,7 @@ std::string libovr_gaze_json() {
         out << ",\"layout\":\"" << (layout == LibOVRLayout::current ? "current" : layout == LibOVRLayout::legacy ? "legacy" : "unknown")
             << "\",\"session\":" << (session != nullptr) << ",\"frames\":" << frames_observed
             << ",\"projection_frames\":" << projection_frames << ",\"projection_layers\":" << projection_layers
-            << ",\"submission_api\":" << submission_api << ",\"submitted_eye_rotation\":" << submitted_rotation;
+            << ",\"submission_api\":" << submission_api.load() << ",\"submitted_eye_rotation\":" << submitted_rotation;
     }
     out << ",\"calibration_pair_deferrals\":" << calibration_deferrals.load();
     out << ",\"pvr\":{\"client\":" << sample.attached << ",\"interface_minor\":" << (sample.attached ? pvr_client.minor : 0)

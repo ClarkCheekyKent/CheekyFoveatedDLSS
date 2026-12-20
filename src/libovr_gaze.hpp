@@ -11,6 +11,7 @@ namespace cheeky::foveated_dlss {
 void poll_libovr_hooks() noexcept;
 // Called after worker exit and before global MinHook teardown.
 void stop_libovr_hooks() noexcept;
+unsigned libovr_submission_graphics_api() noexcept;
 bool read_libovr_gaze(const Settings&, IUnknown*, CheekyGazeSnapshotV1&, std::uint64_t native_identity = 0) noexcept;
 // Adapter state as a JSON object for runtime snapshots and support reports.
 std::string libovr_gaze_json();
