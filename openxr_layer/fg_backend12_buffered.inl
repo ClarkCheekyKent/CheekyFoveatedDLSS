@@ -242,7 +242,7 @@ inline bool BufferedPresenter::ensure_chain(Chain& chain,const Image& image,bool
     const auto target_key=direct_target_key(unsigned(d.Width),d.Height,inference_color_format(d.Format));
     // Direct output writes XR images on the generation queue; the runtime's
     // own queue is not ordered behind it.
-    const bool writable=scene&&!runtime_queue&&direct_output_mode==1u&&direct_blocked_target!=target_key;
+    const bool writable=scene&&!fixed_fov_padding&&!runtime_queue&&direct_output_mode==1u&&direct_blocked_target!=target_key;
     if(writable)d.Format=inference_color_format(d.Format);
     if(chain.handle&&(chain.desc.Width!=d.Width||chain.desc.Height!=d.Height||chain.desc.Format!=d.Format||chain.desc.DepthOrArraySize!=d.DepthOrArraySize||chain.direct_writable!=writable)) {
         uploads.drain();destroy_chain(chain.handle);chain={};
@@ -984,7 +984,7 @@ struct BufferedBackend12 final : FrameBackend {
         owner.flush_runtime_work();return result;
     }
     bool service_direct_output(double position,BufferedPair& result) override {return owner.service_direct_output(position,result);}
-    bool supports_direct_output() const override {return !owner.interop11&&!owner.runtime_queue&&!owner.has_quad_output();}
+    bool supports_direct_output() const override {return !owner.fixed_fov_padding&&!owner.interop11&&!owner.runtime_queue&&!owner.has_quad_output();}
 };
 
 inline bool BufferedPresenter::publish_bridged_quad11(const Pair& pair,const std::array<Image,2>& images,

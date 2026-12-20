@@ -1241,6 +1241,212 @@ void diagnostic_lifetime_test() {
 #include "submission_diagnostics_validation.hpp"
 #include "color_scale_bias_validation.hpp"
 
+void fixed_fov_padding_regressions() {
+    using namespace shader11_fixture;
+    using namespace cheeky::fov_crop;
+    constexpr auto format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    static constexpr XrFovf full{-.7F, .7F, .7F, -.7F};
+    static std::array<XrCompositionLayerProjectionView, 2> submitted;
+    constexpr std::array<std::array<float, 4>, 2> colors{{{1, 0, 0, 1}, {0, 1, 0, 1}}};
+    Runtime::reset();
+    check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+        D3D11_SDK_VERSION, &device, nullptr, &context)), "Fixed-FOV regression WARP device");
+    const auto session = h<XrSession>(680);
+    const auto instance = h<XrInstance>(681);
+    auto& owner = sessions[session];
+    owner.session = session;
+    owner.instance = instance;
+    owner.running = true;
+    owner.generation = 7;
+    owner.graphics_api = 11;
+    owner.graphics_device = device.Get();
+    owner.view_space = h<XrSpace>(682);
+    owner.view_configuration = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    owner.fov_crop = {.advanced = true, .inner = .5F};
+    auto& dispatch = instances[instance].dispatch;
+    dispatch.create_swapchain = Runtime::create;
+    dispatch.destroy_swapchain = Runtime::destroy;
+    dispatch.enumerate_swapchain_images = Runtime::enumerate;
+    dispatch.acquire_swapchain_image = Runtime::acquire;
+    dispatch.wait_swapchain_image = Runtime::wait_image;
+    dispatch.release_swapchain_image = Runtime::release;
+    dispatch.wait_frame = Runtime::wait_frame;
+    dispatch.begin_frame = Runtime::begin;
+    dispatch.locate_views = [](XrSession, const XrViewLocateInfo*, XrViewState*, unsigned capacity,
+        unsigned* count, XrView* views) -> XrResult {
+        *count = 2;
+        if (capacity >= 2) views[0].fov = views[1].fov = full;
+        return XR_SUCCESS;
+    };
+    dispatch.end_frame = [](XrSession, const XrFrameEndInfo* frame) -> XrResult {
+        check(frame->layerCount == 1 && frame->layers[0]->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION,
+            "The runtime receives the scene on every padding attempt");
+        const auto* scene = reinterpret_cast<const XrCompositionLayerProjection*>(frame->layers[0]);
+        std::copy_n(scene->views, 2, submitted.begin());
+        return XR_SUCCESS;
+    };
+    owner.crop_padding = headset_crop::Padding::create(owner, dispatch);
+    check(bool(owner.crop_padding), "Create the fixed-FOV fallback");
+
+    std::array<XrCompositionLayerProjectionView, 2> views;
+    for (unsigned eye = 0; eye < views.size(); ++eye) {
+        views[eye] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+        views[eye].pose.orientation.w = 1;
+        views[eye].fov = sub_fov(full, bounds(owner.fov_crop, eye));
+    }
+    const XrCompositionLayerProjection scene{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr, 0, owner.view_space, 2, views.data()};
+    const XrCompositionLayerBaseHeader* layers[]{reinterpret_cast<const XrCompositionLayerBaseHeader*>(&scene)};
+    const XrFrameEndInfo frame{XR_TYPE_FRAME_END_INFO, nullptr, 1, XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 1, layers};
+    const auto submit_native = [&] {
+        check(end_frame_with_publication(session, &frame, dispatch.end_frame) == XR_SUCCESS, "Submit native fixed-FOV frame");
+    };
+    const auto original_scene = [&] {
+        for (unsigned eye = 0; eye < views.size(); ++eye) {
+            check(submitted[eye].subImage.swapchain == views[eye].subImage.swapchain && submitted[eye].next == views[eye].next &&
+                submitted[eye].fov.angleLeft == views[eye].fov.angleLeft && submitted[eye].fov.angleRight == views[eye].fov.angleRight,
+                "A failed stereo replacement forwards both original eye images, FOVs and extensions");
+        }
+    };
+    const auto padded_scene = [&] {
+        const std::array<unsigned char, 4> black{0, 0, 0, 255};
+        for (unsigned eye = 0; eye < views.size(); ++eye) {
+            const auto& padded = submitted[eye];
+            check(padded.subImage.swapchain != views[eye].subImage.swapchain && padded.subImage.imageRect.extent.width == 64 &&
+                padded.fov.angleLeft == full.angleLeft && padded.fov.angleRight == full.angleRight,
+                "Both padded eyes use the full runtime FOV");
+            auto* output = Runtime::chains.at(padded.subImage.swapchain).texture.Get();
+            std::array<unsigned char, 4> color{0, 0, 0, 255};
+            color[eye] = 255;
+            check(pixel(output, eye ? 0 : 63, 32) == black && pixel(output, eye ? 63 : 0, 32) == color &&
+                pixel(output, 32, 32) == color, "Both padded eyes preserve scene pixels and the correct black inner edge");
+        }
+    };
+
+    for (const bool static_image : {false, true}) {
+        const auto release_scene = [&] {
+            for (unsigned eye = 0; eye < views.size(); ++eye) {
+                const auto chain = views[eye].subImage.swapchain;
+                unsigned index{};
+                const XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+                const XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+                const XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                check(cheeky_xrAcquireSwapchainImage(chain, &acquire, &index) == XR_SUCCESS &&
+                    cheeky_xrWaitSwapchainImage(chain, &wait) == XR_SUCCESS, "Acquire the game eye image");
+                ComPtr<ID3D11RenderTargetView> rtv;
+                check(SUCCEEDED(device->CreateRenderTargetView(Runtime::chains.at(chain).texture.Get(), nullptr, &rtv)),
+                    "Create a render target for the game eye");
+                context->ClearRenderTargetView(rtv.Get(), colors[eye].data());
+                check(cheeky_xrReleaseSwapchainImage(chain, &release) == XR_SUCCESS, "Release the game eye image");
+            }
+        };
+        for (auto& view : views) {
+            XrSwapchainCreateInfo create{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+            if (static_image) create.createFlags = XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT;
+            create.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+            create.format = format;
+            create.width = 48;
+            create.height = 64;
+            create.arraySize = create.faceCount = create.mipCount = 1;
+            create.sampleCount = static_image ? 1 : 4;
+            auto& sub = view.subImage;
+            sub.imageRect = {{0, 0}, {48, 64}};
+            check(cheeky_xrCreateSwapchain(session, &create, &sub.swapchain) == XR_SUCCESS, "Create a static or multisampled eye swapchain");
+            XrSwapchainImageD3D11KHR image{XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR};
+            unsigned count{};
+            check(cheeky_xrEnumerateSwapchainImages(sub.swapchain, 1, &count,
+                reinterpret_cast<XrSwapchainImageBaseHeader*>(&image)) == XR_SUCCESS, "Enumerate game swapchain image");
+        }
+        release_scene();
+        submit_native();
+        if (!static_image) {
+            original_scene();
+            release_scene();
+            submit_native();
+        }
+        padded_scene();
+
+        // A timeout after one successful eye must preserve the original stereo
+        // frame and retry the acquired image, including for single-release scenes.
+        Runtime::timeout_wait = submitted[1].subImage.swapchain;
+        submit_native();
+        original_scene();
+        submit_native();
+        padded_scene();
+        for (auto& view : views)
+            check(cheeky_xrDestroySwapchain(view.subImage.swapchain) == XR_SUCCESS, "Destroy native eye swapchain");
+    }
+
+    {
+        std::lock_guard lock(state_mutex);
+        update_fg_at_frame_boundary(owner, dispatch, true, true);
+    }
+    auto presenter = std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(owner.fg);
+    check(presenter && presenter->native11, "Select native D3D11 shader FG through the layer");
+    for (unsigned upload = 0; upload < 2; ++upload) {
+        const std::array<cheeky::fg::Image, 2> finished{
+            presenter->native11->copy(texture(format, colors[0], 48).Get(), format),
+            presenter->native11->copy(texture(format, colors[1], 48).Get(), format)};
+        cheeky::fg::BufferedPair pair{};
+        cheeky::fg::FrameLayers auxiliary{};
+        check(presenter->backend->publish(pair, finished, views, auxiliary, upload != 0), "Publish the native D3D11 presenter's private eyes");
+        check(presenter->backend->end_frame(&frame) == XR_SUCCESS, "Submit the native D3D11 presenter's frame");
+        if (!upload) original_scene();
+        else padded_scene();
+    }
+    const auto retired_handle = views[0].subImage.swapchain;
+    owner.fg.reset();
+    presenter.reset();
+    check(!swapchains.contains(retired_handle), "Native D3D11 retirement forgets the tracking entry");
+    age_retired_chains(session, true);
+    check(!Runtime::chains.contains(retired_handle), "Native D3D11 retirement keeps delayed runtime destruction");
+    check(!Runtime::errors, "Keep OpenXR image acquire, wait and release ordering");
+    sessions.erase(session);
+    instances.erase(instance);
+    published_menus.erase(session);
+    Runtime::reset();
+    context.Reset();
+    device.Reset();
+    std::cout << "PASS fixed-FOV D3D11 shader presenter, 4x MSAA, single-release static swapchains and stereo fallback\n";
+}
+
+void fixed_fov_padding_msaa12() {
+    using Microsoft::WRL::ComPtr;
+    fg_parity::D3D12 gpu;
+    SessionState owner;
+    owner.graphics_api = 12;
+    owner.graphics_device = gpu.device.Get();
+    owner.graphics_queue = gpu.queue.Get();
+    const auto padding = headset_crop::Padding::create(owner, {});
+    check(bool(padding), "Initialize D3D12 fixed-FOV padding");
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = desc.Height = 8;
+    desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 4;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_HEAP_PROPERTIES memory{};
+    memory.Type = D3D12_HEAP_TYPE_DEFAULT;
+    ComPtr<ID3D12Resource> source;
+    check(SUCCEEDED(gpu.device->CreateCommittedResource(&memory, D3D12_HEAP_FLAG_NONE, &desc,
+        D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&source))), "Create D3D12 4x source eye");
+    D3D12_DESCRIPTOR_HEAP_DESC heap_desc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1};
+    ComPtr<ID3D12DescriptorHeap> heap;
+    check(SUCCEEDED(gpu.device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap))), "Create D3D12 MSAA render-target heap");
+    const auto rtv = heap->GetCPUDescriptorHandleForHeapStart();
+    gpu.device->CreateRenderTargetView(source.Get(), nullptr, rtv);
+    const float red[]{1, 0, 0, 1};
+    gpu.list->ClearRenderTargetView(rtv, red, 0, nullptr);
+    gpu.execute();
+
+    const auto captured = padding->capture(source.Get(), desc.Format, false);
+    check(captured && captured->texture->GetDesc().SampleDesc.Count == 1 && captured->ready_fence,
+        "Resolve D3D12 4x MSAA before releasing the game image");
+    const auto pixels = gpu.read(captured->texture.Get());
+    check(std::all_of(pixels.begin(), pixels.end(), [](auto rgba) { return rgba == 0xff0000ff; }),
+        "D3D12 MSAA capture preserves eye pixels");
+}
+
 void fov_crop_validation() {
     using namespace cheeky::fov_crop;
     static constexpr XrFovf original[]{{-.98F, .68F, .85F, -.71F}, {-.61F, .96F, .81F, -.69F}};
@@ -1335,6 +1541,69 @@ void fov_crop_validation() {
     owner.fov_crop = preferences;
     const auto left = bounds(preferences, 0), right = bounds(preferences, 1);
     check(std::abs(left.left - .15F) < 1e-6F && std::abs(right.left - .05F) < 1e-6F, "Outer and inner edges mirror between eyes");
+    const Settings restart_inner{.advanced = true, .inner = .55F};
+    for (unsigned eye = 0; eye < 2; ++eye) {
+        const auto retained = sub_fov(original[eye], bounds(restart_inner, eye));
+        const auto padded = placement(original[eye], retained, {992, 1400});
+        check(padded && padded->full.width == 1280 && padded->full.height == 1400 &&
+            padded->offset.x == (eye == 0 ? 0 : 288) && padded->offset.y == 0 &&
+            padded->fov.angleLeft == original[eye].angleLeft && padded->fov.angleRight == original[eye].angleRight,
+            "Fixed FOV restores the full asymmetric projection and pads only the inner edge");
+        const float source_ray = std::lerp(std::tan(retained.angleLeft), std::tan(retained.angleRight), .4F);
+        const float output_ray = std::lerp(std::tan(padded->fov.angleLeft), std::tan(padded->fov.angleRight),
+            (padded->offset.x + .4F * 992) / padded->full.width);
+        check(std::abs(source_ray - output_ray) < 1e-6F, "Fixed-FOV padding preserves the display angle of the same source pixel");
+    }
+    const auto padded_four = placement(original[0], sub_fov(original[0], left), {1600, 1260});
+    check(padded_four && padded_four->full.width == 2000 && padded_four->full.height == 1800 &&
+        padded_four->offset.x == 300 && padded_four->offset.y == 180, "Four-edge padding keeps each cut independent");
+    check(!placement(original[0], {.4F, 1.4F, .8F, -.7F}, {992, 1400}),
+        "A projection outside the runtime's full view cannot be mapped into a padded eye");
+
+    {
+        using Microsoft::WRL::ComPtr;
+        ComPtr<ID3D11Device> device;
+        check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+            D3D11_SDK_VERSION, &device, nullptr, nullptr)), "Fixed-FOV padding WARP device");
+        SessionState graphics;
+        graphics.graphics_api = 11;
+        graphics.graphics_device = device.Get();
+        const auto pad = headset_crop::Padding::create(graphics, {});
+        check(bool(pad), "Fixed-FOV padding initializes on D3D11");
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = 4; desc.Height = 2; desc.ArraySize = 2; desc.MipLevels = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        const std::uint32_t first[]{0xff0000ff, 0xff0000ff, 0xff0000ff, 0xff0000ff,
+            0xff0000ff, 0xff0000ff, 0xff0000ff, 0xff0000ff};
+        const std::uint32_t second[]{0xff778899, 0xff224466, 0xff336699, 0xff778899,
+            0xff778899, 0xff446688, 0xff557799, 0xff778899};
+        const D3D11_SUBRESOURCE_DATA pixels[]{{first, 16}, {second, 16}};
+        ComPtr<ID3D11Texture2D> source;
+        check(SUCCEEDED(device->CreateTexture2D(&desc, pixels, &source)), "Fixed-FOV source stereo array");
+        const auto retained_image = pad->capture(source.Get(), desc.Format, false);
+        check(bool(retained_image), "Fixed-FOV captures the released color before padding");
+        desc.Width = 5; desc.Height = 4; desc.ArraySize = 1; desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        ComPtr<ID3D11Texture2D> target, readback;
+        check(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target)), "Fixed-FOV full eye texture");
+        desc.BindFlags = 0; desc.Usage = D3D11_USAGE_STAGING; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        check(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &readback)), "Fixed-FOV staging texture");
+        headset_crop::Padding::Output output;
+        output.images11.push_back({XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR, nullptr, target.Get()});
+        const headset_crop::Padding::Input input{retained_image, {XR_NULL_HANDLE, {{1, 0}, {2, 2}}, 1},
+            {original[1], {5, 4}, {2, 1}}, desc.Format};
+        check(pad->copy11(output, 0, input), "Fixed-FOV copies a stereo subimage into the correct full-view position");
+        pad->context11->CopyResource(readback.Get(), target.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(SUCCEEDED(pad->context11->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "Read padded pixels");
+        const auto* top = reinterpret_cast<const std::uint32_t*>(static_cast<const char*>(mapped.pData) + mapped.RowPitch);
+        const auto* bottom = reinterpret_cast<const std::uint32_t*>(static_cast<const char*>(mapped.pData) + 2 * mapped.RowPitch);
+        const bool correct = top[0] == 0xff000000 && top[1] == 0xff000000 && top[2] == second[1] && top[3] == second[2] &&
+            top[4] == 0xff000000 && bottom[2] == second[5] && bottom[3] == second[6] &&
+            static_cast<const std::uint32_t*>(mapped.pData)[2] == 0xff000000;
+        pad->context11->Unmap(readback.Get(), 0);
+        check(correct, "Black padding preserves source pixels, eye slice, offset and opaque edge pixels");
+    }
     check(bounds(Settings{.horizontal = .8F, .vertical = .6F}, 0) == bounds(Settings{.horizontal = .8F, .vertical = .6F}, 1),
         "Simple mode uses the same centered crop in both eyes");
 
@@ -1432,6 +1701,8 @@ void fov_crop_validation() {
     published_menus.erase(session);
     sessions.erase(session);
     instances.erase(instance);
+    fixed_fov_padding_regressions();
+    fixed_fov_padding_msaa12();
     std::cout << "PASS FOV crop recommendations, projection, and final submission\n";
 }
 

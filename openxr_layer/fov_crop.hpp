@@ -3,6 +3,7 @@
 #include <openxr/openxr.h>
 #include "../shared/fov_crop_settings.hpp"
 #include <array>
+#include <optional>
 #include <vector>
 
 namespace cheeky::fov_crop {
@@ -50,6 +51,36 @@ inline void recommend(const Settings& settings, XrViewConfigurationView* views) 
             if (valid(optics.recommendedFov)) optics.recommendedFov = sub_fov(optics.recommendedFov, bounds(settings, eye));
         }
     }
+}
+
+struct Placement {
+    XrFovf fov;
+    XrExtent2Di full;
+    XrOffset2Di offset;
+};
+
+// Match the angular span of the submitted image. Copy each source pixel once
+// into the corresponding part of the (integer-sized) full eye texture.
+inline std::optional<Placement> placement(XrFovf full, const XrFovf& rendered, XrExtent2Di size) {
+    if (!valid(full) || !valid(rendered) || size.width < 1 || size.height < 1) return {};
+    if ((full.angleLeft > full.angleRight) != (rendered.angleLeft > rendered.angleRight) ||
+        (full.angleUp < full.angleDown) != (rendered.angleUp < rendered.angleDown)) return {};
+    const auto map = [](float start, float end, float angle) {
+        return (std::tan(double(angle)) - std::tan(double(start))) / (std::tan(double(end)) - std::tan(double(start)));
+    };
+    const auto left = map(full.angleLeft, full.angleRight, rendered.angleLeft);
+    const auto right = map(full.angleLeft, full.angleRight, rendered.angleRight);
+    const auto top = map(full.angleUp, full.angleDown, rendered.angleUp);
+    const auto bottom = map(full.angleUp, full.angleDown, rendered.angleDown);
+    constexpr double precision = .001;
+    if (left < -precision || top < -precision || right > 1 + precision || bottom > 1 + precision ||
+        right - left < minimum_retained - precision || bottom - top < minimum_retained - precision) return {};
+    const auto width = std::round(size.width / (right - left));
+    const auto height = std::round(size.height / (bottom - top));
+    if (width < size.width || height < size.height || width > INT32_MAX || height > INT32_MAX) return {};
+    return Placement{full, {int(width), int(height)},
+        {std::clamp(int(std::round(left * width)), 0, int(width) - size.width),
+         std::clamp(int(std::round(top * height)), 0, int(height) - size.height)}};
 }
 
 struct Mask {

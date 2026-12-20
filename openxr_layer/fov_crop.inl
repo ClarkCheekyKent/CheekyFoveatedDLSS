@@ -52,10 +52,16 @@ Settings read_profile() noexcept {
     } catch (...) { return {}; }
 }
 
-bool mutable_stereo(const Dispatch& dispatch, XrInstance instance, XrSystemId system) {
+enum class StereoFov { unknown, mutable_fov, fixed_fov };
+
+StereoFov stereo_fov(const Dispatch& dispatch, XrInstance instance, XrSystemId system) {
     XrViewConfigurationProperties properties{XR_TYPE_VIEW_CONFIGURATION_PROPERTIES};
-    return dispatch.get_view_configuration_properties && XR_SUCCEEDED(dispatch.get_view_configuration_properties(
-        instance, system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, &properties)) && properties.fovMutable;
+    if (!dispatch.get_view_configuration_properties || XR_FAILED(dispatch.get_view_configuration_properties(
+            instance, system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, &properties))) return StereoFov::unknown;
+    if (properties.fovMutable) return StereoFov::mutable_fov;
+    return dispatch.create_swapchain && dispatch.destroy_swapchain && dispatch.enumerate_swapchain_images &&
+        dispatch.acquire_swapchain_image && dispatch.wait_swapchain_image && dispatch.release_swapchain_image &&
+        dispatch.locate_views ? StereoFov::fixed_fov : StereoFov::unknown;
 }
 
 bool compatible(const SessionState& state) {
@@ -72,19 +78,22 @@ extern "C" __declspec(dllexport) PreviewStatus __cdecl CheekyFovCrop_GetPreviewS
     return compatible(*current) ? current->crop_overlay.status : PreviewStatus::incompatible;
 }
 
-bool locate_optics(const SessionState& state, const Dispatch& dispatch, XrTime time, std::array<XrView, 2>& optics) {
+bool locate_optics(XrSession session, XrSpace view_space, const Dispatch& dispatch, XrTime time,
+    std::array<XrView, 2>& optics, bool require_pose = true) {
     XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
     locate.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
     locate.displayTime = time;
-    locate.space = state.view_space;
+    locate.space = view_space;
     XrViewState tracking{XR_TYPE_VIEW_STATE};
     for (auto& eye : optics) eye.type = XR_TYPE_VIEW;
     std::uint32_t count{};
     constexpr auto valid_pose = XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
-    return dispatch.locate_views && XR_SUCCEEDED(dispatch.locate_views(state.session, &locate, &tracking,
+    return dispatch.locate_views && XR_SUCCEEDED(dispatch.locate_views(session, &locate, &tracking,
         unsigned(optics.size()), &count, optics.data())) && count == optics.size() &&
-        (tracking.viewStateFlags & valid_pose) == valid_pose && valid(optics[0].fov) && valid(optics[1].fov);
+        (!require_pose || (tracking.viewStateFlags & valid_pose) == valid_pose) && valid(optics[0].fov) && valid(optics[1].fov);
 }
+
+#include "fov_padding.inl"
 
 // Prepare display-only pixels on the app thread. The presenter uses the last
 // released atlas while the game updates the second swapchain.
@@ -114,7 +123,7 @@ void update(SessionState& state, const Dispatch& dispatch, const XrFrameEndInfo*
     if (mask.needed() && now >= overlay.next_optics) {
         overlay.next_optics = now + 120;
         std::array<XrView, 2> optics{};
-        if (locate_optics(state, dispatch, source->displayTime, optics)) {
+        if (locate_optics(state.session, state.view_space, dispatch, source->displayTime, optics)) {
             std::lock_guard lock(state_mutex);
             overlay.optics = optics;
             overlay.optics_valid = true;

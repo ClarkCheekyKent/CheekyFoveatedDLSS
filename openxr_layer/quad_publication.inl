@@ -204,8 +204,13 @@ XrResult end_frame_with_publication(XrSession session, const XrFrameEndInfo* inf
             log_vram = bool(found->second.vram_adapter);
         }
     }
+    headset_crop::PaddedFrame padded;
     headset_crop::Frame crop;
-    if (!output && !log_vram) return next(session, crop.apply(session, info, application_layers));
+    const auto crop_submission = [&](const XrFrameEndInfo* frame) {
+        const auto* prepared = padded.apply(session, frame, application_layers);
+        return crop.apply(session, prepared, application_layers);
+    };
+    if (!output && !log_vram) return next(session, crop_submission(info));
     const auto output11 = std::dynamic_pointer_cast<Output11>(output);
     const auto output12 = std::dynamic_pointer_cast<Output12>(output);
     auto frame = *info;
@@ -282,7 +287,7 @@ XrResult end_frame_with_publication(XrSession session, const XrFrameEndInfo* inf
         std::optional<cheeky::fg::D3D11Bridge::ContextGuard> guard;
         if (output11->hold_runtime_context) guard.emplace(output11->multithread.Get());
         result = next(session, &frame);
-    } else result = next(session, output ? &frame : crop.apply(session, info, application_layers));
+    } else result = next(session, output ? &frame : crop_submission(info));
     if (XR_SUCCEEDED(result) && submitted && submitted->viewCount) report_publication(session, *submitted);
     return result;
 }

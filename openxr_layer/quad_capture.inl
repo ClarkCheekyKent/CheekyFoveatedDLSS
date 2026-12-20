@@ -88,7 +88,8 @@ XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEnumerateViewConfigurationViews(XrInstan
         const auto result = dispatch.enumerate_view_configuration_views(instance, system, type, capacity, count, output);
         if (XR_SUCCEEDED(result) && capacity >= 2 && count && *count == 2 && output &&
             type == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO && cheeky::fov_crop::enabled(fov_crop) &&
-            headset_crop::mutable_stereo(dispatch, instance, system)) cheeky::fov_crop::recommend(fov_crop, output);
+            headset_crop::stereo_fov(dispatch, instance, system) != headset_crop::StereoFov::unknown)
+            cheeky::fov_crop::recommend(fov_crop, output);
         return finish(result);
     }
     if(!count||(capacity&&!output))return finish(XR_ERROR_VALIDATION_FAILURE);

@@ -563,6 +563,8 @@ constexpr unsigned input_diagnostic_rounds = 8;
     return true;
 }
 
+namespace headset_crop { struct Padding; }
+
 struct SessionState {
     ULONGLONG input_log_tick{};
     unsigned input_log_rounds{};
@@ -632,6 +634,7 @@ struct SessionState {
         bool optics_valid{}, visible{};
     } crop_overlay;
     cheeky::fov_crop::Settings fov_crop;
+    std::shared_ptr<headset_crop::Padding> crop_padding;
     Microsoft::WRL::ComPtr<ID3D12Resource> cursor_upload;
     bool cursor_ready{}, cursor_failed{}, cursor_controller_drag{};
     struct LocatedProjection {
@@ -749,6 +752,9 @@ struct SwapchainState {
     bool has_acquired{};
     bool has_released{};
     cheeky::fg::Image publication_copy;
+    cheeky::fg::Image crop_copy;
+    bool crop_capture{};
+    bool crop_presenter{};
 };
 
 // Hold state_mutex. Whether the app's releases wait for the presenter's next
@@ -3059,6 +3065,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
     std::lock_guard menu_lock(menu_mutex);
     std::vector<std::shared_ptr<cheeky::fg::Presenter>> retired_presenters;
     std::vector<SessionState::CropOverlay> retired_crops;
+    std::vector<std::shared_ptr<headset_crop::Padding>> retired_padding;
     Dispatch dispatch{};
     XrAction action{XR_NULL_HANDLE};
     XrActionSet action_set{XR_NULL_HANDLE};
@@ -3088,6 +3095,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
                     retired_crops.push_back(std::move(session_it->second.crop_overlay));
                 session_it->second.calibration.destroy(cheeky::openxr_calibration::bridge());
                 if(session_it->second.fg)retired_presenters.push_back(std::move(session_it->second.fg));
+                if (session_it->second.crop_padding) retired_padding.push_back(std::move(session_it->second.crop_padding));
                 session_it = sessions.erase(session_it);
             } else {
                 ++session_it;
@@ -3107,6 +3115,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
     }
     for(auto& presenter:retired_presenters)presenter->invalidate_temporal();
     retired_presenters.clear();
+    retired_padding.clear();
     for (auto& crop : retired_crops) for (auto& buffer : crop.buffers) if (buffer) destroy_menu(buffer->colors, dispatch);
     if (action != XR_NULL_HANDLE && dispatch.destroy_action != nullptr) {
         static_cast<void>(dispatch.destroy_action(action));
@@ -3285,12 +3294,16 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
     // work keep using it. The runtime's queue follows it through the handoff.
     session_state.runtime_order = order;
     if (session_state.graphics_api == 11 || session_state.graphics_api == 12) {
-        if (cheeky::fov_crop::enabled(instance_state->fov_crop) &&
-            headset_crop::mutable_stereo(instance_state->dispatch, instance, info->systemId))
-            session_state.fov_crop = instance_state->fov_crop;
-        log_startup("FOV-CROP runtime=%s graphics_api=D3D%u requested=%u active=%u\n", instance_state->runtime_name.c_str(),
+        if (cheeky::fov_crop::enabled(instance_state->fov_crop)) {
+            const auto mode = headset_crop::stereo_fov(instance_state->dispatch, instance, info->systemId);
+            if (mode == headset_crop::StereoFov::fixed_fov)
+                session_state.crop_padding = headset_crop::Padding::create(session_state, instance_state->dispatch);
+            if (mode == headset_crop::StereoFov::mutable_fov || session_state.crop_padding)
+                session_state.fov_crop = instance_state->fov_crop;
+        }
+        log_startup("FOV-CROP runtime=%s graphics_api=D3D%u requested=%u active=%u padding=%u\n", instance_state->runtime_name.c_str(),
             session_state.graphics_api, unsigned(cheeky::fov_crop::enabled(instance_state->fov_crop)),
-            unsigned(cheeky::fov_crop::enabled(session_state.fov_crop)));
+            unsigned(cheeky::fov_crop::enabled(session_state.fov_crop)), unsigned(bool(session_state.crop_padding)));
     }
     session_state.generation = next_session_generation.fetch_add(
         1U, std::memory_order_relaxed
@@ -3336,6 +3349,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     std::shared_ptr<cheeky::fg::Presenter> retired_fg;
     std::shared_ptr<cheeky::quad_publication::Output> retired_output;
     SessionState::CropOverlay retired_crop;
+    std::shared_ptr<headset_crop::Padding> retired_padding;
     Dispatch dispatch{};
     XrSpace gaze_space{XR_NULL_HANDLE};
     XrSpace calibration_local_space{XR_NULL_HANDLE}, view_space{XR_NULL_HANDLE};
@@ -3357,6 +3371,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
         destroy_menu(session_it->second.performance_card.next, dispatch);
         destroy_menu(session_it->second.performance_card.shown, dispatch);
         retired_crop = std::move(session_it->second.crop_overlay);
+        retired_padding = std::move(session_it->second.crop_padding);
         gaze_space = session_it->second.gaze_space;
         calibration_local_space = session_it->second.calibration_local_space;
         view_space = session_it->second.view_space;
@@ -3379,6 +3394,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     }
     if(retired_fg)retired_fg->invalidate_temporal();
     retired_fg.reset();
+    retired_padding.reset();
     for (auto& buffer : retired_crop.buffers) if (buffer) destroy_menu(buffer->colors, dispatch);
     if (retired_output) retired_output->close();
     age_retired_chains(session,true);
@@ -4282,9 +4298,13 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSwapchain(
         state.swapchain = *swapchain;
         state.session = session;
         state.create_info = *create_info;
+        const auto session_it = sessions.find(session);
+        // A static image may only be released once, before its first xrEndFrame.
+        state.crop_capture = session_it != sessions.end() && session_it->second.crop_padding &&
+            (create_info->createFlags & XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT) && create_info->faceCount == 1 &&
+            (create_info->usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT);
         swapchains.emplace(*swapchain, std::move(state));
         swapchain_generation.fetch_add(1U, std::memory_order_release);
-        const auto session_it = sessions.find(session);
         if (session_it != sessions.end()) {
             publish_snapshot_locked(&session_it->second);
         }
@@ -4308,7 +4328,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySwapchain(
         if (instance == nullptr) return XR_ERROR_HANDLE_INVALID;
         next = instance->dispatch.destroy_swapchain;
         const auto session_it = sessions.find(session);
-        if (session_it != sessions.end()) {
+        if (session_it != sessions.end() && !swapchain_it->second.crop_presenter) {
             fg_to_forget=session_it->second.fg;
             quad_to_invalidate=session_it->second.quad_capture;
             if(fg_to_forget)session_it->second.fg_retire_pending=true;
@@ -4477,7 +4497,11 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrWaitSwapchainImage(
         if (instance == nullptr) return XR_ERROR_HANDLE_INVALID;
         next = instance->dispatch.wait_swapchain_image;
         const auto owner=sessions.find(swapchain_it->second.session);
-        if(owner!=sessions.end())presenter=owner->second.fg;
+        if (owner != sessions.end()) {
+            if (!swapchain_it->second.crop_presenter) presenter = owner->second.fg;
+            else if (owner->second.crop_padding && owner->second.crop_padding->uses_runtime_queue(true))
+                next = runtime_wait_swapchain_image.load();
+        }
     }
     if (!next) return XR_ERROR_FUNCTION_UNSUPPORTED;
     const auto wait_start=cheeky::fg::TimingClock::now();
@@ -4515,6 +4539,10 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
     bool hold{};
     bool quad_output_copy{};
     cheeky::fg::Image publication_copy;
+    std::shared_ptr<headset_crop::Padding> padding;
+    Microsoft::WRL::ComPtr<IUnknown> crop_source;
+    DXGI_FORMAT crop_format{};
+    bool crop_presenter{};
     // Shadow eye identity: D3D12 eye rectangles this image carried last frame.
     struct EyeIdentityImage { std::uint32_t eye{}, slice{}; float u0{}, v0{}, u1{}, v1{}; };
     std::array<EyeIdentityImage, 2> eye_identity_images{};
@@ -4533,11 +4561,26 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
         next = instance->dispatch.release_swapchain_image;
         auto& chain = swapchain_it->second;
         auto owner = sessions.find(session);
+        crop_presenter = chain.crop_presenter;
+        if (owner != sessions.end() && owner->second.crop_padding && next) {
+            if (crop_presenter && owner->second.crop_padding->uses_runtime_queue(true))
+                next = runtime_release_swapchain_image.load();
+            if (chain.crop_capture && !(chain.create_info.createFlags & XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT) &&
+                !chain.acquired_images.empty() && chain.acquired_images.front().second) {
+                padding = owner->second.crop_padding;
+                crop_format = static_cast<DXGI_FORMAT>(chain.create_info.format);
+                if (acquired_index < chain.calibration_images.size()) {
+                    auto* resource = chain.calibration_images[acquired_index];
+                    if (owner->second.graphics_api == 12) crop_source = static_cast<ID3D12Resource*>(resource);
+                    else crop_source = static_cast<ID3D11Texture2D*>(resource);
+                }
+            }
+        }
         // Only a valid release (oldest image acquired and waited) without
         // extension structures is held; the runtime judges the rest at once.
-        hold = next && owner != sessions.end() && holds_app_releases_locked(owner->second) &&
+        hold = !crop_presenter && next && owner != sessions.end() && holds_app_releases_locked(owner->second) &&
             !chain.acquired_images.empty() && chain.acquired_images.front().second && (!release_info || !release_info->next);
-        if (next && owner != sessions.end() && !chain.acquired_images.empty() && chain.acquired_images.front().second &&
+        if (!crop_presenter && next && owner != sessions.end() && !chain.acquired_images.empty() && chain.acquired_images.front().second &&
             acquired_index < chain.calibration_images.size() &&
             (chain.create_info.usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT)) {
             owner->second.calibration.before_release(cheeky::openxr_calibration::bridge(),
@@ -4560,6 +4603,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
         }
     }
     if (next == nullptr) return XR_ERROR_FUNCTION_UNSUPPORTED;
+    const auto crop_copy = padding && crop_source ? padding->capture(crop_source.Get(), crop_format, crop_presenter) : cheeky::fg::Image{};
     // OpenXR D3D12 colour images are render targets while the app owns them.
     for (unsigned i = 0; i < eye_identity_count && eye_identity_image && eye_identity_queue; ++i) {
         const auto& e = eye_identity_images[i];
@@ -4586,7 +4630,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
             const auto buffered=std::dynamic_pointer_cast<cheeky::fg::BufferedPresenter>(owner->second.fg);
             quad_capture_ready=buffered&&buffered->started;
         }
-        if (chain != swapchains.end() && owner != sessions.end() && (owner->second.fg || quad_output_copy) &&
+        if (!crop_presenter && chain != swapchains.end() && owner != sessions.end() && (owner->second.fg || quad_output_copy) &&
             quad_capture_ready &&
             (!owner->second.quad_capture||!owner->second.native_frame_begun) &&
             // D3D12 quad captures the composed eyes at xrEndFrame instead.
@@ -4672,6 +4716,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
             swapchain_it->second.released_index = acquired_index;
             swapchain_it->second.has_released = true;
             auto& chain = swapchain_it->second;
+            if (padding) chain.crop_copy = crop_copy;
             if (quad_output_copy) chain.publication_copy = std::move(publication_copy);
             if (!chain.acquired_images.empty()) chain.acquired_images.pop_front();
             chain.has_acquired = !chain.acquired_images.empty();
@@ -4682,6 +4727,18 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrReleaseSwapchainImage(
                 publish_snapshot_locked(&session_it->second);
             }
         }
+    }
+    return result;
+}
+
+// The presenter's output chains normally bypass our app-image tracking. Track
+// the ones used by padding as well, without feeding them back through FG.
+XRAPI_ATTR XrResult XRAPI_CALL crop_presenter_create_swapchain(XrSession session,
+    const XrSwapchainCreateInfo* info, XrSwapchain* chain) {
+    const auto result = cheeky_xrCreateSwapchain(session, info, chain);
+    if (XR_SUCCEEDED(result) && chain) {
+        std::lock_guard lock(state_mutex);
+        if (auto found = swapchains.find(*chain); found != swapchains.end()) found->second.crop_presenter = true;
     }
     return result;
 }
@@ -4717,6 +4774,25 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
         // The presenter's runtime frames carry the F8 menu's published layer.
         register_presenter_end_frame(owner.session,d.end_frame);fn.end_frame=presenter_end_frame_with_menu;
         auto candidate=std::make_shared<cheeky::fg::BufferedPresenter>();
+        if (owner.graphics_api==12 && owner.runtime_order) {
+            // Private output images are written on the runtime's queue.
+            const auto wait = runtime_wait_swapchain_image.load();
+            const auto release = runtime_release_swapchain_image.load();
+            if (wait && release) {
+                fn.wait_image = wait;
+                fn.release = release;
+                candidate->runtime_queue = owner.runtime_order->runtime;
+            }
+        }
+        if (owner.crop_padding) {
+            fn.create = crop_presenter_create_swapchain;
+            fn.destroy = cheeky_xrDestroySwapchain;
+            fn.enumerate = cheeky_xrEnumerateSwapchainImages;
+            fn.acquire = cheeky_xrAcquireSwapchainImage;
+            fn.wait_image = cheeky_xrWaitSwapchainImage;
+            fn.release = cheeky_xrReleaseSwapchainImage;
+            candidate->fixed_fov_padding = true;
+        }
         if (const auto output=std::dynamic_pointer_cast<cheeky::quad_publication::Output11>(owner.quad_output))
             candidate->quad_publish11 = [output](const auto& textures,
                 const auto* stereo,XrSpace space,XrTime time,auto& views) {
@@ -4754,8 +4830,21 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
             candidate->quad_input=bool(owner.quad_capture);
             if(owner.quad_capture&&owner.quad_capture->d3d11)owner.quad_capture->d3d11->fg_bridge.reset();
             candidate->trace=[](const char* message) noexcept {log_startup("%s\n",message);};
-            candidate->retire_chain=[session=owner.session,destroy=d.destroy_swapchain](XrSwapchain chain) noexcept {
-                retire_private_chain(session,chain,destroy);};
+            candidate->retire_chain=[session=owner.session,destroy=d.destroy_swapchain,
+                tracked=bool(owner.crop_padding)](XrSwapchain chain) noexcept {
+                if (tracked) {
+                    // Forget the snapshot now and keep the runtime's delayed destruction.
+                    {
+                        std::lock_guard lock(state_mutex);
+                        swapchains.erase(chain);
+                    }
+                    {
+                        std::lock_guard lock(app_release_order.mx);
+                        app_release_order.chains.erase(chain);
+                    }
+                }
+                retire_private_chain(session,chain,destroy);
+            };
             if(candidate->setup11(owner.session,fn,static_cast<ID3D11Device*>(owner.graphics_device),owner.generation,
                 &cheeky::quad_capture::d3d11_dispatch_mutex)){
                 candidate->set_native_frame_pending(owner.native_waits_pending!=0||owner.native_frame_begun);
@@ -4776,14 +4865,6 @@ std::shared_ptr<cheeky::fg::Presenter> update_fg_at_frame_boundary(
         candidate->trace=[](const char* message) noexcept {log_startup("%s\n",message);};
         auto* device12=owner.graphics_api==12?static_cast<ID3D12Device*>(owner.graphics_device):nullptr;
         auto* queue12=owner.graphics_api==12?static_cast<ID3D12CommandQueue*>(owner.graphics_queue):nullptr;
-        if(owner.graphics_api==12&&owner.runtime_order){
-            // The presenter writes its own swapchain images only on the
-            // runtime's queue, so their waits and releases need no handoff to
-            // the game queue: give it the runtime's own functions.
-            const auto wait=runtime_wait_swapchain_image.load();
-            const auto release=runtime_release_swapchain_image.load();
-            if(wait&&release){fn.wait_image=wait;fn.release=release;candidate->runtime_queue=owner.runtime_order->runtime;}
-        }
         if(owner.graphics_api==11) {
             auto bridge=std::make_shared<cheeky::fg::D3D11Bridge>();
             bridge->dispatch_mutex=&cheeky::quad_capture::d3d11_dispatch_mutex;

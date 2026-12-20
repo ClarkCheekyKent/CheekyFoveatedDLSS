@@ -10,7 +10,7 @@ inline ComPtr<ID3D11DeviceContext> context;
 // blocks until the previously begun frame has ended. A frame loop that waits
 // while holding up its own xrEndFrame therefore stalls here instead of passing.
 struct Runtime {
-    struct Chain {ComPtr<ID3D11Texture2D> texture;bool acquired{},waited{};};
+    struct Chain {ComPtr<ID3D11Texture2D> texture;bool acquired{},waited{},static_image{},released{};};
     static inline std::mutex m;
     static inline std::condition_variable changed;
     static inline std::unordered_map<XrSwapchain,Chain> chains;
@@ -20,14 +20,17 @@ struct Runtime {
     static inline DWORD frame_thread{};
     static inline unsigned generated_run{},longest_generated_run{};
     static inline XrSwapchain fail_acquire{};
+    static inline XrSwapchain timeout_wait{};
     static inline const std::uint64_t* upload_submission{};
     static inline std::uint64_t required_submission{};
     static void error(){++errors;}
     static XrResult XRAPI_CALL create(XrSession,const XrSwapchainCreateInfo* info,XrSwapchain* out){
-        D3D11_TEXTURE2D_DESC d{};d.Width=info->width;d.Height=info->height;d.MipLevels=1;d.ArraySize=info->arraySize;d.SampleDesc.Count=1;
+        D3D11_TEXTURE2D_DESC d{};d.Width=info->width;d.Height=info->height;d.MipLevels=1;d.ArraySize=info->arraySize;d.SampleDesc.Count=info->sampleCount;
         const auto typed=DXGI_FORMAT(info->format);d.Format=cheeky::fg::srgb_color(typed)?cheeky::fg::color_family(typed):typed;
         d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
-        Chain chain;if(FAILED(device->CreateTexture2D(&d,nullptr,&chain.texture)))return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
+        Chain chain;
+        chain.static_image = (info->createFlags & XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT) != 0;
+        if(FAILED(device->CreateTexture2D(&d,nullptr,&chain.texture)))return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
         std::lock_guard lock(m);*out=reinterpret_cast<XrSwapchain>(++next_chain);chains[*out]=std::move(chain);return XR_SUCCESS;
     }
     static XrResult XRAPI_CALL destroy(XrSwapchain chain){std::lock_guard lock(m);chains.erase(chain);return XR_SUCCESS;}
@@ -37,14 +40,18 @@ struct Runtime {
     }
     static XrResult XRAPI_CALL acquire(XrSwapchain chain,const XrSwapchainImageAcquireInfo*,unsigned* index){
         std::lock_guard lock(m);if(chain==fail_acquire){fail_acquire={};return XR_ERROR_RUNTIME_FAILURE;}
-        auto& c=chains.at(chain);if(c.acquired)error();c.acquired=true;c.waited=false;*index=0;return XR_SUCCESS;
+        auto& c=chains.at(chain);
+        if(c.static_image&&c.released)return XR_ERROR_CALL_ORDER_INVALID;
+        if(c.acquired)error();c.acquired=true;c.waited=false;*index=0;return XR_SUCCESS;
     }
     static XrResult XRAPI_CALL wait_image(XrSwapchain chain,const XrSwapchainImageWaitInfo*){
-        std::lock_guard lock(m);auto& c=chains.at(chain);if(!c.acquired)error();c.waited=true;return XR_SUCCESS;
+        std::lock_guard lock(m);auto& c=chains.at(chain);if(!c.acquired)error();
+        if(chain==timeout_wait){timeout_wait={};return XR_TIMEOUT_EXPIRED;}
+        c.waited=true;return XR_SUCCESS;
     }
     static XrResult XRAPI_CALL release(XrSwapchain chain,const XrSwapchainImageReleaseInfo*){
         std::lock_guard lock(m);auto& c=chains.at(chain);if(!c.acquired||!c.waited)error();
-        if(upload_submission&&*upload_submission<required_submission)error();c.acquired=c.waited=false;return XR_SUCCESS;
+        if(upload_submission&&*upload_submission<required_submission)error();c.acquired=c.waited=false;c.released=true;return XR_SUCCESS;
     }
     static XrResult XRAPI_CALL wait_frame(XrSession,const XrFrameWaitInfo*,XrFrameState* state){
         Sleep(4);std::unique_lock lock(m);
@@ -67,7 +74,7 @@ struct Runtime {
         fn.release=release;fn.wait_frame=wait_frame;fn.begin_frame=begin;fn.end_frame=end;return fn;
     }
     static void reset(){std::lock_guard lock(m);chains.clear();begun=ended=0;clock_time=0;frame_thread=0;waits=ends=scenes=errors=stalls=0;generated_run=longest_generated_run=0;
-        fail_acquire={};upload_submission=nullptr;required_submission=0;}
+        fail_acquire=timeout_wait={};upload_submission=nullptr;required_submission=0;}
 };
 inline ComPtr<ID3D11Texture2D> texture(DXGI_FORMAT f,const std::array<float,4>& color,unsigned size=64){
     D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=size;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;

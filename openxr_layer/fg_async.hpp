@@ -17,6 +17,7 @@ namespace cheeky::fg {
 // the runtime frame functions. A separate worker waits for inference completion.
 // Three native leases and two ready pairs bound latency and texture ownership.
 struct BufferedPresenter final : Presenter, BufferedGpuResources {
+    bool fixed_fov_padding{};
     std::unique_ptr<FrameBackend> backend;
     bool native_nr_only{}; // Latched when the layer creates this frame owner.
     bool native_quad_buffered{}; // Present native quad frames on the submission thread.
