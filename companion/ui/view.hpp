@@ -127,6 +127,7 @@ struct View {
         shown[fact::sr] = rr != Seen::yes;
         shown[fact::rr] = rr == Seen::yes || (rr == Seen::unknown && facts.ray_reconstruction_file);
         shown[fact::dx11] = facts.dx11 == Seen::yes;
+        shown[fact::vulkan_dlss] = status.vulkan_dlss;
         shown[fact::hdr] = facts.hdr == Seen::yes;
         shown[fact::uevr] = facts.uevr || status.uevr;
         shown[fact::afw] = facts.dx11 != Seen::yes && (status.reachable ? status.afw_possible : facts.uevr);

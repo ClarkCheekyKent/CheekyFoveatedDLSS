@@ -177,6 +177,12 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
         require(!on(rows::upscaling(), "CenterPreset") && on(rows::upscaling(), "RrCenterPreset") && on(rows::upscaling(), "D3D12LowerHook"), "Ray Reconstruction has its own");
         values[fact::dx11] = 1;
         require(!on(rows::upscaling(), "D3D12LowerHook"), "DX12 options are left out in DX11 games");
+        values[fact::sr] = 1;
+        require(!on(rows::upscaling(), "FixMotionBlur"), "DX11 DLSS has no motion blur workaround");
+        values[fact::vulkan_dlss] = 1;
+        require(on(rows::upscaling(), "FixMotionBlur"), "Vulkan DLSS shows the workaround with DX11 headset submission");
+        values[fact::sr] = 0;
+        require(!on(rows::upscaling(), "FixMotionBlur"), "Ray Reconstruction has no motion blur workaround");
         values["NrProcessingOrder"] = 2;
         require(on(rows::dlss5(), "NrOpticalPreset") && !on(rows::dlss5(), "NrOpticalShare"), "DLSS 5 has its own optical flow");
         values["FgEnabled"] = 1; values["FgCenterMethod"] = cheeky_fg_optical_flow;
@@ -257,10 +263,10 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
 
     const std::string text = R"({"protocol":1,"message":"say \"hi\", {x}\nbye","ready":true,"nr":"Active","list":[{"ready":false},2],)"
         R"("fg":{"state":"Presenting","ready":false,"cadence":{"valid":true,"game_fps":45.5,"unique_fps":90}},)"
-        R"("settings":{"Enabled":false,"Width":0.625,"Unknown":3},"game_dlss":{"state":"active"}})";
+        R"("settings":{"Enabled":false,"Width":0.625,"Unknown":3},"game_dlss":{"state":"active","vulkan":true}})";
     const auto status = read_status(text);
     require(status.reachable && status.ready && status.message == "say \"hi\", {x} bye" && status.frame_gen == "Presenting" && status.dlss5 == "Active" &&
-        status.game_dlss == "active" && status.game_fps == 45.5 && status.headset_fps == 90, "Status is read from its own level");
+        status.game_dlss == "active" && status.vulkan_dlss && status.game_fps == 45.5 && status.headset_fps == 90, "Status is read from its own level");
     require(!is_on(status.settings, "Enabled") && value_of(status.settings, "Width") == .625 && !status.settings.contains("Unknown") &&
         status.settings.contains("Height"), "Settings are read");
     const std::string quad_text = R"({"protocol":1,"ready":true,"renderer":0,"nr_details":{"evaluations":4,"hdr_input":true},"apis":[{"reconstruction_feature":0,"crop":{}},)"

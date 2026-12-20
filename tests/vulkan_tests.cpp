@@ -32,10 +32,18 @@ VulkanNgxResource* original_motion{};
 VkBuffer motion_readback{};
 VkDeviceSize motion_readback_offset{};
 bool inspect_motion{},expect_converted_motion{};
+bool expect_packed_creation{};
 int expected_history_reset{-1};
 template<class T> T load(const char* name){return reinterpret_cast<T>(api.gdpa(api.device,name));}
 NgxResult create(VkCommandBuffer,unsigned feature,NgxParameters* p,NgxHandle** out) {
     require((feature==1 || feature==18) && get_ui(p,"Width") && get_ui(p,"OutWidth"),"private create contract");
+    if (feature == 1 && get_ui(p,"PerfQualityValue") != 5U && expect_packed_creation) {
+        void* motion{};
+        require(ngx_succeeded(p->Get("MotionVectors",&motion)) && motion && motion!=original_motion,
+            "private creation must receive the packed motion texture");
+        require(!get_ui(p,"DLSS.Input.MV.Subrect.Base.X") && !get_ui(p,"DLSS.Input.MV.Subrect.Base.Y"),
+            "packed motion must start at zero during private creation");
+    }
     ++creations;*out=reinterpret_cast<NgxHandle*>(new FakeFeature{feature,get_ui(p,"PerfQualityValue")});return 1;
 }
 NgxResult release(NgxHandle* handle){delete reinterpret_cast<FakeFeature*>(handle);++releases;return 1;}
@@ -49,7 +57,7 @@ NgxResult evaluate(VkCommandBuffer cmd,const NgxHandle* handle,const NgxParamete
         require(get_ui(p,"Reset")==static_cast<unsigned>(expected_history_reset),"private history must reset after a bypass and stay warm on consecutive frames");
     if(inspect_motion && !nr && !peripheral) {
         void* mv{};require(ngx_succeeded(p->Get("MotionVectors",&mv)),"motion binding");
-        require((mv!=original_motion)==expect_converted_motion,"fixed crop must preserve game motion resource; moving crop must convert");
+        require((mv!=original_motion)==expect_converted_motion,"unexpected original or zero-origin motion binding");
         const auto x=get_ui(p,"DLSS.Input.MV.Subrect.Base.X"),y=get_ui(p,"DLSS.Input.MV.Subrect.Base.Y");
         require(x==(expect_converted_motion?0U:get_ui(p,"DLSS.Input.Color.Subrect.Base.X")) &&
             y==(expect_converted_motion?0U:get_ui(p,"DLSS.Input.Depth.Subrect.Base.Y")),"motion crop coordinates");
@@ -276,7 +284,11 @@ int run_vulkan_tests(bool real, bool integration) {
             DlssFrameContract contract{};require(read_ngx_frame_contract(&p,123,1,contract),"frame decode");
             if(frame==2)settings.width=.75F;
             if(!real)settings.height_offset=frame==3?.25F:0.0F;
-            inspect_motion=!real && frame<8;expect_converted_motion=frame==3 || frame==4;
+            settings.fix_motion_blur=frame==5 || frame==6;
+            inspect_motion=!real && frame<8;
+            expect_converted_motion=frame==3 || frame==4 || settings.fix_motion_blur;
+            expect_packed_creation=settings.fix_motion_blur;
+            expected_history_reset=!real && frame>=5 && frame<=7?(frame==6?0:1):-1;
             if(frame==4){settings.peripheral_dlaa_enabled=true;settings.alignment_border_enabled=false;}
             if(frame==6){settings.peripheral_dlaa_enabled=false;settings.nr_enabled=true;settings.nr_width=settings.nr_height=.5F;settings.nr_transition_width=0;}
             if(frame==7)settings.nr_processing_order=NrProcessingOrder::before_upscaling;
@@ -285,6 +297,7 @@ int run_vulkan_tests(bool real, bool integration) {
             if(integration) {
                 if(!integrated_feature)require(ngx_succeeded(real_sr.create(cmd,1,&p,&integrated_feature)),"game Vulkan feature creation");
                 if(frame==2)require(command("1\n2\nset\nWidth=0.75\n"),"resize fixed SR");
+                if(frame==5)require(command("1\n3\nset\nCenterPreset=11\nFixMotionBlur=true\n"),"enable packed motion with preset K");
                 result=real_sr.evaluate(cmd,integrated_feature,&p,nullptr);
                 require(ngx_succeeded(result),"intercepted game evaluation");
                 char status[32768]{};require(snapshot(status,sizeof(status)),"runtime snapshot");
@@ -326,7 +339,8 @@ int run_vulkan_tests(bool real, bool integration) {
             }
             api.UnmapMemory(device,memory);
         }
-        if(!real)require(creations==6 && evaluations==11 && nr_evaluations==3 && peripheral_evaluations==2,"feature cache or pass count mismatch");
+        if(!real)require(creations==8 && evaluations==11 && nr_evaluations==3 && peripheral_evaluations==2,"feature cache or pass count mismatch");
+        expect_packed_creation=false;expected_history_reset=-1;
         if(!real) {
             // Worker threads can retain more command recordings than there are
             // queued frames. A single mono view must handle the whole rotation.

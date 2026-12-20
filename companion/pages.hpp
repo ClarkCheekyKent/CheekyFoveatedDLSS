@@ -27,6 +27,7 @@ inline constexpr char live[] = "@live", // The game answers.
     native_vr[] = "@native_vr",
     sr[] = "@sr", rr[] = "@rr", // The presets that apply; both if the game has not shown which it uses.
     dx11[] = "@dx11", hdr[] = "@hdr", // Seen now or the last time. Absent: no, or not known.
+    vulkan_dlss[] = "@vulkan_dlss",
     uevr[] = "@uevr", // UEVR makes it a VR game.
     afw[] = "@afw", // As above, and UEVR's AFW rendering is on, or may be when the game does not run.
     quad[] = "@quad", // The running game draws separate center views.
@@ -188,7 +189,7 @@ inline bool peripheral_dlss(V v) { return is_on(v, "PeripheralDlaa"); }
 inline bool peripheral_sr(V v) { return peripheral_dlss(v) && sr_preset(v); }
 inline bool peripheral_rr(V v) { return peripheral_dlss(v) && rr_preset(v); }
 inline bool not_dx11(V v) { return !is_on(v, fact::dx11); }
-inline bool sr_not_dx11(V v) { return sr_preset(v) && not_dx11(v); }
+inline bool sr_motion_blur(V v) { return sr_preset(v) && (not_dx11(v) || is_on(v, fact::vulkan_dlss)); }
 inline bool manual_multiplier(V v) { return !is_on(v, "FgAutoMultiplier"); }
 inline bool quad_fg(V v) { return is_on(v, fact::quad_fg); }
 inline bool not_quad_fg(V v) { return !quad_fg(v); }
@@ -308,13 +309,13 @@ inline const std::vector<Row>& upscaling() {
         heading(L"Quality"),
         needs_game(when(shown::quad, note(L"This game draws separate views for the center. The center settings apply to those, and the periphery settings to the two outer views."))),
         needs_game(choice("CenterPreset", L"Center preset", choices::center_preset, L"", shown::sr_preset)),
+        needs_game(toggle("FixMotionBlur", L"Fix motion-vector blur", L"For DX12 and Vulkan DLSS with input-resolution motion vectors. Try it if a preset smears in motion.", shown::sr_motion_blur)),
         needs_game(choice("RrCenterPreset", L"Center preset, Ray Reconstruction", choices::rr_preset, L"", shown::rr_preset)),
         needs_game(slider("CenterSupersampling", L"Center supersampling", 1, 2, .05F, Unit::times, L"Sharper center, more GPU work.")),
         needs_game(toggle("PeripheralDlaa", L"Peripheral DLSS", L"Runs DLSS on the area around the center too.")),
         needs_game(choice("PeripheralDlaaPreset", L"Peripheral preset", choices::periphery_preset, L"", shown::peripheral_sr)),
         needs_game(choice("RrPeripheralPreset", L"Peripheral preset, Ray Reconstruction", choices::rr_preset, L"", shown::peripheral_rr)),
         needs_game(slider("PeripheralDlaaScale", L"Peripheral scale", .2F, 1, .05F, Unit::percent, L"Share of the game's DLSS input size.", shown::peripheral_dlss)),
-        needs_game(toggle("FixMotionBlur", L"Fix motion-vector blur", L"DX12 only. Try it if a preset looks blurry in motion.", shown::sr_not_dx11)),
         heading(L"Focus area"),
         slider("Width", L"Width", .2F, 1, .01F, Unit::percent, L"", shown::not_quad),
         slider("Height", L"Height", .2F, 1, .01F, Unit::percent, L"", shown::not_quad),
