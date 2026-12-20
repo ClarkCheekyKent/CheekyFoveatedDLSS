@@ -81,7 +81,11 @@ inline VulkanProfile sync_vulkan_profile(const std::filesystem::path& file, cons
                 }
             }
         }
-        if (paths.empty()) return remove_vulkan_profile(file) ? VulkanProfile::ready : VulkanProfile::failed;
+        if (paths.empty()) {
+            if (!remove_vulkan_profile(file)) return VulkanProfile::failed;
+            std::filesystem::remove(file, error);
+            return error ? VulkanProfile::failed : VulkanProfile::ready;
+        }
         // The loader selects one settings file. Yield to a configuration from
         // another tool, including a machine-wide one that ours would shadow.
         if (has_other_vulkan_profile(HKEY_CURRENT_USER, file) || has_other_vulkan_profile(HKEY_LOCAL_MACHINE, {})) {
