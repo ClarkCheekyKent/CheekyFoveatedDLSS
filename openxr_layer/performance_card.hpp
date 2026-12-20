@@ -82,7 +82,11 @@ public:
         target->Clear(D2D1::ColorF(0, 0));
         const float w = static_cast<float>(size.cx), h = static_cast<float>(size.cy);
         frame(w, h);
-        mode == PerformanceOverlayMode::compact ? tiles(n, 34, 26, w - 68, false) : large(n, w, mode == PerformanceOverlayMode::full);
+        if (mode == PerformanceOverlayMode::compact) {
+            tiles(n, 34, 26, w - 68, false);
+            if (n.fg_optiflow_fallback)
+                write_text(L"FRAME GEN \u00b7 OPTIFLOW FALLBACK", Style::label, 38, 119, w - 76, mustard);
+        } else large(n, w, mode == PerformanceOverlayMode::full);
         resolution(views, w, h);
         const bool drawn = SUCCEEDED(target->EndDraw());
         target.Reset(); brush.Reset();
@@ -223,8 +227,9 @@ private:
         }
         if (n.frame_gen != RunState::off) {
             const bool running = n.frame_gen == RunState::running;
-            const auto state = !running ? std::wstring(L"FRAME GEN ON, NOT RUNNING") : n.headset_fps > 0 ? number(L"FRAME GEN RUNNING, %.0f FPS", n.headset_fps) : L"FRAME GEN RUNNING";
-            write_text(state, Style::label, x, line_y, right, running ? sage : red, DWRITE_TEXT_ALIGNMENT_TRAILING);
+            std::wstring state = n.fg_optiflow_fallback ? L"OPTIFLOW FALLBACK" : running ? L"FRAME GEN RUNNING" : L"FRAME GEN ON, NOT RUNNING";
+            if (running && n.headset_fps > 0) state += number(L", %.0f FPS", n.headset_fps);
+            write_text(state, Style::label, x, line_y, right, n.fg_optiflow_fallback ? mustard : running ? sage : red, DWRITE_TEXT_ALIGNMENT_TRAILING);
         }
         box(x, top, width, height, deep, .75F);
         double highest = n.budget_ms > 0 ? n.budget_ms * 2.2 : 0;
