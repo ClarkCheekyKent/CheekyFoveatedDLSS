@@ -5,6 +5,7 @@
 #include <string>
 #include <array>
 #include "eye_calibration_policy.hpp"
+#include "cheeky_gaze_abi.h"
 namespace cheeky::foveated_dlss {
 inline constexpr unsigned eye_calibration_failure_limit = 20;
 // LibOVR follows OpenXR's frame-loop policy: commit is its image release and
@@ -18,7 +19,7 @@ enum class EyeCalibrationBackend { none, openvr, openxr, libovr };
 // uses the render thread except protected native OpenXR pre-release copies;
 // UI only reads snapshots.
 struct EyeCalibrationStats {
-    bool enabled{};
+    bool enabled{}, consensus_unavailable{};
     EyeCalibrationMethod active_method{EyeCalibrationMethod::standard};
     unsigned acquisition_failure_streak{}, acquisition_confirmations{};
     EyeCalibrationBackend backend{};
@@ -78,7 +79,8 @@ const char* eye_calibration_status(const EyeCalibrationStats&) noexcept;
 const char* eye_calibration_backend_name(EyeCalibrationBackend) noexcept;
 std::string eye_calibration_json();
 // Session control. Disabling invalidates the pair and outstanding results.
-void eye_calibration_enable(bool) noexcept;
+void eye_calibration_enable(bool requested, bool allow_automatic = false) noexcept;
+void eye_calibration_observe_output(const CheekyGazeSnapshotV1&, unsigned width, unsigned height, bool vulkan) noexcept;
 void eye_calibration_recalibrate() noexcept;
 // Loader-lock safe: stop new captures/publications when the host detaches.
 // Resource draining remains on the render thread; enable() starts a new epoch.

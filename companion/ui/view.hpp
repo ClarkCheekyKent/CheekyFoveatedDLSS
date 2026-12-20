@@ -138,6 +138,7 @@ struct View {
         shown[fact::quad_publication_game] = facts.quad_publication_game && !native;
         shown[fact::quad_publication_active] = status.reachable && status.quad_output.has_value();
         shown[fact::full_crop] = status.full_crop;
+        shown[fact::consensus_unavailable] = status.reachable && status.consensus_unavailable;
         for (const auto& one : status.views) shown[fact::view(one.number)] = one.role;
         for (const auto& fold : folds) shown[fold] = 1;
         // The outer views cannot use DLSS-G, so Cheeky runs this instead (src/fg_capture.cpp).
@@ -429,6 +430,8 @@ struct View {
 
     // ---- Rows ----
     void set_row(const Row& row, double value) {
+        for (const auto& option : row.options)
+            if (option.value == value && !option_enabled(option, this->shown)) return;
         if (row.view) { // A role, which belongs to one view of the running game.
             for (auto& view : this->status.views) {
                 if (view.number != row.view || view.role == static_cast<int>(value)) continue;
@@ -450,7 +453,11 @@ struct View {
         const auto count = static_cast<std::ptrdiff_t>(options.size());
         for (std::ptrdiff_t i = 0; i < count; ++i) {
             if (options[i].value != row_value(row, this->shown)) continue;
-            if (i + direction >= 0 && i + direction < count) set_row(row, options[i + direction].value);
+            for (auto next = i + direction; next >= 0 && next < count; next += direction) {
+                if (!option_enabled(options[next], this->shown)) continue;
+                set_row(row, options[next].value);
+                return;
+            }
             return;
         }
     }
@@ -472,11 +479,13 @@ struct View {
             add_hit({track, row.key, {}, {}, [this, &row](int d) { step_choice(row, d); }, true});
             for (std::size_t i = 0; i < options.size(); ++i) {
                 const Rect part{track.x + each * i, track.y, each, track.h};
-                const bool chosen = options[i].value == value;
+                const bool enabled = option_enabled(options[i], this->shown);
+                const bool chosen = enabled && options[i].value == value;
                 if (chosen) canvas.fill(part.inset(3, 3), this->tint, t::control_radius - 2);
-                else if (over(part)) canvas.fill(part.inset(3, 3), t::raised_hover, t::control_radius - 2);
-                canvas.text(options[i].label, t::value, part, chosen ? t::on_accent : t::text, Align::center);
-                this->hits.push_back({part, {}, [this, &row, to = options[i].value] { this->focus = row.key; set_row(row, to); }, {}, {}, true});
+                else if (enabled && over(part)) canvas.fill(part.inset(3, 3), t::raised_hover, t::control_radius - 2);
+                canvas.text(options[i].label, t::value, part, chosen ? t::on_accent : enabled ? t::text : t::disabled, Align::center);
+                if (enabled)
+                    this->hits.push_back({part, {}, [this, &row, to = options[i].value] { this->focus = row.key; set_row(row, to); }, {}, {}, true});
             }
             return;
         }
@@ -1020,16 +1029,20 @@ struct View {
         for (std::size_t i = 0; i < this->popup.options.size(); ++i) {
             const auto& option = this->popup.options[i];
             const Rect item{r.x + 6, r.y + 6 + 32 * i, r.w - 12, 32};
-            if (static_cast<int>(i) == this->popup.hover) canvas.fill(item, t::raised_hover, 4);
+            const bool enabled = option_enabled(option, this->shown);
+            if (enabled && static_cast<int>(i) == this->popup.hover) canvas.fill(item, t::raised_hover, 4);
             const bool chosen = this->popup.pick ? option.value == this->popup.current : option.value == row_value(*this->popup.row, this->shown);
-            canvas.text(option.label, t::value, {item.x + 10, item.y, item.w - 20, item.h}, chosen ? this->tint : t::text);
+            canvas.text(option.label, t::value, {item.x + 10, item.y, item.w - 20, item.h},
+                !enabled ? t::disabled : chosen ? this->tint : t::text);
         }
     }
     void choose_popup(int item) {
         const auto list = std::move(this->popup);
         this->popup = {};
-        if (list.pick) { if (item >= 0) list.pick(list.options[item].value); }
-        else if (list.row && item >= 0) set_row(*list.row, list.options[item].value);
+        if (item >= 0 && option_enabled(list.options[item], this->shown)) {
+            if (list.pick) list.pick(list.options[item].value);
+            else if (list.row) set_row(*list.row, list.options[item].value);
+        }
         redraw();
     }
 
@@ -1077,8 +1090,16 @@ struct View {
         switch (key) {
         case VK_ESCAPE: choose_popup(-1); return true;
         case VK_RETURN: case VK_SPACE: choose_popup(this->popup.hover); return true;
-        case VK_DOWN: this->popup.hover = std::min(last, this->popup.hover + 1); redraw(); return true;
-        case VK_UP: this->popup.hover = std::max(0, this->popup.hover - 1); redraw(); return true;
+        case VK_DOWN: case VK_UP: {
+            const int direction = key == VK_DOWN ? 1 : -1;
+            for (int i = std::clamp(this->popup.hover + direction, 0, last); i >= 0 && i <= last; i += direction) {
+                if (!option_enabled(this->popup.options[i], this->shown)) continue;
+                this->popup.hover = i;
+                redraw();
+                break;
+            }
+            return true;
+        }
         default: return false;
         }
     }

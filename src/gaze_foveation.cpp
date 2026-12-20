@@ -7,6 +7,7 @@
 #include "native_gaze_selection.hpp"
 #include "afw_gaze.hpp"
 #include "eye_identity_ledger.hpp"
+#include "eye_calibration.hpp"
 #include "d3d12_ngx_dispatch.hpp"
 
 #include <Windows.h>
@@ -928,6 +929,7 @@ bool calculate_coordinated_crop(
         (snapshot.status_flags & CHEEKY_GAZE_STATUS_AMBIGUOUS_RESOURCE) != 0U;
 
     const auto resource_identity = native_resource_identity?native_resource_identity:canonical_identity(output_resource);
+    if (resource_identity) eye_calibration_observe_output(snapshot, output_width, output_height, native_resource_identity != 0);
     std::uint32_t matched_index{UINT32_MAX};
     std::uint32_t match_count{};
     bool packed_stereo_match{};

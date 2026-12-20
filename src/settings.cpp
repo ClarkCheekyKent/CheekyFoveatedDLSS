@@ -765,8 +765,10 @@ void clear_stereo_calibration() noexcept {
     ++stereo_mapping_revision;
     calibration = {};
 }
+std::atomic<bool> consensus_eye_mapping_unavailable{};
 bool eye_identity_vote_allowed() noexcept {
-    return !eye_marker_calibration.load(std::memory_order_acquire) &&
+    return !consensus_eye_mapping_unavailable.load(std::memory_order_acquire) &&
+        !eye_marker_calibration.load(std::memory_order_acquire) &&
         !manual_stereo_mapping.load(std::memory_order_acquire) && !quad_view_snapshot().active;
 }
 int left_role_from_outputs_locked();

@@ -22,6 +22,11 @@ Older settings files may hold `InvertStereoXOffset=1`, a separate switch that
 swapped the eyes for every method. It is read once as `ManualStereoRightFirst=1`
 and no longer written.
 
+If neither submitted OpenXR eye rectangle matches the DLSS output size for several
+frames, Cheeky can fall back to Marker calibration on supported graphics paths.
+Consensus is disabled in the menus while those sizes are incompatible. The
+saved eye identity method stays as selected.
+
 With markers selected, Cheeky follows marked DLSS outputs to the physical eyes submitted to OpenVR,
 OpenXR or LibOVR. The sharp region can then follow the correct eye when videos, menus or
 scenes change the order of the game's stereo views. Calibration starts enabled

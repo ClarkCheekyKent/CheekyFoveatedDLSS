@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <array>
+#include <atomic>
 #include <vector>
 
 namespace cheeky::foveated_dlss {
@@ -358,6 +359,8 @@ void clear_stereo_calibration() noexcept;
 // Swap returns the new role revision, or 0 when nothing changed.
 std::uint64_t swap_stereo_eye_roles(std::uint64_t role_revision) noexcept;
 bool confirm_stereo_eye_roles(std::uint64_t role_revision) noexcept;
+// Live geometry can require markers without changing the saved eye-identity method.
+extern std::atomic<bool> consensus_eye_mapping_unavailable;
 [[nodiscard]] bool eye_identity_vote_allowed() noexcept;
 // -1: the vote has not decided the current roles; 0: it kept the evaluation
 // order; 1: it swapped it.

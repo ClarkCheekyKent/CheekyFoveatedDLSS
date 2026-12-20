@@ -35,6 +35,7 @@ inline constexpr char live[] = "@live", // The game answers.
     quad_fg[] = "@quad_fg", // As above, and Frame Gen works on each of them.
     quad_publication_game[] = "@quad_publication_game", // Editing a game profile.
     quad_publication_active[] = "@quad_publication_active",
+    consensus_unavailable[] = "@consensus_unavailable",
     full_crop[] = "@full_crop"; // Automatic eye calibration has arrived at the full search.
 inline std::string view(int number) { return "@view" + std::to_string(number); } // The role of view 1 to 8; absent: no such view.
 }
@@ -44,7 +45,11 @@ struct Option {
     const wchar_t* label;
     bool game_dlss{}; // Works only with what the game gives its own DLSS.
     bool (*hidden)(const Values&){};
+    bool (*disabled)(const Values&){};
 };
+inline bool option_enabled(const Option& option, const Values& values) {
+    return !option.disabled || !option.disabled(values);
+}
 // fold: opens and closes the rows that name it. info: something to read, not to
 // change. button: the key is a command for the game, up to a "#".
 enum class RowKind { heading, note, toggle, slider, choice, fold, info, button };
@@ -124,7 +129,9 @@ inline constexpr Option passes[]{{1, L"1"}, {2, L"2"}, {3, L"3"}};
 inline constexpr Option center_mode[]{{0, L"Fixed"}, {1, L"Eye tracking"}, {2, L"Simulated", false, [](const Values&) { return !foveated_dlss::debug_controls; }}};
 inline constexpr Option overlay[]{{0, L"Off"}, {1, L"Compact"}, {2, L"Detailed"}, {3, L"Full"}};
 inline constexpr Option pattern[]{{0, L"Figure eight (8 s)"}, {1, L"Slow sweep (20 s)"}, {2, L"Jump every 2 s"}, {3, L"Jump every 8 s"}, {4, L"Tracking loss"}, {5, L"Hold center"}};
-inline constexpr Option eye_identity[]{{0, L"Consensus"}, {1, L"Marker (Legacy)"}, {2, L"Manual"}};
+inline bool consensus_unavailable(const Values& v) { return is_on(v, fact::consensus_unavailable); }
+inline constexpr Option eye_identity[]{
+    {0, L"Consensus", false, nullptr, consensus_unavailable}, {1, L"Marker (Legacy)"}, {2, L"Manual"}};
 inline constexpr Option marker_method[]{{0, L"Automatic"}, {1, L"Standard corners"}, {2, L"Timing tolerant corners"}, {3, L"Full crop search"}};
 inline constexpr Option learned[]{{0, L"Nothing yet"}, {1, L"Standard corners"}, {2, L"Timing tolerant corners"}, {3, L"Full crop search"}};
 inline constexpr Option view_role[]{{0, L"Not assigned"}, {1, L"Periphery, left"}, {2, L"Periphery, right"}, {3, L"Center, left"}, {4, L"Center, right"}};
@@ -161,7 +168,8 @@ template<int pass> void write_same(Values& v, int same) {
 // Eye identity method: 0 consensus of the checks, 1 markers, 2 manual order.
 // Manual wins over markers, as at run time.
 inline int read_eye_identity(const Values& v) {
-    return is_on(v, "ManualStereoMapping") ? 2 : is_on(v, "EyeMarkerCalibration") ? 1 : 0;
+    return is_on(v, "ManualStereoMapping") ? 2 :
+        is_on(v, "EyeMarkerCalibration") || choices::consensus_unavailable(v) ? 1 : 0;
 }
 inline void write_eye_identity(Values& v, int method) {
     v["ManualStereoMapping"] = method == 2;
@@ -262,7 +270,8 @@ inline bool quad_automatic(V v) { return quad(v) && !is_on(v, "ManualQuadViewAss
 inline bool eyes_by_hand(V v) { return !quad(v) && is_on(v, "ManualStereoMapping"); }
 inline bool eyes_measured(V v) { return !quad(v) && !is_on(v, "ManualStereoMapping"); }
 inline bool calibration_state(V v) { return is_on(v, fact::live) && eyes_measured(v); }
-inline bool markers(V v) { return eyes_measured(v) && is_on(v, "EyeMarkerCalibration"); }
+inline bool markers(V v) { return !quad(v) && parts::read_eye_identity(v) == 1; }
+inline bool consensus_unavailable(V v) { return !quad(v) && choices::consensus_unavailable(v); }
 inline bool full_crop(V v) {
     return markers(v) && (value_of(v, "EyeCalibrationMethod") == 3 || (value_of(v, "EyeCalibrationMethod") == 0 && is_on(v, fact::full_crop)));
 }
@@ -270,7 +279,9 @@ inline bool full_crop(V v) {
 
 namespace rows {
 constexpr Row heading(const wchar_t* label) { return {.kind = RowKind::heading, .label = label}; }
-constexpr Row note(const wchar_t* text) { return {.kind = RowKind::note, .label = text}; }
+constexpr Row note(const wchar_t* text, bool (*visible)(const Values&) = nullptr) {
+    return {.kind = RowKind::note, .label = text, .visible = visible};
+}
 constexpr Row toggle(const char* key, const wchar_t* label, const wchar_t* help = L"", bool (*visible)(const Values&) = nullptr) {
     return {.kind = RowKind::toggle, .key = key, .label = label, .help = help, .visible = visible};
 }
@@ -509,8 +520,8 @@ inline const std::vector<Row>& headset() {
         // Tells which eye the game's DLSS is working on. Quad views have their own section.
         heading(L"Eye calibration"),
         needs_game(part(choice("EyeMarkerCalibration", L"Eye identity method", choices::eye_identity,
-            L"Combines the eye identity checks. If the focus area sits wrong in a game, try Marker (Legacy).", shown::not_quad),
-            read_eye_identity, write_eye_identity)),
+            L"", shown::not_quad), read_eye_identity, write_eye_identity)),
+        needs_game(note(L"Consensus is unavailable because the game's DLSS output and the headset eye images use different rectangles. Marker calibration measures the crop.", shown::consensus_unavailable)),
         needs_game(choice("EyeCalibrationMethod", L"Marker method", choices::marker_method, L"", shown::markers)),
         needs_game(toggle("ManualStereoRightFirst", L"The right eye comes first", L"The game draws the right eye before the left. Check both with the red border.", shown::eyes_by_hand)),
         needs_game(toggle("EyeCalibrationContinuous", L"Keep checking", L"Off: checks again only when the game's images change.", shown::full_crop)),

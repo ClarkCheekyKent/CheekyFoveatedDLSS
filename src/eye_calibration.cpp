@@ -174,7 +174,12 @@ struct State {
     double cpu_us{};
     std::uint64_t last_frame_ms{}, last_openvr_ms{}, session_generation{};
     EyeCalibrationBackend backend{};
-    bool unsupported_submission{};
+    bool unsupported_submission{}, marker_requested{};
+    struct {
+        std::int64_t display_time{};
+        unsigned mismatched_frames{}, compatible_frames{};
+        bool saw_compatible{};
+    } consensus;
     std::uint64_t finish_wrong_thread{}, submit_wrong_thread{}, poll_wrong_thread{};
     std::uint64_t protected_submits{}, carried_frames{}, waiting_for_sources{};
     std::uint64_t cross_device_submits{};
@@ -194,7 +199,7 @@ State& state() {
     static auto* s = new State;
     return *s;
 }
-std::atomic<bool> enabled{}, pending{};
+std::atomic<bool> enabled{}, pending{}, automatic_allowed{};
 struct CalibrationMotion {
     std::mutex mutex;
     std::uint64_t session{}, space{}, observed_ms{}, unstable_until{};
@@ -1343,17 +1348,88 @@ void continuous_stamp_only12(State& s, ID3D12GraphicsCommandList* list, ID3D12Re
     }
     ++s.stats.d3d12_continuous_skipped;
 }
-} // namespace
-void eye_calibration_enable(bool value) noexcept {
-    auto& s = state();
-    std::lock_guard lock(s.mutex);
-    if (enabled.exchange(value) != value) {
+void refresh_calibration_enabled_locked(State& s) noexcept {
+    const bool automatic = automatic_allowed && consensus_eye_mapping_unavailable &&
+        !configured_settings().manual_stereo_mapping;
+    if (enabled.exchange(s.marker_requested || automatic) != (s.marker_requested || automatic)) {
         s.frames_until_capture = 0;
         ++s.epoch;
         clear_stereo_calibration();
     }
+    // The host can detach under the loader lock while this code is running.
+    if (automatic && !automatic_allowed) enabled = false;
+}
+void reset_consensus_layout_locked(State& s) noexcept {
+    s.consensus = {};
+    if (consensus_eye_mapping_unavailable.exchange(false))
+        refresh_calibration_enabled_locked(s);
+}
+} // namespace
+
+void eye_calibration_enable(bool requested, bool allow_automatic) noexcept {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    if (!automatic_allowed.exchange(allow_automatic) || !allow_automatic) {
+        s.consensus = {};
+        consensus_eye_mapping_unavailable = false;
+    }
+    s.marker_requested = requested;
+    refresh_calibration_enabled_locked(s);
+}
+void eye_calibration_observe_output(const CheekyGazeSnapshotV1& snapshot, unsigned width, unsigned height, bool vulkan) noexcept {
+    constexpr auto unsupported = CHEEKY_GAZE_STATUS_OPENVR | CHEEKY_GAZE_STATUS_LIBOVR |
+        CHEEKY_GAZE_STATUS_UNSUPPORTED_VIEW_CONFIG | CHEEKY_GAZE_STATUS_AMBIGUOUS_RESOURCE;
+    if (!automatic_allowed || !snapshot.session_generation || !snapshot.predicted_display_time ||
+        (snapshot.status_flags & unsupported) || !(snapshot.status_flags & CHEEKY_GAZE_STATUS_MAPPING_READY) ||
+        snapshot.view_count != 2 || !width || !height) return;
+    bool compatible{};
+    for (const auto& eye : snapshot.views) {
+        constexpr auto submitted = CHEEKY_GAZE_VIEW_RESOURCE_VALID | CHEEKY_GAZE_VIEW_SUBMITTED_PROJECTION;
+        if ((eye.flags & submitted) != submitted || !eye.image_rect_width || !eye.image_rect_height) return;
+        compatible |= eye.image_rect_width == width && eye.image_rect_height == height;
+    }
+
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    const auto api = s.stats.submission_graphics_api;
+    if (!automatic_allowed || s.backend != EyeCalibrationBackend::openxr ||
+        s.session_generation != snapshot.session_generation || s.unsupported_submission ||
+        (api != 11 && (api != 12 || vulkan))) return;
+
+    auto& evidence = s.consensus;
+    if (snapshot.predicted_display_time < evidence.display_time) return;
+    if (snapshot.predicted_display_time == evidence.display_time) {
+        evidence.saw_compatible |= compatible;
+        return;
+    }
+    // Finish counting the preceding submission interval. Any same-size DLSS
+    // evaluation in it could be the primary eye render, even if others differ.
+    constexpr unsigned required_frames = 3;
+    if (evidence.display_time) {
+        if (evidence.saw_compatible) {
+            evidence.mismatched_frames = 0;
+            if (evidence.compatible_frames < required_frames) ++evidence.compatible_frames;
+        } else {
+            evidence.compatible_frames = 0;
+            if (evidence.mismatched_frames < required_frames) ++evidence.mismatched_frames;
+        }
+    }
+    evidence.display_time = snapshot.predicted_display_time;
+    evidence.saw_compatible = compatible;
+
+    const bool unavailable = evidence.mismatched_frames == required_frames ||
+        (evidence.compatible_frames < required_frames && consensus_eye_mapping_unavailable);
+    if (consensus_eye_mapping_unavailable.exchange(unavailable) != unavailable) {
+        refresh_calibration_enabled_locked(s);
+        trace_event("Eye calibration Consensus unavailable=%u DLSS=%ux%u eyes=%ux%u/%ux%u",
+            unsigned(unavailable), width, height, snapshot.views[0].image_rect_width, snapshot.views[0].image_rect_height,
+            snapshot.views[1].image_rect_width, snapshot.views[1].image_rect_height);
+    }
+    if (!automatic_allowed) consensus_eye_mapping_unavailable = false;
 }
 void eye_calibration_suspend() noexcept {
+    automatic_allowed = false;
+    consensus_eye_mapping_unavailable = false;
     enabled = false;
 }
 void eye_calibration_recalibrate() noexcept {
@@ -1370,6 +1446,7 @@ EyeCalibrationStats eye_calibration_stats() noexcept {
     std::unique_lock lock(s.mutex);
     auto result = s.stats;
     result.enabled = enabled;
+    result.consensus_unavailable = consensus_eye_mapping_unavailable;
     result.in_flight =
         unsigned(std::count_if(s.ring.begin(), s.ring.end(), [](const auto& f) { return f.busy; }));
     result.full_calibration_attempts=s.wide_searches;
@@ -1431,6 +1508,7 @@ bool eye_calibration_frame(EyeCalibrationBackend backend, std::uint64_t session_
     if (backend == EyeCalibrationBackend::openvr)
         s.last_openvr_ms = now;
     if (s.backend != backend || s.session_generation != session_generation) {
+        reset_consensus_layout_locked(s);
         ++s.epoch;
         clear_stereo_calibration();
         s.frames_until_capture = 0;
@@ -2116,10 +2194,12 @@ void eye_calibration_unsupported_submit(EyeCalibrationBackend backend, std::uint
         s.ring[s.current].invalid = true;
 }
 void eye_calibration_stop() noexcept {
-    enabled = false;
+    eye_calibration_suspend();
     pending = false;
     auto& s = state();
     std::lock_guard lock(s.mutex);
+    s.marker_requested = false;
+    reset_consensus_layout_locked(s);
     ++s.epoch;
     clear_stereo_calibration();
     for (auto& f : s.ring) for (auto& search : f.search) if (search) search->canceled = true;
@@ -2183,6 +2263,7 @@ void eye_calibration_destroy_session(std::uint64_t generation) noexcept {
     std::lock_guard lock(s.mutex);
     if (!eye_calibration_frame_loop(s.backend) || s.session_generation != generation)
         return;
+    reset_consensus_layout_locked(s);
     ++s.epoch;
     clear_stereo_calibration();
     s.session_generation = 0;
@@ -2196,7 +2277,8 @@ std::string eye_calibration_json() {
     out << std::boolalpha << std::setprecision(6) << "{\"backend\":\""
         << eye_calibration_backend_name(s.backend) << "\",\"graphics_api\":" << s.graphics_api
         << ",\"source_graphics_api\":" << s.source_graphics_api << ",\"submission_graphics_api\":" << s.submission_graphics_api
-        << ",\"enabled\":" << s.enabled << ",\"status\":\"" << eye_calibration_status(s)
+        << ",\"enabled\":" << s.enabled << ",\"consensus_unavailable\":" << s.consensus_unavailable
+        << ",\"status\":\"" << eye_calibration_status(s)
         << "\",\"active\":" << s.correction_active << ",\"openvr_active\":" << s.openvr_active
         << ",\"shared_source\":" << (s.correction_active && s.left_view == s.right_view)
         << ",\"continuous_validation\":" << eye_calibration_continuous_validation(s.active_method)

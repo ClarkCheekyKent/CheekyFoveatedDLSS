@@ -228,6 +228,19 @@ void run_companion_test(const std::filesystem::path& bin, const std::filesystem:
             require(eyes["EyeMarkerCalibration"] == 0 && eyes["ManualStereoMapping"] == 1 && parts::read_eye_identity(eyes) == 2, "Manual");
             eyes["EyeMarkerCalibration"] = 1;
             require(parts::read_eye_identity(eyes) == 2, "Manual wins over the marker key in older files");
+            const auto live = read_status(R"({"protocol":1,"eye_calibration":{"consensus_unavailable":true},"settings":{"EyeMarkerCalibration":0}})");
+            auto incompatible = live.settings;
+            incompatible[fact::consensus_unavailable] = live.consensus_unavailable;
+            const auto& method = find(rows::headset(), "EyeMarkerCalibration");
+            const auto options = offered(method, incompatible, true);
+            require(options.size() == 3 && !option_enabled(options[0], incompatible) &&
+                option_enabled(options[1], incompatible) && option_enabled(options[2], incompatible),
+                "Consensus stays visible but disabled for incompatible rectangles");
+            require(row_value(method, incompatible) == 1 && !is_on(incompatible, "EyeMarkerCalibration") &&
+                is_shown(find(rows::headset(), "EyeCalibrationMethod"), incompatible, true),
+                "Automatic Marker calibration is shown without changing the saved Consensus preference");
+            parts::write_eye_identity(incompatible, 2);
+            require(row_value(method, incompatible) == 2, "Manual is still selectable during automatic fallback");
             parts::write_eye_identity(eyes, 0);
             require(eyes["EyeMarkerCalibration"] == 0 && eyes["ManualStereoMapping"] == 0, "Consensus clears both");
             const auto saved = values;

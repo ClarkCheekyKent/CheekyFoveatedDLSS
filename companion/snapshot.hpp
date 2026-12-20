@@ -40,7 +40,7 @@ struct Status {
     Values settings;
     Seen ray_reconstruction{}, dx11{}, hdr{};
     bool d3d12_dlss{}, vulkan_dlss{};
-    bool quad{}, quad_fg{}, full_crop{}; // As in pages.hpp, namespace fact.
+    bool quad{}, quad_fg{}, full_crop{}, consensus_unavailable{}; // As in pages.hpp, namespace fact.
     std::string quad_session, quad_state, calibration;
     std::vector<QuadView> views;
     std::optional<std::array<QuadOutputSize, 4>> quad_output;
@@ -148,6 +148,7 @@ inline Status read_status(std::string_view snapshot, bool details = false) {
             status.quad_output = sizes;
     }
     status.calibration = json_text(json_member(calibration, "status"));
+    status.consensus_unavailable = stats::flag(calibration, "consensus_unavailable");
     status.full_crop = json_text(json_member(calibration, "active_method")) == "Full crop search";
     const auto support = json_member(snapshot, "support");
     status.report_busy = parse_number(json_member(support, "busy")) != 0;

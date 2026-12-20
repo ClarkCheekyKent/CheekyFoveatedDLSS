@@ -1,6 +1,7 @@
 #include "vulkan_calibration.hpp"
 #include "eye_calibration.hpp"
 #include "eye_calibration_pixels.hpp"
+#include "gaze_foveation.hpp"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include "vulkan_api.hpp"
@@ -79,9 +80,13 @@ void calibration_test(VkCommandBuffer cmd,VkQueue queue,PFN_vkGetDeviceProcAddr 
     const unsigned submitted_size=cropped?384:size,offset=cropped?64:0;
     const auto saved=configured_settings();
     auto settings=saved;settings.eye_calibration_method=cropped?EyeCalibrationMethod::full:EyeCalibrationMethod::standard;
-    settings.eye_calibration_continuous=!cropped;update_settings(settings);
+    settings.eye_calibration_continuous=!cropped;
+    settings.eye_marker_calibration=false;
+    settings.manual_stereo_mapping=false;
+    settings.center_mode=FoveationCenterMode::openxr_gaze;
+    update_settings(settings);
     set_eye_calibration_learning(0,0,0);
-    eye_calibration_stop();eye_calibration_reset_stats();eye_calibration_enable(true);
+    eye_calibration_stop();eye_calibration_reset_stats();eye_calibration_enable(!cropped,cropped);
     register_stereo_view(8901);if (!mono) register_stereo_view(8902);
     ComPtr<ID3D11Device> device11;ComPtr<ID3D11DeviceContext> context11;
     require(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,
@@ -97,6 +102,58 @@ void calibration_test(VkCommandBuffer cmd,VkQueue queue,PFN_vkGetDeviceProcAddr 
     VulkanBuffer readback;require(readback.create(api,size*size*bytes,VK_BUFFER_USAGE_TRANSFER_DST_BIT),"calibration transfer");
     MockNgxParameters parameters;parameters.Set("Output",static_cast<void*>(&source.ngx));
     DlssFrameContract contract{};contract.output_width=contract.output_height=size;
+    CheekyGazeSnapshotV1 snapshot{};
+    snapshot.abi_version=CHEEKY_GAZE_ABI_VERSION;
+    snapshot.structure_size=sizeof(snapshot);
+    snapshot.view_count=2;
+    snapshot.status_flags=CHEEKY_GAZE_STATUS_LAYER_ACTIVE|CHEEKY_GAZE_STATUS_MAPPING_READY;
+    for(unsigned eye=0;eye<2;++eye) {
+        auto& v=snapshot.views[eye];
+        v.flags=CHEEKY_GAZE_VIEW_RESOURCE_VALID|CHEEKY_GAZE_VIEW_SUBMITTED_PROJECTION;
+        v.resource_identity=reinterpret_cast<std::uintptr_t>(submitted[eye].Get());
+        v.image_rect_width=v.image_rect_height=submitted_size;
+    }
+    const auto observe=[&](unsigned width,unsigned height) {
+        CropGeometry crop{};
+        bool reset{};
+        require(calculate_coordinated_crop(settings,8901,nullptr,width,height,width,height,0,0,crop,reset,
+            &snapshot,nullptr,reinterpret_cast<std::uintptr_t>(source.ngx.resource.image.image)),"observe the Vulkan DLSS rectangle");
+    };
+    const auto advance=[&](unsigned width,unsigned height) {
+        ++snapshot.predicted_display_time;
+        observe(width,height);
+    };
+    if(cropped) {
+        snapshot.session_generation=8899;
+        eye_calibration_frame(EyeCalibrationBackend::openxr,8899,12);
+        for(unsigned frame=0;frame<5;++frame) advance(size,size);
+        require(!eye_calibration_enabled() && !eye_calibration_stats().consensus_unavailable,
+            "Unsupported Vulkan to D3D12 marker capture must keep Consensus");
+        snapshot.session_generation=8900;
+        eye_calibration_frame(EyeCalibrationBackend::openxr,8900,11);
+        for(unsigned frame=0;frame<6;++frame) {
+            advance(size,size);
+            observe(submitted_size,submitted_size);
+        }
+        require(!eye_calibration_enabled() && eye_identity_vote_allowed(),
+            "A viable eye-sized DLSS evaluation in the same interval keeps Consensus");
+        advance(size,size);
+        for(unsigned eval=0;eval<8;++eval) observe(size,size);
+        require(!eye_calibration_enabled(),"Multiple DLSS calls on one submission do not start markers");
+        for(unsigned frame=0;frame<3;++frame) advance(size,size);
+        require(eye_calibration_enabled() && eye_calibration_stats().consensus_unavailable && !eye_identity_vote_allowed() &&
+            !configured_settings().eye_marker_calibration, "Incompatible eye rectangles select session-only Marker calibration");
+
+        auto manual=settings;
+        manual.manual_stereo_mapping=true;
+        update_settings(manual);
+        eye_calibration_enable(false,true);
+        require(!eye_calibration_enabled() && eye_calibration_stats().consensus_unavailable,
+            "Manual eye mapping still takes precedence");
+        update_settings(settings);
+        eye_calibration_enable(false,true);
+        require(eye_calibration_enabled(),"Returning from Manual restores the automatic Marker fallback");
+    }
     std::vector<CalibrationPixel> pixels(submitted_size*submitted_size);
     bool blank=true;
     const auto render=[&](unsigned candidate,bool execute=true) {
@@ -158,6 +215,17 @@ void calibration_test(VkCommandBuffer cmd,VkQueue queue,PFN_vkGetDeviceProcAddr 
     eye_calibration_frame(EyeCalibrationBackend::openxr,8900,11);render(0,false);if (!mono) render(1,false);
     for (unsigned n=0;n<5;++n) eye_calibration_frame(EyeCalibrationBackend::openxr,8900,11);
     require(!stereo_eye_assignment(8901).calibrated,"unsubmitted recording cannot establish calibration");
+    if(cropped) {
+        for(unsigned frame=0;frame<4;++frame) advance(submitted_size,submitted_size);
+        require(!eye_calibration_enabled() && !eye_calibration_stats().consensus_unavailable && eye_identity_vote_allowed(),
+            "A compatible layout restores Consensus");
+        for(unsigned frame=0;frame<4;++frame) advance(size,size);
+        require(eye_calibration_enabled(),"Marker fallback can arm again after a layout change");
+        eye_calibration_destroy_session(8900);
+        require(!eye_calibration_enabled() && !eye_calibration_stats().consensus_unavailable,
+            "Session end clears the automatic Marker fallback");
+        std::puts("PASS Vulkan to D3D11 Marker fallback, crop recovery, and return to Consensus");
+    }
     eye_calibration_stop();vulkan_calibration_forget_command(cmd);
     source.destroy(api);readback.destroy(api);
     unregister_stereo_view(8901);if (!mono) unregister_stereo_view(8902);update_settings(saved);
