@@ -2,7 +2,7 @@
 
 Run `CheekyCompanionSetup.exe` and use **Cheeky Companion** for game setup. It
 installs the shared runtime for OpenXR, the Native VR Proxy and UEVR. See the
-[installation guide](../README.md#installation) for the route for your game.
+[installation guide](../README.md#get-started) for the route for your game.
 
 ### OpenXR games without a game-folder loader (experimental)
 

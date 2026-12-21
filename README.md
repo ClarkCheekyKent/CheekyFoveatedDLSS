@@ -1,137 +1,174 @@
-# Cheeky Foveated DLSS
+<p align="center">
+  <img src="assets/banner.png" alt="Cheeky Companion. More FPS in VR, with full sharpness where you look." width="100%">
+</p>
 
-Reduce the cost of DLSS Super Resolution by concentrating it on the center of the image. Cheeky Companion manages Cheeky for OpenXR, native SteamVR and LibOVR, and games played with UEVR.
+<p align="center">
+  Foveated upscaling, foveated frame generation and DLSS 5 for PC VR, all from one app.
+</p>
 
-This also supports foveating DLSS Neural Resolution (DLSS5), including running it pre-upscale and at lower resolutions (improves performance at a cost of quality).
+<p align="center">
+  <a href="https://discord.gg/D5T5NwNZK"><img alt="Join the Discord" src="https://img.shields.io/badge/Discord-Join%20us%20on%20Flat2VR-5865F2?style=for-the-badge&logo=discord&logoColor=white"></a>
+  <a href="https://github.com/ClarkCheekyKent/CheekyFoveatedDLSS/releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/ClarkCheekyKent/CheekyFoveatedDLSS?style=for-the-badge&label=Download&color=E09F54"></a>
+  <a href="LICENSE"><img alt="License: GPL v3" src="https://img.shields.io/badge/License-GPLv3-7F221F?style=for-the-badge"></a>
+</p>
 
-![Diagram](assets/diagram.png)
+<p align="center">
+  <sub>Cheeky has its own channel in the Flat2VR Discord. Already a member? <a href="https://discord.com/channels/747967102895390741/1553219389258465350">Jump straight to it</a>.</sub>
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/overview.png" alt="Cheeky Companion, Overview page" width="800">
+</p>
+
+## What is Cheeky?
+
+Your eyes only see fine detail in a small spot at the center of your vision. Cheeky puts the GPU's effort there. The area you're looking at gets full-quality DLSS, frame generation and DLSS 5, and the rest of the image gets a lighter, cheaper version you won't notice.
+
+The result is more frames per second without a blurrier picture. With an eye-tracked headset, the sharp area follows your eyes and can be even smaller.
+
+Everything is set up and tuned from **Cheeky Companion**, a desktop app that finds your games, turns Cheeky on for each one, launches them, and changes settings live while you play.
+
+---
+
+## Highlights
+
+### 🎯 Foveated upscaling
+
+<p align="center"><img src="assets/screenshots/upscaling.png" alt="Upscaling page" width="800"></p>
+
+Full-quality DLSS Super Resolution runs on the area you're looking at, and a faster DLSS pass at lower resolution covers the rest, blended so you can't see the seam. You choose the size, shape and softness of the sharp area, and separate DLSS presets for the center and the edges.
+
+**Works with** any game that uses DLSS, in D3D11, D3D12 and Vulkan, including Ray Reconstruction games.
+
+### 🎞️ Foveated frame generation
+
+<p align="center"><img src="assets/screenshots/framegen.png" alt="Frame Gen page" width="800"></p>
+
+Adds generated frames between the game's own, so your headset gets a smooth frame rate even when the game can't keep up. The center gets the best method and the edges a cheaper one, so the extra frames cost less.
+
+**Supports** 2x, 3x and 4x, plus an automatic multiplier that follows the load. Choose **NVIDIA DLSS-G**, whose file Companion downloads in one click, **optical flow (Optiflow)**, which also works in games without DLSS, or very lightweight **DLSS Vectors** methods that reuse the game's own motion vectors for even more performance. It runs in OpenXR games on D3D11, D3D12 and Vulkan. Vulkan games use Optiflow.
+
+### ✨ DLSS 5
+
+<p align="center"><img src="assets/screenshots/dlss5-applyto.png" alt="DLSS 5 page" width="800"></p>
+
+NVIDIA's neural rendering model, focused on where you look so you get the look without paying for the whole frame.
+
+**Run it where you want:**
+- **After upscaling** for the best image.
+- **Before upscaling** for more speed.
+- **Universal DLSS 5**, on the headset image itself, for games **with no DLSS at all**.
+
+**Two foveated modes, both eye tracked:**
+- **Simple Focus Area:** DLSS 5 runs in a rectangle where you look.
+- **Warp around Gaze:** the area you look at keeps full detail and the image around it is compressed, so DLSS 5 covers more of your view for less GPU work.
+
+To make DLSS 5 follow your eyes, turn off **Disable eye tracking for DLSS-NR** on the DLSS 5 page. It's on by default, which keeps the DLSS 5 area fixed.
+
+Choose Standard, Natural or Cinematic styles and up to three passes. The NVIDIA file it needs is a **one-click download** in Companion, shared by all your games.
+
+### 👁️ Eye tracking, alignment and FOV crop
+
+<p align="center"><img src="assets/screenshots/headset.png" alt="Headset page" width="800"></p>
+
+- **Eye tracking.** With an eye-tracked headset, the sharp area follows your gaze and holds steady through blinks. It works through OpenXR, SteamVR and Oculus/Pimax runtimes.
+- **No eye tracker? No problem.** Automatic stereo alignment and eye calibration line the sharp area up in both eyes on any headset, Quest 3 included, with no manual offsets.
+- **FOV crop.** Trims the edges of each eye that you barely see, so the game renders fewer pixels. Use the simple horizontal and vertical sliders, or set each edge on its own. Turn on **Preview crop** while you adjust it: Cheeky blacks out the cropped area in the headset and flashes a red edge, so you see exactly what gets cut. It works in stereo OpenXR games on D3D11 and D3D12.
+
+---
+
+## Get started
+
+### 1. Install
+
+Download **`CheekyCompanionSetup.exe`** from the [latest release](https://github.com/ClarkCheekyKent/CheekyFoveatedDLSS/releases/latest) and run it. That's the whole install: one installer, with no ZIPs to extract and no files to copy into game folders. It sets up Cheeky for OpenXR, native SteamVR/Oculus and UEVR games, and adds **Cheeky Companion** to the Start menu.
+
+### 2. Add your games
+
+<p align="center"><img src="assets/screenshots/add-games.png" alt="Add games page" width="800"></p>
+
+Click **Add Game +**. Companion lists the games installed through Steam, Epic Games and Xbox, and notes which ones already have a UEVR profile. Pick yours, or browse to any game's executable. Then turn on **Cheeky in this game**.
+
+### 3. Press Launch
+
+Press **Launch** in Companion, or start the game the way you usually do. OpenXR games pick Cheeky up by themselves.
+
+#### Auto Inject for UEVR games
+
+<p align="center"><img src="assets/screenshots/auto-inject-steps.png" alt="Auto Inject steps" width="560"></p>
+
+Auto Inject gets UEVR games from the desktop into VR with one click. When you press **Launch**, Cheeky starts the game and then **reads the screen**. It waits for text such as "Press any key", presses the key to get past splash and title screens, and **injects UEVR at the right moment**. Then it starts UEVR minimised and attaches it for you.
+
+- Build the steps yourself: wait for text on screen or a fixed delay, then press a key or inject.
+- Start from a ready-made template such as **Press Any** or **Inject after 60 s**, or copy the steps from another game.
+- Choose which UEVR build to inject, and how long to wait before giving up.
+
+Click **Set up for UEVR** once, then turn on **Auto Inject** from the arrow beside Launch.
+
+### 4. Tune it while you play
+
+Changes in Companion reach the game instantly and save on their own. In the game, press **F8** for the same menu, on your desktop and in the headset.
+
+---
+
+## Built-in conveniences
+
+### Automatic updates
+
+<p align="center"><img src="assets/screenshots/diagnostics-updates.png" alt="Updates in Diagnostics" width="396"></p>
+
+Companion checks for a new version each time it starts and shows an update card on the Overview page. Click **Update** and it downloads, verifies and installs the new version, then reopens itself. Nothing installs without your click.
+
+### One-click DLSS 5 and DLSS-G downloads
+
+DLSS 5 and DLSS-G frame generation need files from NVIDIA that most games don't ship. Companion gets them for you: click **Download** on the DLSS 5 or Frame Gen page and it fetches the right version, checks it, and shares it with every game. There's nothing to hunt down or copy into game folders.
+
+### OpenComposite in one click
+
+<p align="center"><img src="assets/screenshots/opencomposite-card.png" alt="Choose how Cheeky starts" width="720"></p>
+
+SteamVR games need OpenXR for frame generation and Universal DLSS 5. When Companion finds one, it offers to install OpenComposite for you, with a backup of the original file and a one-click roll back. If you'd rather stay on SteamVR, **Cheeky Hook** keeps it, with live settings, eye calibration and game DLSS 5.
+
+### And more
+
+- **DLSS version check.** Companion shows the game's DLSS versions and points you to DLSS Swapper when they're out of date.
+- **Performance overlay** in the headset, with fps, GPU and VRAM. Press **Alt+P** in game to cycle its modes.
+- **Quick toggles:** **Alt+Shift+/** turns foveated upscaling on and off, and **Alt+Shift+.** does the same for DLSS 5, for instant before and after comparisons.
+- **Per-game settings,** so every game keeps its own setup.
+
+---
+
+## Works with
+
+| | |
+| --- | --- |
+| **Headsets** | Any OpenXR, SteamVR or Oculus headset: Quest, Pimax, Varjo, Galaxy XR and more. Eye tracking where the headset has it. |
+| **Native VR games** | OpenXR games, SteamVR games through OpenComposite or Cheeky Hook, and Oculus (LibOVR) games. Quad-view games like DCS and MSFS 2024. |
+| **VR mods** | UEVR (including AFW) and R.E.A.L. VR |
+| **Graphics** | Direct3D 11, Direct3D 12 and Vulkan |
 
 ## Requirements
 
-- Windows 10/11, 64-bit, and an NVIDIA RTX GPU.
-- A Vulkan, D3D11 or D3D12 game with DLSS Super Resolution.
+- Windows 10 or 11, 64-bit
+- An NVIDIA GPU
+- Foveated upscaling needs a game with DLSS. DLSS 5 and Optiflow frame generation also work in OpenXR games without it.
 
-## Compatibility
-This should work with most games that have DLSS. Here is a non-exhaustive list of community reports whether a game is supported. 
+## Need help?
 
-[**Compatibility List**](https://docs.google.com/spreadsheets/d/1BY-OAfYzkDefQWvpHCd_bhzDdIYlTb6RkptmV1h70Ng/edit?usp=sharing) 
+- Check **Diagnostics** in Companion. It lists problems it finds, with a button to fix each one.
+- If the center looks smeared, try another center preset under Upscaling.
+- Ask in the Cheeky channel on the [Flat2VR Discord](https://discord.gg/D5T5NwNZK) or [open an issue](https://github.com/ClarkCheekyKent/CheekyFoveatedDLSS/issues).
 
-Disclaimer: If a game is not on this list or the game is marked as not-working, this does not necessarily mean it is not supported. 
-These are user submitted reports and issues may be user specific. 
+Every setting is explained in the [settings guide](USAGE.md). To build Cheeky yourself, see [DEVELOPMENT.md](DEVELOPMENT.md).
 
-Please help maintain and expand this list by submitting if a game has worked for you using the [**Survey Link**](https://tally.so/r/eqVaWJ)
+## Show your appreciation
 
-## Installation
+If Cheeky has given you smoother VR, extra FPS, or room to turn up the resolution, please consider donating.
 
-Close the game and run **`CheekyCompanionSetup.exe`** from the release. It includes
-Cheeky Companion, the shared runtime, and the files for OpenXR, native VR and
-UEVR. Open **Cheeky Companion** from the Start menu and choose your setup.
+[![Donate](assets/donate.svg)](https://linktr.ee/clarkcheekykent)
 
-### Native OpenXR
+Any amount helps toward the goal of funding an eye-tracked headset. Donating is entirely optional.
 
-Add your game in **Cheeky Companion** and turn it on. The installed OpenXR layer
-starts Cheeky in D3D11 and D3D12 games. SteamVR can be the OpenXR runtime for this
-setup. [Companion setup](standalone/README.md#openxr-games-without-a-game-folder-loader-experimental)
+## License
 
-### Native SteamVR and LibOVR
-
-Add your game's executable in **Cheeky Companion** and open its **Diagnostics**.
-**Install OpenComposite** switches compatible OpenVR games to OpenXR for Cheeky
-Frame Gen and **Headset image (Universal)** DLSS 5. Some games and SteamVR
-features may be incompatible. **Install Native VR Proxy** keeps native SteamVR
-or LibOVR and supports live settings, eye calibration and game DLSS 5 where
-available. [Choose a VR setup](USAGE.md#companion-app)
-
-### UEVR
-
-1. Choose **Set up for UEVR** in Cheeky Companion. It installs the bridge and menu script in UEVR's folder and adds your UEVR games.
-2. Turn the game on in Companion, start the game and inject UEVR in OpenXR mode.
-3. Use Companion or press **F8** in the game to change settings. [UEVR setup](uevr/README.md#installation)
-
-### First launch
-
-1. Enable DLSS in the game's graphics settings and open Cheeky's controls.
-2. **Headset → Focus area follows** starts at **Eye tracking**. The focus follows your eyes when the headset supplies eye-tracking data. Otherwise it uses fixed placement with automatic stereo alignment.
-3. Enable the red alignment border. Verify it overlaps 100%, it should appear as one rectangle. If it does not in **Diagnostics → Eye calibration**, check for **Active** and correctly placed regions in both eyes. Turn the border off afterward.
-4. Adjust fovea width/height, height offset and transition width to taste. Sliders apply on release.
-
-If calibration stays inactive or reports manual fallback, check the installed layer and collect a support report. Do not rely on a manual eye-order adjustment staying correct across scenes, but you can use it to see the effect.
-
-## Settings
-
-Start with defaults, then compare native and foveated DLSS timings in the performance panel. Smaller foveas reduce processing cost; higher center supersampling improves center resolution at additional cost. Results depend on the game and GPU.
-
-- **Eye tracking:** select **Runtime gaze (OpenXR / OpenVR / LibOVR)** only with a compatible eye-tracked headset and runtime. Quest 3 users should use **Fixed** with automatic alignment.
-- **DLSS-NR (DLSS5):** experimental and off by default. Compatible NVIDIA runtimes must be supplied separately. Read the [DLSS-NR instructions](USAGE.md#experimental-dlss-nr-support) before enabling it.
-- [Full settings reference](USAGE.md) · [Eye calibration details and limitations](EYE-CALIBRATION.md)
-
-## Troubleshooting
-1. Use latest DLSS files using DLSS Swapper
-2. Make sure no overrides are set in NVidia Profile Inspector, NVidia App, or DLSS Swapper
-3. **Fix motion-vector blur** is on by default for DX11, DX12 and Vulkan DLSS Super Resolution with input-resolution motion vectors. It copies the center motion vectors to a zero-offset texture and can reduce smearing with presets such as K. Open **Advanced** at the bottom of **Upscaling** to turn it off per game. If a preset still smears, try another one such as J.
-4. UEVR AFW supports DX12 SR and NR with fixed or gaze-driven coverage using the public AFW UEVR build. The focus area covers both eyes automatically; its AFW margin is on the Upscaling page. See the [AFW setup and compatibility notes](uevr/README.md#afw).
-5. Eye Tracking: You can use https://github.com/maluoi/openxr-explorer to verify eye tracking works
-
-## Eye tracking (experimental)
-
-I do not own an eye tracked headset, however due to the open source nature of the
-project @Williem3 was able to add in the initial implementaiton. I cannot fully validate
-the eye tracking experience but rely on community reports if there are issues.
-
-Eye tracking uses the OpenXR layer installed in the [main installation steps](README.md#installation).
-It requires an eye-tracked headset and a runtime that supplies usable gaze input.
-Automatic stereo alignment works without eye tracking; Quest 3 users should use
-**Fixed** with **Automatic stereo alignment** and adjust **Height offset** as needed.
-
-LibOVR games on Pimax, including R.E.A.L. VR in LibOVR mode, read gaze from the
-game's own Pimax PVR session without OpenXR; see [LibOVR games and Pimax eye tracking](USAGE.md#libovr-games-and-pimax-eye-tracking).
-
-To enable real tracking, select **Foveation center > Runtime gaze (OpenXR / OpenVR / LibOVR)**. For validation,
-disable the game's built-in eye-tracked foveation, enable the red alignment border,
-and open **Diagnostics > OpenXR eye tracking**. Check **System support**, **Gaze
-action active**, **Tracking valid**, and **Using gaze**, along with stable, distinct
-DLSS-view mappings for both eyes. **Eye gaze extension: Yes** alone does not mean
-the headset supplies eye tracking.
-
-Valid gaze sets both eye centers directly; it needs no manual stereo X offset.
-SR and foveated NR share gaze and automatic alignment. NR continues tracking with
-SR foveation disabled; **Use DLSS-SR size and shape** only links region settings.
-Under **Advanced eye tracking**, **Fallback Fixed Offset** moves the tracking-loss
-position up or down. Use **Preview fallback** to put the foveated region there with its red border while
-you adjust it. The offset is saved with your settings, and the preview is temporary.
-The fallback uses automatic alignment where available and manual placement otherwise.
-Temporary signal loss, such as a blink, holds the last valid gaze for
-**Hold gaze on signal loss** (default 400 ms, under **Advanced eye tracking**),
-then moves the crop toward the fixed fallback over 150 ms. DLSS history carries
-through the fallback and recovery while the crop size and view mapping stay the same.
-
-Separate, packed and array-slice submissions can use marker calibration on D3D11 and D3D12. Quad views are not supported. See [Eye calibration](EYE-CALIBRATION.md) for path-specific limits.
-Missing, stale, or ambiguous data also causes fallback. To test motion without an
-eye tracker, use [Simulated gaze](DEVELOPMENT.md#simulated-gaze-no-eye-tracker-required); this does not validate real eye-tracker input or latency.
-
-## Updating and removing
-
-Close your games and use **Update** in Companion or run the new
-`CheekyCompanionSetup.exe`. For UEVR, also choose **Update for UEVR** in Companion
-when offered. Per-game settings carry over.
-
-Uninstall **Cheeky Companion** from Windows **Settings → Apps**. This removes the
-shared installation and managed Native VR Proxies. To remove Cheeky from UEVR as
-well, remove its bridge and script from the UEVR folder.
-
-## Compatibility and help
-
-Previously tested games include Forza Horizon 6, Red Dead Redemption 2, Assetto Corsa Competizione, Stellar Blade Demo, and Hogwarts Legacy with UEVR. Compatibility varies by build and integration; this list is not a guarantee for every update. New OpenXR/D3D12 calibration paths still need broader game testing.
-
-Use **Report an issue...** in Cheeky's panel to create a diagnostic ZIP and open a GitHub report. Describe the problem and attach the ZIP; nothing is uploaded automatically. [Report details](USAGE.md#reporting-a-problem)
-
-## Development and support
-
-[Build instructions](DEVELOPMENT.md)
-
-### Show your appreciation
-If Cheeky Foveated DLSS has given you smoother VR, extra FPS, or room to turn up the resolution, please consider donating.
-
-[![Donate](assets/donate.svg)](https://donate.stripe.com/fZufZg5am97b0b12IO8ww00)
-
-Any amount helps toward the goal of funding an eye tracked headset, donating is entirely optional. Cheeky Foveated DLSS is free and open source under the [GNU GPL v3](LICENSE); third-party components retain their own licenses. 
+Cheeky is free and open source under the [GNU GPL v3](LICENSE). Third-party components keep their own licenses.

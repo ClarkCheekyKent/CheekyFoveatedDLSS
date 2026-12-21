@@ -1,6 +1,6 @@
 # Settings and troubleshooting
 
-Start with the [installation guide](README.md#installation). This page contains the detailed control reference.
+Start with the [installation guide](README.md#get-started). This page contains the detailed control reference.
 
 For **UEVR AFW**, use the [AFW setup and validation guide](uevr/README.md#afw). That DX12 path supports SR, RR and NR. The focus area always covers both possible source eyes, placed from UEVR's eye projections, plus the AFW margin. Effective coverage can exceed the stored fovea dimensions; the AFW banner reports SR coverage, while NR status reports its processing region and working resolution.
 
@@ -243,7 +243,7 @@ The red SR and green NR bounding-box controls also work in Universal mode,
 including games without DLSS. Boxes appear on native and generated OpenXR
 frames and follow the same per-eye alignment and height offset.
 
-Eye tracking uses the OpenXR layer installed in the [main installation steps](README.md#installation).
+Eye tracking uses the OpenXR layer installed in the [main installation steps](README.md#get-started).
 It requires an eye-tracked headset and a runtime that supplies usable gaze input.
 Automatic stereo alignment works without eye tracking; Quest 3 users should use
 **Fixed** with **Automatic stereo alignment** and adjust **Height offset** as needed.
