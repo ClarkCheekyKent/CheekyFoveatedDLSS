@@ -473,7 +473,7 @@ bool locate_game(const std::wstring& executable) {
     if (const auto known = known_path(executable); known.empty() || !std::filesystem::exists(known, error)) {
         const auto path = choose_file((L"Where is " + executable + L"?").c_str(), L"Programs (*.exe)\0*.exe\0", executable);
         if (path.empty()) return false;
-        if (lower(path.filename().wstring()) != executable) { fail("That is a different program. Use Add game for it."); return false; }
+        if (lower(path.filename().wstring()) != executable) { fail("That is a different program. Use Add Game for it."); return false; }
         remember_path(path);
     }
     return true;
@@ -2098,7 +2098,7 @@ void draw_rail(float height) {
     }
     canvas.pop_clip();
     if (uevr) app.button("uevr", {6, layer.y - 56 - t::control_height, t::rail_width - 12, t::control_height + 4}, uevr_label(), false, [] { look_at_uevr(true); });
-    app.button("add", {12, layer.y - 48, t::rail_width - 24, t::control_height + 4}, L"+  Add game", false, add_game);
+    app.button("add", {12, layer.y - 48, t::rail_width - 24, t::control_height + 4}, L"Add Game  +", false, add_game);
     draw_layer_switch(layer, note);
     draw_rail_links({link_margin, links_y, donate_w, t::control_height},
         {link_margin + donate_w + link_gap, links_y, t::control_height, t::control_height});
