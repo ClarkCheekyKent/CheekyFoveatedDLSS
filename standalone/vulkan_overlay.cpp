@@ -281,10 +281,10 @@ long overlay_vulkan_menu_poll(const CheekyVulkanMenuBinding& binding, VkExtent2D
                 xr_renderer.reset();
                 return E_FAIL;
             }
-            wchar_t title[100]{};
-            GetWindowTextW(r.window, title, ARRAYSIZE(title));
-            char message[180]{};
-            std::snprintf(message, sizeof(message), "OpenXR Vulkan menu input window: %ls", title);
+            // A synchronous title query can block while the window thread waits for rendering.
+            char message[96]{};
+            std::snprintf(message, sizeof(message), "OpenXR Vulkan menu input window=%p thread=%lu",
+                static_cast<void*>(r.window), GetWindowThreadProcessId(r.window, nullptr));
             cheeky::startup::host_log(message);
         }
         auto& r=*xr_renderer;
