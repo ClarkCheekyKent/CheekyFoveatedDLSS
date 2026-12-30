@@ -770,6 +770,12 @@ void draw_overlay(Renderer& r, State& global, const OverlayRuntime& runtime, ULO
 }
 
 #ifdef CHEEKY_OVERLAY_TEST_DESKTOP
+ImGuiContext* overlay_test_context() noexcept {
+    auto& global = state();
+    std::lock_guard lock(global.mutex);
+    return global.renderer ? global.renderer->context : nullptr;
+}
+
 bool overlay_test_menu_control(const char* id, float& x, float& y) {
     auto& global = state();
     std::lock_guard lock(global.mutex);

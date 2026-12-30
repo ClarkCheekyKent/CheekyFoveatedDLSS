@@ -131,6 +131,10 @@ add_executable(
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/debug_exposure_tests.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/d3d11_binding_tests.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d11_backend.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d11_peripheral_dlaa.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/eye_identity_gpu11.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/eye_identity_gpu12.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/eye_identity_gpu_tests.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/motion_resample_tests.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/d3d12_history_tests.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/d3d12_safety_tests.cpp"
@@ -182,6 +186,7 @@ add_test(NAME CheekyGazeTests COMMAND CheekyTests)
 add_test(NAME CheekyHookPath COMMAND CheekyTests --hook-path)
 add_test(NAME CheekyOpenXRInputTests COMMAND CheekyTests --openxr-input)
 add_test(NAME CheekyManualGaze COMMAND CheekyTests --manual-gaze)
+add_test(NAME CheekyEyeIdentityGpu COMMAND CheekyTests --eye-identity-gpu)
 add_test(NAME CheekyViewActivity COMMAND CheekyTests --view-activity)
 add_test(NAME CheekyIndependentGazeOn COMMAND CheekyTests --openxr-independent-on)
 add_test(NAME CheekyIndependentGazeOff COMMAND CheekyTests --openxr-independent-off)

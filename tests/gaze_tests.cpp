@@ -1642,6 +1642,7 @@ void test_packed_alignment_coordinator(bool openvr = false) {
     reset_gaze_foveation();
     register_stereo_view(951U); register_stereo_view(952U);
     Settings settings{};
+    settings.center_mode = FoveationCenterMode::fixed;
     settings.width = settings.height = 0.4F;
     settings.gaze_smoothing_ms = 0.F;
     CheekyGazeSnapshotV1 snapshot{};

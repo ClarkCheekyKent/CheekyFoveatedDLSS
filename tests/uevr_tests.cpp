@@ -906,6 +906,7 @@ int main(int argc, char** argv) {
         if (openvr_late) {
             auto attach = reinterpret_cast<CheekyUEVRAttachOpenVRFn>(GetProcAddress(runtime, "CheekyUEVR_AttachOpenVR"));
             require(attach && !attach(0, cached_compositor), "Reject unowned compositor attachment");
+            command("1\n729\nset\nEyeMarkerCalibration=true");
             // The bridge itself never touches OpenVR; older plugins attach it through this export.
             for (unsigned i = 0; i < 5; ++i) present();
             require((*static_cast<void***>(cached_compositor))[2] == original_wait, "The bridge leaves OpenVR alone");
@@ -1033,7 +1034,7 @@ int main(int argc, char** argv) {
             require(snapshot(get).find("\"projection_valid\":false") != std::string::npos, "Device reset invalidates automatic coverage immediately");
             require(snapshot(get).find("\"rendering_mode_known\":false") != std::string::npos, "Device reset clears the published rendering mode");
             present();
-            verify_afw_test(get, command);
+            verify_afw_test(get, command, present);
             present = nullptr; custom = nullptr; reset = nullptr;
             FreeLibrary(plugin);
             require(snapshot(get).find("\"projection_valid\":false") != std::string::npos,

@@ -88,10 +88,11 @@ void on_custom_event(const char* event, const char* data) {
 }
 
 std::string read_snapshot() {
-    std::array<char, cheeky_uevr_message_capacity> text{};
-    if (runtime_snapshot && runtime_snapshot(text.data(), static_cast<std::uint32_t>(text.size())))
-        return text.data();
-    return {};
+    if (!runtime_snapshot) return {};
+    std::string text(cheeky_uevr_message_capacity, '\0');
+    if (!runtime_snapshot(text.data(), static_cast<std::uint32_t>(text.size()))) return {};
+    text.resize(std::char_traits<char>::length(text.data()));
+    return text;
 }
 
 void on_present() {

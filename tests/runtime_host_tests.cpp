@@ -735,6 +735,9 @@ int main(int argc, char** argv) {
         if (uevr) {
             std::ofstream saved(directory / "CheekyFoveatedDLSS.ini");
             saved << "[CheekyFoveatedDLSS]\nSchemaVersion=1\nD3D11D3D12Transport=true\n";
+        } else if (libovr_mode || openvr_version) {
+            std::ofstream saved(directory / "CheekyFoveatedDLSS.ini");
+            saved << "[CheekyFoveatedDLSS]\nSchemaVersion=1\nEyeMarkerCalibration=true\n";
         }
         require(start(&input) && attachment != 0, "Start before graphics discovery");
         if (uevr) require(contains(snapshot(get), "\"D3D11D3D12Transport\":true"), "UEVR loads saved transport preference");

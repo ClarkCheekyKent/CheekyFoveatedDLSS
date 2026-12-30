@@ -1084,6 +1084,12 @@ void eye_identity_gpu12_collect() noexcept {
     try { collect_body(); } catch (...) { disable("exception"); }
 }
 bool eye_identity_gpu12_disabled() noexcept { return disabled.load(std::memory_order_relaxed); }
+bool eye_identity_gpu12_prepare_for_tests(ID3D12Device* device) noexcept {
+    try {
+        std::lock_guard lock(mutex);
+        return device && device_for(device) != nullptr;
+    } catch (...) { return false; }
+}
 void eye_identity_gpu12_reset_for_tests() noexcept { disabled.store(false, std::memory_order_relaxed); }
 } // namespace cheeky::foveated_dlss
 

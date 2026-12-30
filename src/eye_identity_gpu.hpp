@@ -76,6 +76,7 @@ void eye_identity_gpu12_list_reset(ID3D12GraphicsCommandList*) noexcept;
 void eye_identity_gpu12_collect() noexcept;
 // True once an error or a removed device turned the D3D12 passes off.
 bool eye_identity_gpu12_disabled() noexcept;
+bool eye_identity_gpu12_prepare_for_tests(ID3D12Device*) noexcept;
 void eye_identity_gpu12_reset_for_tests() noexcept;
 
 // D3D11: depth disparity only. Called on the evaluating context.

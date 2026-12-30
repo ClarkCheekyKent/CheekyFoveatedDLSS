@@ -278,6 +278,16 @@ void unhook_observer() {
     swap_slot(execute_slot, reinterpret_cast<void*>(real_execute));
 }
 
+bool wait_for_d3d12_eye_identity(ID3D12Device* device) {
+    const auto deadline = GetTickCount64() + 10000;
+    do {
+        if (eye_identity_gpu12_prepare_for_tests(device)) return true;
+        Sleep(2);
+    } while (GetTickCount64() < deadline);
+    check(false, "D3D12 eye-identity GPU setup finishes");
+    return false;
+}
+
 void d3d12_signals() {
     D3D12Rig rig;
     if (!rig.create()) {
@@ -309,6 +319,10 @@ void d3d12_signals() {
     rig.submit();
     rig.wait();
     rig.reset();
+
+    // The renderer initializes the private passes asynchronously. The scripted
+    // pair below supplies only two frames, so wait before sending either eye.
+    if (!wait_for_d3d12_eye_identity(rig.device.Get())) return;
 
     const auto evaluation = [&](DlssViewId view, ID3D12Resource* depth, ID3D12Resource* output) {
         EyeIdentityGpuEvaluation12 e{};
@@ -400,6 +414,7 @@ void d3d12_device_removed() {
     rig.wait();
     rig.reset();
     Sleep(800);
+    if (!wait_for_d3d12_eye_identity(rig.device.Get())) return;
     device5->RemoveDevice();
     EyeIdentityGpuEvaluation12 e{};
     e.list = rig.list.Get();

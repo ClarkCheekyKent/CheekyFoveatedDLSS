@@ -7,7 +7,7 @@
 // Legacy UEVR adapter boundary, retained byte-for-byte for existing adapters.
 // New hosts use runtime_host_api.hpp and the CheekyRuntime_* exports.
 constexpr std::uint32_t cheeky_uevr_abi = 1;
-constexpr std::size_t cheeky_uevr_message_capacity = 32768;
+constexpr std::size_t cheeky_uevr_message_capacity = cheeky_runtime_message_capacity;
 struct CheekyUEVRStart {
     std::uint32_t size{sizeof(CheekyUEVRStart)};
     std::uint32_t abi{cheeky_uevr_abi};

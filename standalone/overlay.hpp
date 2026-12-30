@@ -5,6 +5,9 @@
 struct IDXGISwapChain;
 struct ID3D11Device;
 struct ID3D12CommandQueue;
+#ifdef CHEEKY_OVERLAY_TEST_DESKTOP
+struct ImGuiContext;
+#endif
 
 namespace cheeky::standalone {
 struct OverlayRuntime {
@@ -34,6 +37,7 @@ void overlay_shutdown() noexcept;
 // Static strings; useful when logging why the menu cannot render.
 const char* overlay_status() noexcept;
 #ifdef CHEEKY_OVERLAY_TEST_DESKTOP
+ImGuiContext* overlay_test_context() noexcept;
 bool overlay_test_menu_control(const char* id, float& x, float& y);
 #endif
 }

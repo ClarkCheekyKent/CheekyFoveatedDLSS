@@ -1,5 +1,6 @@
 #include "menu.hpp"
 #include "menu_canvas.hpp"
+#include "runtime_host_api.hpp"
 #include "version.h"
 #include "../companion/games.hpp"
 #include "../companion/ui/view.hpp"
@@ -102,7 +103,7 @@ struct Menu::View : cc::ui::View {
         if (now < next_snapshot || !edits.empty() || !dragging.empty()) return;
         next_snapshot = now + 250;
         const auto read = wants_numbers() && runtime->watch ? runtime->watch : runtime->snapshot;
-        snapshot.resize(128 * 1024);
+        snapshot.resize(cheeky_runtime_message_capacity);
         if (!read || !read(snapshot.data(), static_cast<std::uint32_t>(snapshot.size()))) { message = "Cheeky is not answering."; failed = true; return; }
         status = cc::read_status(snapshot.data(), show_details && open_page == Page::diagnostics);
         values = status.settings;

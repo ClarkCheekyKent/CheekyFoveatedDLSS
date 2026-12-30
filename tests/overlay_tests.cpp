@@ -453,8 +453,9 @@ int main(int argc, char** argv) {
         require(hdr10 ? peak > .5F && peak < .65F : scrgb ? peak > 2.0F && peak < 3.0F : peak > .9F, "Overlay white does not match its target transfer function");
         // Pointer-capable games can deliver no legacy mouse-button messages.
         // Exercise an actual checkbox, and verify that the game sees no click.
-        auto* imgui = ImGui::GetCurrentContext();
+        auto* imgui = overlay_test_context();
         require(imgui != nullptr, "Overlay ImGui context");
+        require(ImGui::GetCurrentContext() == nullptr, "Overlay restores the caller's ImGui context");
         ImGuiContextHook hook{};
         hook.Type = ImGuiContextHookType_EndFramePre;
         hook.Callback = pointer_checkbox_hook;
@@ -523,11 +524,11 @@ int main(int argc, char** argv) {
         auto* raw_input = attach_input(window.value);
         queue_raw_motion(*raw_input, -100, 100);
         draw(); draw();
-        require(std::abs(ImGui::GetIO().MousePos.x - (pointer_checkbox_position.x - 100)) < 1.F,
+        require(std::abs(imgui->IO.MousePos.x - (pointer_checkbox_position.x - 100)) < 1.F,
             "Raw mouse motion must move menu cursor independently of OS cursor");
         SendMessageW(window.value, WM_MOUSEMOVE, 0, MAKELPARAM(400, 300));
         draw(); draw();
-        require(std::abs(ImGui::GetIO().MousePos.x - (pointer_checkbox_position.x - 100)) < 1.F,
+        require(std::abs(imgui->IO.MousePos.x - (pointer_checkbox_position.x - 100)) < 1.F,
             "Game cursor recenter must not reset raw menu pointer");
         queue_raw_motion(*raw_input, 100, -100);
         draw(); draw();
@@ -546,11 +547,11 @@ int main(int argc, char** argv) {
         test_foreground = nullptr; test_mouse_down[0] = true;
         require((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0, "Unfocused menu suppressed the game's mouse polling");
         test_foreground = window.value; test_mouse_down[0] = false;
-        const auto* draw_data = ImGui::GetDrawData();
-        require(std::abs(draw_data->DisplaySize.x * draw_data->FramebufferScale.x - 800.0F) < .1F &&
+        const auto* draw_data = imgui->Viewports[0]->DrawData;
+        require(draw_data && std::abs(draw_data->DisplaySize.x * draw_data->FramebufferScale.x - 800.0F) < .1F &&
             std::abs(draw_data->DisplaySize.y * draw_data->FramebufferScale.y - 720.0F) < .1F,
             "Menu viewport must match actual backbuffer, not window client size");
-        require(ImGui::GetIO().MouseDrawCursor, "Menu cursor must remain visible at the hit-test position");
+        require(imgui->IO.MouseDrawCursor, "Menu cursor must remain visible at the hit-test position");
         ImGui::RemoveContextHook(imgui, hook_id);
         // Real menu -> real input queue -> command protocol -> settings snapshot.
         // Record item bounds only; do not directly set UI state or synthesize a
@@ -563,7 +564,7 @@ int main(int argc, char** argv) {
         };
         const auto click_control = [&](const char* label) {
             const auto target = control_position(label);
-            const auto cursor = ImGui::GetIO().MousePos;
+            const auto cursor = imgui->IO.MousePos;
             queue_raw_motion(*raw_input, LONG(std::lround(target.x-cursor.x)), LONG(std::lround(target.y-cursor.y)));
             draw(); draw();
             SendMessageW(window.value, WM_MOUSEMOVE, 0, MAKELPARAM(400, 300));

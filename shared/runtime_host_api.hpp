@@ -6,7 +6,7 @@
 // an unloadable host cross into the resident runtime. The caller keeps device
 // and queue alive for Start/Tick; the runtime does not own these pointers.
 constexpr std::uint32_t cheeky_runtime_abi = 1;
-constexpr std::size_t cheeky_runtime_message_capacity = 32768;
+constexpr std::size_t cheeky_runtime_message_capacity = 128 * 1024;
 enum class CheekyRuntimeHost : std::uint32_t {
     uevr = 0,
     standalone = 1,

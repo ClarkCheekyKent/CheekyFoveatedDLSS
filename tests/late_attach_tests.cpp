@@ -304,7 +304,11 @@ void observe_afw_lower(const NgxParameters* params) {
     if (output) afw_largest_output_width = (std::max)(afw_largest_output_width, static_cast<unsigned>(output->GetDesc().Width));
     if (output == fixture().textures12[3].Get()) afw_full_resets += get_ui(params, "Reset") != 0;
 }
-std::string snapshot(CheekyUEVRSnapshotFn get) { std::vector<char> text(32768); require(get(text.data(),32768),"Late snapshot"); return text.data(); }
+std::string snapshot(CheekyUEVRSnapshotFn get) {
+    std::vector<char> text(cheeky_uevr_message_capacity);
+    require(get(text.data(), static_cast<std::uint32_t>(text.size())), "Late snapshot");
+    return text.data();
+}
 void verify_nr_reset_isolation(void (*command)(const char*), bool lower_hook) {
     auto& f = fixture();
     if (f.context) return;
@@ -1480,8 +1484,13 @@ void verify_afw_nr(CheekyUEVRSnapshotFn get, void (*command)(const char*)) {
     puts("PASS: AFW NR Before/After order, independent coverage, full-frame scaling, failure recovery and original contract");
 }
 
-void verify_afw_test(CheekyUEVRSnapshotFn get, void (*command)(const char*)) {
+void verify_afw_test(CheekyUEVRSnapshotFn get, void (*command)(const char*), void (*publish_frame)()) {
     auto& f = fixture();
+    const auto evaluate_with_projection = [&] {
+        // Live UEVR refreshes this projection on every presented frame.
+        publish_frame();
+        return f.evaluate();
+    };
     command("1\n200\nset\nEnabled=true\nPeripheralDlaa=true\nPeripheralDlaaScale=0.5\nWidth=0.35\nHeight=0.4\nCenterSupersampling=2\nAutoStereoAlignment=true\nCenterMode=2\nNrEnabled=false\nAlignmentBorder=false");
     if (afw_missing_lower) command("1\n249\nset\nNrEnabled=true");
     require(snapshot(get).find("\"afw_experiment\":{\"enabled\":true") != std::string::npos, "AFW experiment visible in exported status");
@@ -1495,7 +1504,7 @@ void verify_afw_test(CheekyUEVRSnapshotFn get, void (*command)(const char*)) {
     // Exceed AFW's 90-frame suspension window. It must see one stable, full-size
     // input per game evaluation, while the private periphery really is smaller.
     for (unsigned i = 0; i < 100; ++i) {
-        require(ngx_succeeded(f.evaluate()), "AFW game evaluation succeeds");
+        require(ngx_succeeded(evaluate_with_projection()), "AFW game evaluation succeeds");
         f.finish_gpu();
         require(get_ui(&f.params, "Width") == 128 && get_ui(&f.params, "OutWidth") == 256 && get_ui(&f.params, "Reset") == 0,
             "AFW game dimensions and reset restored");
@@ -1540,21 +1549,23 @@ void verify_afw_test(CheekyUEVRSnapshotFn get, void (*command)(const char*)) {
         // Change the margin and quality while AFW continues to see the same
         // full game textures. A stable placement must retain private handles.
         command("1\n210\nset\nAfwWarpMargin=0.05\nCenterSupersampling=1.25");
-        require(ngx_succeeded(f.evaluate()), "AFW coverage evaluates"); f.finish_gpu();
+        require(ngx_succeeded(evaluate_with_projection()), "AFW coverage evaluates"); f.finish_gpu();
         const auto stable_creates = f.creates();
         for (unsigned i = 0; i < 4; ++i) {
-            require(ngx_succeeded(f.evaluate()), "AFW coverage stays active"); f.finish_gpu();
+            require(ngx_succeeded(evaluate_with_projection()), "AFW coverage stays active"); f.finish_gpu();
         }
         require(f.creates() == stable_creates && afw_contract_ok && afw_order_ok,
             "A stable envelope retains private history and isolates resolution changes from AFW");
         require(snapshot(get).find("\"coverage_observed\":true") != std::string::npos,
             "Report includes effective AFW coverage");
         command("1\n212\nset\nAlignedHeightOffset=0.1");
-        require(ngx_succeeded(f.evaluate()), "Automatic stereo envelope evaluates below AFW"); f.finish_gpu();
+        require(ngx_succeeded(evaluate_with_projection()), "Automatic stereo envelope evaluates below AFW"); f.finish_gpu();
         require(snapshot(get).find("\"coverage_mode\":2") != std::string::npos && afw_contract_ok,
             "Automatic placement uses matching public host projections without resizing AFW inputs");
         const auto automatic_creates = f.creates();
-        for (unsigned i = 0; i < 3; ++i) { require(ngx_succeeded(f.evaluate()), "Stable automatic evaluation"); f.finish_gpu(); }
+        for (unsigned i = 0; i < 3; ++i) {
+            require(ngx_succeeded(evaluate_with_projection()), "Stable automatic evaluation"); f.finish_gpu();
+        }
         require(f.creates() == automatic_creates, "Stable automatic geometry retains private handles");
         Sleep(300);
         require(ngx_succeeded(f.evaluate()), "Stale host projection falls back safely"); f.finish_gpu();
@@ -1681,7 +1692,8 @@ void verify_late_attach_test(CheekyUEVRSnapshotFn get, void (*command)(const cha
     verify_d3d11_native_extent(command, true);
     verify_nr_reset_isolation(command, snapshot(get).find("\"d3d12_lower_hook_active\":true") != std::string::npos);
     if (!f.context && !f.use_sl) {
-        command("1\n70\nset\nEnabled=false");
+        // The command-list alias forwards only the operations used by this timing test.
+        command("1\n70\nset\nEnabled=false\nEyeIdentityGpu=false");
         // UE can discard a recording after evaluation. Exhaust more than the
         // entire timestamp pool without submitting those command lists.
         for (unsigned i = 0; i < 9; ++i) {
@@ -1714,7 +1726,7 @@ void verify_late_attach_test(CheekyUEVRSnapshotFn get, void (*command)(const cha
             require(alias.references == 0, "Submitted native list matches timing recorded through wrapper");
         }
         require(snapshot(get).find("\"waiting_submission\":0") != std::string::npos, "No stranded wrapper timestamp slots");
-        command("1\n73\nset\nEnabled=true\nPeripheralDlaa=true");
+        command("1\n73\nset\nEnabled=true\nPeripheralDlaa=true\nEyeIdentityGpu=true");
         for (unsigned i = 0; i < 8; ++i) {
             Sleep(130); require(ngx_succeeded(f.evaluate()), "Foveated and peripheral timing frame");
             f.finish_gpu(); command("1\n74\nget");
