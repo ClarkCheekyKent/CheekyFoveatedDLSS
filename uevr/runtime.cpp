@@ -1055,6 +1055,7 @@ static void runtime_tick(std::uint64_t attachment, std::uint32_t renderer, void*
         if (!s.graphics_ready || renderer != 1) {
             const float empty[2][16]{};
             publish_afw_stereo_projection(empty, 0, 0, false);
+            if (s.host == CheekyRuntimeHost::uevr) publish_afw_rendering_mode(UINT32_MAX);
         }
         eye_calibration_tick();
         static std::uint64_t saved_learning_revision{};

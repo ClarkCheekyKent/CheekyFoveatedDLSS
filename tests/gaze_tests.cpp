@@ -2894,8 +2894,16 @@ void test_afw_dispatch_and_settings() {
         harness.processor_calls == processed, "Unknown host mode keeps standalone calls in passthrough");
     publish_afw_rendering_mode(0);
     Sleep(270);
-    expect(dispatch_d3d12_ngx_evaluation(call, fake_d3d12_original, fake_d3d12_processor, &harness) == 0x100U &&
-        harness.processor_calls == processed, "A stale non-AFW mode cannot bypass the protected route");
+    harness.nest_core_evaluation = false;
+    expect(!afw_coverage_enabled() && afw_compatibility_status().rendering_mode_known &&
+        dispatch_d3d12_ngx_evaluation(call, fake_d3d12_original, fake_d3d12_processor, &harness) == 0x200U &&
+        harness.processor_calls == processed + 1, "A slow Native Stereo frame keeps its normal crop and route");
+    allow_afw_stereo_projection(false);
+    expect(afw_coverage_enabled() && !afw_compatibility_status().rendering_mode_known,
+        "Detach immediately restores conservative AFW routing");
+    allow_afw_stereo_projection(true);
+    expect(afw_coverage_enabled() && !afw_compatibility_status().rendering_mode_known,
+        "Reattachment waits for a fresh mode publication");
     allow_afw_stereo_projection(false);
     dispatch_harness = nullptr;
 }

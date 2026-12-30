@@ -374,10 +374,11 @@ with `CheekyUEVRTests.exe --late-dx11 --inactive-afw` (also `--late-dx11-c` and
 `--late-streamline-dx11`, `--late-dx12`, `--late-dx12-c`, and `--late-streamline`).
 These fixtures must retain private SR creation, reuse, release, and DX12 NR
 processing even though AFW is detected. The AFW DLL is a test stub and never
-performs frame warp. Dispatch tests also check mode changes, stale/unknown mode,
+performs frame warp. Dispatch tests also check mode changes, unknown mode,
 and public-to-core forwarding without weakening active AFW's private-call guard.
-The DX12 fixtures switch through AFW, unknown, and stale host modes, then require
-center/peripheral SR and NR to reset their skipped histories once on recovery.
+The DX12 fixtures verify that a slow Native Stereo frame retains SR and NR
+history. They switch through AFW and unknown modes, then require center/peripheral
+SR and NR to reset their skipped histories once on recovery.
 
 # UEVR cached OpenVR compositor regression
 

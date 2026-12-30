@@ -1749,12 +1749,17 @@ void verify_late_attach_test(CheekyUEVRSnapshotFn get, void (*command)(const cha
         evaluate(); evaluate();
         require(evaluation_order == "SSN" && sr_inputs[0].reset == 0 && sr_inputs[1].reset == 0 && nr_reset == 0,
             "Non-AFW SR/NR histories settle before switching modes");
-        for (unsigned mode : {3U, UINT32_MAX, 0U}) {
+        f.before_frame = nullptr;
+        Sleep(270);
+        evaluate();
+        require(evaluation_order == "SSN" && sr_inputs[0].reset == 0 && sr_inputs[1].reset == 0 && nr_reset == 0,
+            "A slow Native Stereo frame keeps the private SR/NR path and history");
+        f.before_frame = before_frame;
+        for (unsigned mode : {3U, UINT32_MAX}) {
             set_mode(mode); before_frame();
-            if (mode == 0U) { f.before_frame = nullptr; Sleep(270); }
             evaluate();
             require(evaluation_order == "S" && sr_inputs[0].color == f.textures12[0].Get(),
-                "AFW or unknown/stale mode forwards the full-frame call without private SR/NR");
+                "AFW or unknown mode forwards the full-frame call without private SR/NR");
             set_mode(0); f.before_frame = before_frame;
             evaluate();
             require(evaluation_order == "SSN" && sr_inputs[0].reset == 1 && sr_inputs[1].reset == 1 && nr_reset == 1,
@@ -1763,7 +1768,7 @@ void verify_late_attach_test(CheekyUEVRSnapshotFn get, void (*command)(const cha
             require(evaluation_order == "SSN" && sr_inputs[0].reset == 0 && sr_inputs[1].reset == 0 && nr_reset == 0,
                 "Recovered non-AFW histories reset only once");
         }
-        puts("Inactive AFW: mode switches, stale-mode fallback and SR/NR history recovery passed");
+        puts("Inactive AFW: slow Native Stereo frames, mode switches and SR/NR history recovery passed");
     }
     if (!f.context && (!f.use_sl || lower_hook)) {
         static bool expect_copy{}, contract_ok{};

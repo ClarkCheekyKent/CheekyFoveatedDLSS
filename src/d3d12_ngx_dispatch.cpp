@@ -31,7 +31,6 @@ std::atomic<bool> afw_projection_allowed{};
 std::atomic<std::uint64_t> afw_projection_generation{};
 thread_local bool* afw_core_lower_seen{};
 unsigned host_rendering_mode{UINT32_MAX};
-std::uint64_t host_rendering_mode_ms{};
 std::mutex depth_eyes_mutex;
 AfwDepthEyes depth_eyes;
 std::atomic<unsigned> last_evaluation_eye{UINT32_MAX};
@@ -62,6 +61,11 @@ struct AfwCoreScope {
     }
 };
 
+unsigned reported_afw_rendering_mode() noexcept {
+    std::lock_guard lock(afw_projection_mutex);
+    return afw_projection_allowed.load() ? host_rendering_mode : UINT32_MAX;
+}
+
 }  // namespace
 
 void enable_afw_compatibility() noexcept { afw_enabled.store(true, std::memory_order_release); }
@@ -74,16 +78,14 @@ bool protected_ngx_core_enabled() noexcept { return d3d12_lower_hook_enabled(); 
 bool afw_compatibility_enabled() noexcept { return afw_enabled.load(std::memory_order_acquire); }
 void publish_afw_rendering_mode(unsigned mode) noexcept {
     std::lock_guard lock(afw_projection_mutex);
+    // The mode belongs to the current host attachment. A slow present does
+    // not switch it to AFW, which would change the SR crop underneath FG.
+    if (mode > 3) mode = UINT32_MAX;
     if (host_rendering_mode != mode) ++afw_projection_generation;
-    host_rendering_mode = mode <= 3 ? mode : UINT32_MAX;
-    host_rendering_mode_ms = GetTickCount64();
+    host_rendering_mode = mode;
 }
 bool afw_coverage_enabled() noexcept {
-    if (!afw_compatibility_enabled()) return false;
-    std::lock_guard lock(afw_projection_mutex);
-    const auto now = GetTickCount64();
-    return !afw_projection_allowed.load() || now < host_rendering_mode_ms || now - host_rendering_mode_ms > 250 ||
-        host_rendering_mode >= 3;
+    return afw_compatibility_enabled() && reported_afw_rendering_mode() >= 3;
 }
 AfwCompatibilityStatus afw_compatibility_status() noexcept {
     const auto last_warp = last_warp_ms.load(std::memory_order_acquire);
@@ -95,14 +97,12 @@ AfwCompatibilityStatus afw_compatibility_status() noexcept {
         warp_calls.load(), last_warp ? (now >= last_warp ? now - last_warp : 0U) : UINT64_MAX,
         warp_metadata_supported.load(), static_cast<unsigned>(metadata >> 32), static_cast<unsigned>(metadata),
         source_left_calls.load(), source_right_calls.load()};
-    result.coverage_enabled = afw_coverage_enabled();
+    result.rendering_mode = reported_afw_rendering_mode();
+    result.rendering_mode_known = result.rendering_mode <= 3;
+    result.coverage_enabled = result.enabled && result.rendering_mode >= 3;
     result.last_evaluation_eye = last_evaluation_eye.load();
     result.early_left_calls = early_left_calls.load(); result.early_right_calls = early_right_calls.load();
     result.early_unknown_calls = early_unknown_calls.load();
-    std::lock_guard lock(afw_projection_mutex);
-    result.rendering_mode_known = afw_projection_allowed.load() && now >= host_rendering_mode_ms &&
-        now - host_rendering_mode_ms <= 250 && host_rendering_mode <= 3;
-    result.rendering_mode = result.rendering_mode_known ? host_rendering_mode : UINT32_MAX;
     return result;
 }
 void afw_note_warp_observer(bool ready) noexcept { warp_observer_ready.store(ready); }
@@ -119,7 +119,7 @@ void allow_afw_stereo_projection(bool allowed) noexcept {
     if (allowed) {
         std::lock_guard lock(afw_projection_mutex);
         afw_projection_cache = {};
-        host_rendering_mode = UINT32_MAX; host_rendering_mode_ms = 0;
+        host_rendering_mode = UINT32_MAX;
         ++afw_projection_generation;
     }
     afw_projection_allowed.store(allowed, std::memory_order_release);
@@ -159,7 +159,7 @@ bool afw_claim_lower_evaluation() noexcept {
     if (!afw_core_lower_seen) {
         ++standalone_lower_calls;
         // A loaded DLL does not require nesting while the host explicitly
-        // selects Native Stereo/AFR. Unknown or stale mode stays protected.
+        // selects Native Stereo/AFR. An unknown mode stays protected.
         return !afw_coverage_enabled();
     }
     *afw_core_lower_seen = true;

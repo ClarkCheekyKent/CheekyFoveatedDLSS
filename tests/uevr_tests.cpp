@@ -1001,7 +1001,7 @@ int main(int argc, char** argv) {
                     "Native Stereo explicitly disables AFW coverage before standalone DX12 evaluation");
             }
             command("1\n2\nset\nEnabled=true\nPeripheralDlaa=false\nAutoStereoAlignment=false\nCenterMode=0\nNrEnabled=false");
-            // Keep the host mode fresh just as real present callbacks do.
+            // Publish host rendering mode changes through the real adapter callback.
             verify_late_attach_test(get, command, inactive_afw ? present : nullptr,
                 inactive_afw && !dx11 ? +[](unsigned mode) { rendering_mode = std::to_string(mode); } : nullptr);
             if (!late_ngx_path.empty()) require(snapshot(get).find("Active (NVIDIA cached runtime)") != std::string::npos,
@@ -1031,6 +1031,7 @@ int main(int argc, char** argv) {
             require(snapshot(get).find("\"projection_valid\":false") != std::string::npos, "Inactive host HMD clears projection data");
             hmd_active = true; present(); reset();
             require(snapshot(get).find("\"projection_valid\":false") != std::string::npos, "Device reset invalidates automatic coverage immediately");
+            require(snapshot(get).find("\"rendering_mode_known\":false") != std::string::npos, "Device reset clears the published rendering mode");
             present();
             verify_afw_test(get, command);
             present = nullptr; custom = nullptr; reset = nullptr;
