@@ -182,14 +182,20 @@ struct RuntimeQueueOrder {
         if(event)CloseHandle(event);
     }
 };
-// OpenXR apps run one session at a time; it owns the active handoff.
+// Each swapchain follows the queues from its own session's graphics binding.
+struct RuntimeQueueSwapchain {
+    XrSession session;
+    std::shared_ptr<RuntimeQueueOrder> order;
+};
 std::mutex runtime_order_mutex;
-std::shared_ptr<RuntimeQueueOrder> runtime_order;
+std::unordered_map<XrSession, std::shared_ptr<RuntimeQueueOrder>> runtime_orders;
+std::unordered_map<XrSwapchain, RuntimeQueueSwapchain> runtime_queue_swapchains;
 std::atomic<PFN_xrWaitSwapchainImage> runtime_wait_swapchain_image{};
 std::atomic<PFN_xrReleaseSwapchainImage> runtime_release_swapchain_image{};
-std::shared_ptr<RuntimeQueueOrder> active_runtime_order() noexcept {
+std::shared_ptr<RuntimeQueueOrder> runtime_order_for(XrSwapchain chain) noexcept {
     std::lock_guard lock(runtime_order_mutex);
-    return runtime_order;
+    const auto found = runtime_queue_swapchains.find(chain);
+    return found != runtime_queue_swapchains.end() ? found->second.order : nullptr;
 }
 // On Pimax, every swapchain call of a D3D11 session that has had frame generation takes
 // the dispatch gate: the application's, the menu's and the retired presenters'.
@@ -211,10 +217,28 @@ std::atomic<PFN_xrDestroySwapchain> runtime_destroy_swapchain{};
 std::atomic<PFN_xrEnumerateSwapchainImages> runtime_enumerate_swapchain_images{};
 std::atomic<PFN_xrAcquireSwapchainImage> runtime_acquire_swapchain_image{};
 XRAPI_ATTR XrResult XRAPI_CALL gated_create_swapchain(XrSession session,const XrSwapchainCreateInfo* info,XrSwapchain* chain) {
-    const auto gate=swapchain_gate();return runtime_create_swapchain.load()(session,info,chain);
+    const auto gate = swapchain_gate();
+    const auto result = runtime_create_swapchain.load()(session, info, chain);
+    if (XR_SUCCEEDED(result) && chain && *chain) {
+        std::lock_guard lock(runtime_order_mutex);
+        if (const auto found = runtime_orders.find(session); found != runtime_orders.end())
+            runtime_queue_swapchains.insert_or_assign(*chain, RuntimeQueueSwapchain{session, found->second});
+    }
+    return result;
 }
 XRAPI_ATTR XrResult XRAPI_CALL gated_destroy_swapchain(XrSwapchain chain) {
-    const auto gate=swapchain_gate();return runtime_destroy_swapchain.load()(chain);
+    const auto gate = swapchain_gate();
+    decltype(runtime_queue_swapchains)::node_type tracked;
+    {
+        std::lock_guard lock(runtime_order_mutex);
+        tracked = runtime_queue_swapchains.extract(chain);
+    }
+    const auto result = runtime_destroy_swapchain.load()(chain);
+    if (XR_FAILED(result) && tracked) {
+        std::lock_guard lock(runtime_order_mutex);
+        runtime_queue_swapchains.insert(std::move(tracked));
+    }
+    return result;
 }
 XRAPI_ATTR XrResult XRAPI_CALL gated_enumerate_swapchain_images(XrSwapchain chain,std::uint32_t capacity,std::uint32_t* count,XrSwapchainImageBaseHeader* images) {
     const auto gate=swapchain_gate();return runtime_enumerate_swapchain_images.load()(chain,capacity,count,images);
@@ -243,14 +267,14 @@ XRAPI_ATTR XrResult XRAPI_CALL ordered_wait_swapchain_image(
     if(!next)return XR_ERROR_FUNCTION_UNSUPPORTED;
     const auto result=gated_wait(next,swapchain,info);
     if(result==XR_SUCCESS||result==XR_SESSION_LOSS_PENDING)
-        if(const auto order=active_runtime_order())order->game_after_runtime();
+        if(const auto order=runtime_order_for(swapchain))order->game_after_runtime();
     return result;
 }
 XRAPI_ATTR XrResult XRAPI_CALL ordered_release_swapchain_image(
     const XrSwapchain swapchain, const XrSwapchainImageReleaseInfo* const info) {
     const auto next=runtime_release_swapchain_image.load();
     if(!next)return XR_ERROR_FUNCTION_UNSUPPORTED;
-    if(const auto order=active_runtime_order())order->runtime_after_game();
+    if(const auto order=runtime_order_for(swapchain))order->runtime_after_game();
     const auto gate=swapchain_gate();
     return next(swapchain,info);
 }
@@ -314,7 +338,7 @@ std::shared_ptr<AppReleaseChain> app_release_chain(const XrSwapchain chain) {
 // Signal fails (counted): the caller forwards the release with the full handoff.
 bool hold_app_release(const XrSwapchain chain, std::shared_ptr<AppReleaseChain> sync) {
     auto& order = app_release_order;
-    auto runtime = active_runtime_order();
+    auto runtime = runtime_order_for(chain);
     std::lock_guard lock(order.mx);
     std::uint64_t signaled{};
     if (!runtime || !runtime->signal_game(signaled)) {
@@ -330,6 +354,21 @@ bool hold_app_release(const XrSwapchain chain, std::shared_ptr<AppReleaseChain> 
 }
 
 void log_startup(const char* format, ...) noexcept;
+
+void retire_runtime_order(XrSession session) noexcept {
+    std::shared_ptr<RuntimeQueueOrder> order;
+    {
+        std::lock_guard lock(runtime_order_mutex);
+        const auto found = runtime_orders.find(session);
+        if (found == runtime_orders.end()) return;
+        order = std::move(found->second);
+        runtime_orders.erase(found);
+        std::erase_if(runtime_queue_swapchains, [session](const auto& entry) { return entry.second.session == session; });
+    }
+    log_startup("Runtime queue: session=%p closed after %llu handoffs, %llu failed\n", static_cast<void*>(session),
+        static_cast<unsigned long long>(order->handoffs.load()), static_cast<unsigned long long>(order->failures.load()));
+    order->drain();
+}
 
 // Caller holds the chain's mutex. The runtime queue waits for the Signal taken
 // at the app's release, then the runtime gets the release. Without that Signal
@@ -426,6 +465,12 @@ void forward_held_app_releases(const AppReleaseForward why, const XrSwapchain on
         forward_chain_app_releases_locked(why, chain, before_submit, before);
         if (only) return;
     }
+}
+
+void finish_app_swapchain_releases(const std::vector<XrSwapchain>& chains) {
+    for (const auto chain : chains) forward_held_app_releases(AppReleaseForward::stopped, chain);
+    std::lock_guard lock(app_release_order.mx);
+    for (const auto chain : chains) app_release_order.chains.erase(chain);
 }
 
 // A presenter frame that carries the app's own layers (menu, overlays)
@@ -3247,6 +3292,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
     std::vector<std::shared_ptr<cheeky::fg::Presenter>> retired_presenters;
     std::vector<std::shared_ptr<cheeky::openxr::VulkanFramePresenter>> retired_vulkan_frames;
     std::vector<std::shared_ptr<headset_crop::Padding>> retired_padding;
+    std::vector<XrSession> retired_sessions;
+    std::vector<XrSwapchain> retired_app_chains;
     Dispatch dispatch{};
     XrAction action{XR_NULL_HANDLE};
     XrActionSet action_set{XR_NULL_HANDLE};
@@ -3276,6 +3323,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
                 if(session_it->second.fg)retired_presenters.push_back(std::move(session_it->second.fg));
                 if (session_it->second.vulkan_frames) retired_vulkan_frames.push_back(std::move(session_it->second.vulkan_frames));
                 if (session_it->second.crop_padding) retired_padding.push_back(std::move(session_it->second.crop_padding));
+                retired_sessions.push_back(session_it->first);
                 session_it = sessions.erase(session_it);
             } else {
                 ++session_it;
@@ -3284,6 +3332,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
         for (auto swapchain_it = swapchains.begin();
              swapchain_it != swapchains.end();) {
             if (sessions.find(swapchain_it->second.session) == sessions.end()) {
+                retired_app_chains.push_back(swapchain_it->first);
                 swapchain_it = swapchains.erase(swapchain_it);
             } else {
                 ++swapchain_it;
@@ -3298,6 +3347,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
     for (auto& presenter:retired_vulkan_frames) presenter->close();
     retired_presenters.clear();
     retired_padding.clear();
+    finish_app_swapchain_releases(retired_app_chains);
     if (action != XR_NULL_HANDLE && dispatch.destroy_action != nullptr) {
         static_cast<void>(dispatch.destroy_action(action));
     }
@@ -3310,9 +3360,11 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroyInstance(
         static_cast<void>(dispatch.destroy_action(menu_click_action));
     if (menu_action_set != XR_NULL_HANDLE && dispatch.destroy_action_set)
         static_cast<void>(dispatch.destroy_action_set(menu_action_set));
-    return dispatch.destroy_instance == nullptr
+    const auto result = dispatch.destroy_instance == nullptr
         ? XR_ERROR_FUNCTION_UNSUPPORTED
         : dispatch.destroy_instance(instance);
+    for (const auto session : retired_sessions) retire_runtime_order(session);
+    return result;
 }
 
 extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrGetSystem(
@@ -3354,6 +3406,12 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrGetSystemProperties(
 std::optional<D3D12_COMMAND_QUEUE_PRIORITY> runtime_queue_priority(
     const InstanceState& instance, XrSystemId system, const char*& reason) {
     if (instance.runtime_name.find("SteamVR") != std::string::npos) {
+        // Decide at session creation. An opted-in host can still attach later.
+        const auto executable = cheeky::layer_host::module_path(nullptr);
+        if (!cheeky::layer_host::opted_in(executable.filename().wstring())) {
+            reason = "off (Cheeky is off for this game)";
+            return std::nullopt;
+        }
         reason = "on (automatic for SteamVR with D3D12)";
         return D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
     }
@@ -3442,7 +3500,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
             static_cast<void*>(order->runtime.Get()), static_cast<void*>(order->game.Get()), static_cast<void*>(*session),
             order->runtime->GetDesc().Priority);
         std::lock_guard lock(runtime_order_mutex);
-        runtime_order = order;
+        runtime_orders.emplace(*session, order);
     }
 
     SessionState session_state{};
@@ -3560,13 +3618,12 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
     XrSpace calibration_local_space{XR_NULL_HANDLE}, view_space{XR_NULL_HANDLE};
     std::array<XrSpace, 2> menu_aim_spaces{};
     std::array<XrSpace, 2> host_menu_spaces{};
-    std::shared_ptr<RuntimeQueueOrder> order;
+    std::vector<XrSwapchain> retired_app_chains;
     {
         const auto gate = swapchain_gate(); // Before state_mutex: the menus' swapchains go below.
         std::lock_guard lock(state_mutex);
         const auto session_it = sessions.find(session);
         if (session_it == sessions.end()) return XR_ERROR_HANDLE_INVALID;
-        order = session_it->second.runtime_order;
         const auto instance_it = instances.find(session_it->second.instance);
         if (instance_it == instances.end()) return XR_ERROR_HANDLE_INVALID;
         dispatch = instance_it->second.dispatch;
@@ -3591,6 +3648,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
         publish_submission_graphics_api_locked();
         for (auto iterator = swapchains.begin(); iterator != swapchains.end();) {
             if (iterator->second.session == session) {
+                retired_app_chains.push_back(iterator->first);
                 iterator = swapchains.erase(iterator);
             } else {
                 ++iterator;
@@ -3617,23 +3675,11 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrDestroySession(
         if (space != XR_NULL_HANDLE) static_cast<void>(dispatch.destroy_space(space));
     if (dispatch.destroy_space) for (const auto space : host_menu_spaces)
         if (space != XR_NULL_HANDLE) static_cast<void>(dispatch.destroy_space(space));
-    forward_held_app_releases(AppReleaseForward::stopped);
+    finish_app_swapchain_releases(retired_app_chains);
     const auto result = dispatch.destroy_session == nullptr
         ? XR_ERROR_FUNCTION_UNSUPPORTED
         : dispatch.destroy_session(session);
-    {
-        std::lock_guard lock(app_release_order.mx);
-        app_release_order.chains.clear(); // One session at a time; its swapchains went with it.
-    }
-    if (order) {
-        {
-            std::lock_guard lock(runtime_order_mutex);
-            if (runtime_order == order) runtime_order.reset();
-        }
-        log_startup("Runtime queue: session=%p closed after %llu handoffs, %llu failed\n", static_cast<void*>(session),
-            static_cast<unsigned long long>(order->handoffs.load()), static_cast<unsigned long long>(order->failures.load()));
-        order->drain();
-    }
+    retire_runtime_order(session);
     return result;
 }
 

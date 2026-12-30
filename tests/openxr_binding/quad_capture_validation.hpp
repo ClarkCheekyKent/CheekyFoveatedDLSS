@@ -217,7 +217,8 @@ void quad_capture_validation(bool dedicated_queue = false) {
         binding.queue=queue.Get();
         owner.runtime_order=create_runtime_order(binding,D3D12_COMMAND_QUEUE_PRIORITY_HIGH);
         check(bool(owner.runtime_order),"Create the dedicated D3D12 queue with high priority or its normal fallback");
-        runtime_order=owner.runtime_order;
+        runtime_orders.emplace(handle, owner.runtime_order);
+        runtime_queue_swapchains.emplace(chain.swapchain, RuntimeQueueSwapchain{handle, owner.runtime_order});
         runtime_wait_swapchain_image=quad_test_wait;
         runtime_release_swapchain_image=quad_test_release;
         d.wait_swapchain_image=ordered_wait_swapchain_image;
@@ -255,7 +256,7 @@ void quad_capture_validation(bool dedicated_queue = false) {
     check(cheeky_xrReleaseSwapchainImage(chain.swapchain,nullptr)==XR_SUCCESS&&bool(app_chain.publication_copy),
         "Application release captures the stable color array for DX12 quad output");
     if(dedicated_queue)
-        check(runtime_order->handoffs==2&&runtime_order->failures==0,"Order application image wait and release across the queues");
+        check(owner.runtime_order->handoffs==2&&owner.runtime_order->failures==0,"Order application image wait and release across the queues");
     static std::array<XrSwapchain,4> quad_output_chains;
     d.end_frame=[](XrSession,const XrFrameEndInfo* info) -> XrResult {
         check(info->layerCount==2&&info->layers[0]->type==XR_TYPE_COMPOSITION_LAYER_QUAD,"Keep the application's overlay");
@@ -280,7 +281,7 @@ void quad_capture_validation(bool dedicated_queue = false) {
         quad_output_chains[1]!=first_chains[1]&&quad_output_chains[2]==first_chains[2]&&quad_output_chains[3]==first_chains[3],
         "DX12 live scale replaces both wide chains and keeps both focus chains");
     if(dedicated_queue)
-        check(runtime_order->handoffs==2,"Runtime-owned quad images need no game queue handoff");
+        check(owner.runtime_order->handoffs==2,"Runtime-owned quad images need no game queue handoff");
     check(quad_fake_chains.contains(first_chains[0])&&quad_fake_chains.contains(first_chains[1]),
         "Replaced wide chains remain alive until their queued draws complete");
     check(SUCCEEDED(blocked_upload->Signal(1)),"Resume the DX12 publication queue");
@@ -429,7 +430,7 @@ void quad_capture_validation(bool dedicated_queue = false) {
             "Synchronous quad fallback can consume the same snapshot without another copy");
     }
     output->close();
-    runtime_order.reset();
+    retire_runtime_order(handle);
     if(errors)for(UINT64 i=0;i<errors->GetNumStoredMessages();++i){SIZE_T length{};errors->GetMessage(i,nullptr,&length);std::vector<char> storage(length);
         auto* message=reinterpret_cast<D3D12_MESSAGE*>(storage.data());errors->GetMessage(i,message,&length);
         if(message->Severity<=D3D12_MESSAGE_SEVERITY_ERROR){std::cerr<<message->pDescription<<'\n';check(false,"Quad D3D12 debug-layer error");}}

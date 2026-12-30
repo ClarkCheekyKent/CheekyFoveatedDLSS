@@ -11,6 +11,7 @@ void fg_submission_observer(bool);
 #include <d3d12sdklayers.h>
 #include <dxgi1_4.h>
 #include "../../src/fg_snapshot.hpp"
+#include "../registry_scratch.hpp"
 namespace {
 bool observe_fg_barriers{};
 bool fg_observed_generated{};
@@ -30,6 +31,107 @@ void fg_barrier_observer(ID3D12Resource* texture,D3D12_RESOURCE_STATES from,D3D1
 namespace {
 template<class T> T h(uintptr_t n) { return reinterpret_cast<T>(n); }
 void check(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
+
+void steamvr_runtime_queue_validation() {
+    const RegistryScratch machine(HKEY_LOCAL_MACHINE);
+    const RegistryScratch user(HKEY_CURRENT_USER);
+    const auto executable = cheeky::layer_host::module_path(nullptr).filename().wstring();
+    check(!cheeky::companion::opted_in(executable), "Test game starts opted out");
+
+    Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    Microsoft::WRL::ComPtr<ID3D12Device> device;
+    Microsoft::WRL::ComPtr<ID3D12CommandQueue> game_queue;
+    check(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
+        SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))) &&
+        SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))), "SteamVR test WARP device");
+    const D3D12_COMMAND_QUEUE_DESC queue_info{};
+    check(SUCCEEDED(device->CreateCommandQueue(&queue_info, IID_PPV_ARGS(&game_queue))), "SteamVR test game queue");
+
+    static std::vector<ID3D12CommandQueue*> submitted_queues;
+    static unsigned released{};
+    static bool reject_queue{};
+    const auto xr_instance = h<XrInstance>(401);
+    auto& fixture = instances[xr_instance];
+    fixture.instance = xr_instance;
+    fixture.runtime_name = "SteamVR/OpenXR";
+    fixture.dispatch.create_session = [](XrInstance, const XrSessionCreateInfo* create, XrSession* session) -> XrResult {
+        const auto* binding = static_cast<const XrGraphicsBindingD3D12KHR*>(create->next);
+        submitted_queues.push_back(binding->queue);
+        if (std::exchange(reject_queue, false)) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+        *session = h<XrSession>(500 + submitted_queues.size());
+        return XR_SUCCESS;
+    };
+    fixture.dispatch.destroy_session = [](XrSession) -> XrResult { return XR_SUCCESS; };
+    fixture.dispatch.destroy_instance = [](XrInstance) -> XrResult { return released == 2 ? XR_SUCCESS : XR_ERROR_RUNTIME_FAILURE; };
+    runtime_create_swapchain = [](XrSession session, const XrSwapchainCreateInfo*, XrSwapchain* chain) -> XrResult {
+        *chain = h<XrSwapchain>(reinterpret_cast<std::uintptr_t>(session) + 1000);
+        return XR_SUCCESS;
+    };
+    runtime_destroy_swapchain = [](XrSwapchain) -> XrResult { return XR_SUCCESS; };
+    runtime_wait_swapchain_image = [](XrSwapchain, const XrSwapchainImageWaitInfo*) -> XrResult { return XR_SUCCESS; };
+    runtime_release_swapchain_image = [](XrSwapchain, const XrSwapchainImageReleaseInfo*) -> XrResult { ++released; return XR_SUCCESS; };
+    fixture.dispatch.create_swapchain = gated_create_swapchain;
+    fixture.dispatch.destroy_swapchain = gated_destroy_swapchain;
+    fixture.dispatch.wait_swapchain_image = ordered_wait_swapchain_image;
+    fixture.dispatch.release_swapchain_image = ordered_release_swapchain_image;
+
+    XrGraphicsBindingD3D12KHR binding{XR_TYPE_GRAPHICS_BINDING_D3D12_KHR};
+    binding.device = device.Get();
+    binding.queue = game_queue.Get();
+    const XrSessionCreateInfo create{XR_TYPE_SESSION_CREATE_INFO, &binding};
+    const auto create_session = [&] {
+        XrSession session{};
+        check(cheeky_xrCreateSession(xr_instance, &create, &session) == XR_SUCCESS, "Create mock SteamVR session");
+        return session;
+    };
+    const auto create_chain = [](XrSession session) {
+        const XrSwapchainCreateInfo swapchain_info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        XrSwapchain chain{};
+        check(cheeky_xrCreateSwapchain(session, &swapchain_info, &chain) == XR_SUCCESS, "Create mock SteamVR swapchain");
+        return chain;
+    };
+
+    const auto off_session = create_session();
+    const auto off_chain = create_chain(off_session);
+    check(submitted_queues.size() == 1 && submitted_queues.back() == game_queue.Get() && !runtime_order_for(off_chain),
+        "An opted-out game gives SteamVR its original queue");
+
+    check(cheeky::companion::set_opted_in(executable, true), "Turn on Cheeky for the next session");
+    const auto on_session = create_session();
+    const auto on_chain = create_chain(on_session);
+    const auto order = runtime_order_for(on_chain);
+    check(order && submitted_queues.back() == order->runtime.Get() && submitted_queues.back() != game_queue.Get(),
+        "An enabled game gets a dedicated runtime queue before the host attaches");
+    check(ordered_wait_swapchain_image(on_chain, nullptr) == XR_SUCCESS && order->handoffs == 1, "Wait hands the enabled image to the game queue");
+    check(ordered_release_swapchain_image(off_chain, nullptr) == XR_SUCCESS && order->handoffs == 1,
+        "The opted-out swapchain never uses the other session's queues");
+
+    reject_queue = true;
+    const auto fallback_session = create_session();
+    const auto fallback_chain = create_chain(fallback_session);
+    check(submitted_queues.size() == 4 && submitted_queues[2] != game_queue.Get() &&
+        submitted_queues.back() == game_queue.Get() && !runtime_order_for(fallback_chain),
+        "A runtime that rejects the replacement queue gets a retry with the original");
+    check(cheeky_xrDestroySession(off_session) == XR_SUCCESS && cheeky_xrDestroySession(fallback_session) == XR_SUCCESS &&
+        runtime_order_for(on_chain) == order, "Destroying another session preserves the enabled queue");
+
+    const auto explicit_session = create_session();
+    const auto explicit_chain = create_chain(explicit_session);
+    check(bool(runtime_order_for(explicit_chain)) && cheeky_xrDestroySession(explicit_session) == XR_SUCCESS &&
+        !runtime_order_for(explicit_chain) && runtime_order_for(on_chain) == order, "Explicit session destruction retires only its own queue");
+
+    const auto sync = app_release_chain(on_chain);
+    {
+        std::lock_guard lock(sync->mx);
+        check(hold_app_release(on_chain, sync), "Hold an enabled app release until teardown");
+    }
+    check(cheeky_xrDestroyInstance(xr_instance) == XR_SUCCESS && order->handoffs == 2 && order->failures == 0 &&
+        !runtime_order_for(on_chain) && runtime_orders.empty() && app_release_order.pending == 0,
+        "Implicit session destruction flushes the held release before the runtime destroys the instance and retires its queues");
+    std::cout << "PASS SteamVR D3D12 opt-out, late host, queue fallback, swapchain isolation and teardown\n";
+}
+
 std::unordered_map<XrPath, std::vector<XrActionSuggestedBinding>> runtime_bindings;
 XrResult suggestion_result = XR_SUCCESS;
 unsigned suggestion_calls{};
@@ -1676,6 +1778,7 @@ void fov_crop_validation() {
 int main(int argc,char** argv) {
     std::cout.setf(std::ios::unitbuf);
     try {
+        if(argc>1&&std::string(argv[1])=="--steamvr-runtime-queue") {steamvr_runtime_queue_validation();return 0;}
         if(argc>1&&std::string(argv[1])=="--vulkan-frames") {vulkan_frames_fixture::run();return 0;}
         if(argc>1&&std::string(argv[1])=="--openxr-stereo-alignment") {stereo_alignment_validation();return 0;}
         if(argc>1&&std::string(argv[1])=="--fov-crop") {fov_crop_validation();return 0;}
